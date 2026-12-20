@@ -8,7 +8,10 @@ license = "Apache-2.0"
 repository = "https://github.com/solomonsealed/Grid62"
 keywords = ["gis", "utm", "raster", "icechunk", "zarr"]
 categories = ["science::geo", "database"]
-include = ["/src/**", "/examples/**", "/tests/**", "/README.md", "/SPEC.md", "/LICENSE", "/NOTICE"]
+include = [
+    "/src/**", "/examples/**", "/tests/**", "/docs/zones.svg",
+    "/README.md", "/SPEC.md", "/LICENSE", "/NOTICE",
+]
 
 [features]
 geotiff = ["dep:tiff"]

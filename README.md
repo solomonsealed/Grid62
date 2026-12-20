@@ -7,6 +7,13 @@ Grid62 is a Rust library for storing and editing rasters in metres on
 finds the cells in the local UTM or polar grid. You can change a few cells
 and still read the original survey by snapshot ID.
 
+![Grid62 world map with 60 UTM strips numbered west to east, Seattle in zone 10, and UPS polar caps 61 and 62](docs/zones.svg)
+
+Each UTM strip spans 6° of longitude. Zone 61 covers 84°N and above. Zone 62
+covers latitudes south of 80°S. The [Rust map generator](examples/zone_map/main.rs)
+shows primary zones and omits their 5 km overlap. Within each zone, Grid62
+stores data in [chunks of 1,000 × 1,000 cells](SPEC.md#cell-values).
+
 ## Try it
 
 With Rust 1.93 or later, run the [Seattle example](examples/seattle.rs).
