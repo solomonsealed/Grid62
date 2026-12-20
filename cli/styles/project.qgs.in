@@ -1,0 +1,38 @@
+<qgis version="3.40.15" projectname="{title}">
+  <title>{title}</title>
+  <projectCrs>{crs}</projectCrs>
+  <layer-tree-group name="" expanded="1" checked="Qt::Checked">
+    {inspection_entry}
+    <layer-tree-layer id="survey_change" name="Height change · metres" expanded="1" checked="Qt::Checked"/>
+    <layer-tree-layer id="survey_coverage" name="Survey coverage" expanded="1" checked="Qt::Checked"/>
+  </layer-tree-group>
+  <mapcanvas name="theMapCanvas">
+    <units>meters</units>
+    <extent><xmin>{west}</xmin><ymin>{south}</ymin><xmax>{east}</xmax><ymax>{north}</ymax></extent>
+    <destinationsrs>{crs}</destinationsrs>
+  </mapcanvas>
+  <projectlayers>
+    <maplayer type="raster">
+      <id>survey_change</id><datasource>./change.tif</datasource>
+      <layername>Height change · metres</layername>
+      <srs>{crs}</srs>
+      <provider>gdal</provider>
+      {change}
+    </maplayer>
+    <maplayer type="raster">
+      <id>survey_coverage</id><datasource>./coverage.tif</datasource>
+      <layername>Survey coverage</layername>
+      <srs>{crs}</srs>
+      <provider>gdal</provider>
+      {coverage}
+    </maplayer>
+{inspection_layer}
+  </projectlayers>
+  <properties>
+    <SpatialRefSys>
+      <ProjectionsEnabled type="int">1</ProjectionsEnabled>
+      <ProjectCrs type="QString">EPSG:{epsg}</ProjectCrs>
+    </SpatialRefSys>
+    <Paths><Absolute type="bool">false</Absolute></Paths>
+  </properties>
+</qgis>

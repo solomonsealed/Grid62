@@ -1,5 +1,7 @@
 //! Compare two immutable snapshots of one local elevation layer.
 
+pub(crate) mod qgis;
+
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
@@ -192,6 +194,28 @@ pub(crate) fn save(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn parse_options(mut args: &[&str], grid: &MosaicGrid) -> Result<(Masks, bool)> {
+    let mut masks = Masks::default();
+    let mut qgis = false;
+    while !args.is_empty() {
+        match args {
+            ["--qgis", rest @ ..] => {
+                if qgis {
+                    return Err("duplicate option --qgis".into());
+                }
+                qgis = true;
+                args = rest;
+            }
+            [flag, path, rest @ ..] => {
+                masks.load(flag, path, grid)?;
+                args = rest;
+            }
+            _ => return Err(crate::USAGE.into()),
+        }
+    }
+    Ok((masks, qgis))
+}
+
 pub async fn run(
     dir: &str,
     name: &str,
@@ -206,7 +230,7 @@ pub async fn run(
     if output.try_exists()? {
         return Err("choose a new output directory".into());
     }
-    let mut masks = Masks::read(options, &grid)?;
+    let (mut masks, with_qgis) = parse_options(options, &grid)?;
     let world = open(dir).await?;
     let (level, units) = layer(&world, &before, name).await?;
     let (other_level, other_units) = layer(&world, &after, name).await?;
@@ -228,8 +252,11 @@ pub async fn run(
     // Atomically reserve a new directory even if another writer raced us.
     // Leave any incomplete files for diagnosis. The manifest is written last.
     fs::create_dir(output)?;
-    masks.write(output, &survey, request.threshold(), &mut manifest)?;
     raster::write(output, &survey)?;
+    if with_qgis {
+        qgis::write(output, &request, &survey.cells, &mut manifest)?;
+    }
+    masks.write(output, &survey, request.threshold(), &mut manifest)?;
     let mut out = BufWriter::new(File::create_new(output.join("regions.geojson"))?);
     regions::export(
         &survey.grid,

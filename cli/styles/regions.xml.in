@@ -1,0 +1,19 @@
+    <maplayer type="vector" geometry="Polygon">
+      <id>inspection_regions</id><datasource>./regions.geojson</datasource>
+      <layername>{name}</layername>
+      <srs><spatialrefsys><srsid>3452</srsid><authid>EPSG:4326</authid></spatialrefsys></srs>
+      <provider encoding="UTF-8">ogr</provider>
+      <renderer-v2 type="singleSymbol">
+        <symbols>
+          <symbol type="fill" name="0" alpha="1">
+            <layer class="SimpleFill" enabled="1">
+              <Option type="Map">
+                <Option name="style" type="QString" value="no"/>
+                <Option name="outline_color" type="QString" value="255,255,255,230"/>
+                <Option name="outline_width" type="QString" value="0.2"/>
+              </Option>
+            </layer>
+          </symbol>
+        </symbols>
+      </renderer-v2>
+    </maplayer>

@@ -15,23 +15,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-use crate::{Result, common::Comparison, compare::Request, raster, regions};
+use crate::{
+    Result,
+    common::Comparison,
+    compare::{Request, qgis},
+    raster, regions,
+};
 
 const GRID: &str = include_str!("../demo/grid.json");
 const CHANGE: &str = include_str!("../styles/change.qml");
-const COVERAGE: &str = include_str!("../styles/coverage.qml");
-
-// QGIS reads embedded renderers when opening a project and sidecars when
-// opening TIFFs directly. Generate both from the same two style files.
-fn project() -> Result<String> {
-    let mut xml = include_str!("../demo/Grid62.qgs").to_owned();
-    for (name, qml) in [("change", CHANGE), ("coverage", COVERAGE)] {
-        let start = qml.find("<pipe>").ok_or("missing raster style")?;
-        let end = qml.find("</pipe>").ok_or("incomplete raster style")? + "</pipe>".len();
-        xml = xml.replace(&format!("<!-- {name} -->"), &qml[start..end]);
-    }
-    Ok(xml)
-}
 
 fn archive(files: BTreeMap<&str, Vec<u8>>) -> Result<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -96,8 +88,8 @@ pub async fn run(output: &Path) -> Result<Value> {
             include_bytes!("../../examples/terrain/change.svg").to_vec(),
         ),
         ("change.qml", CHANGE.as_bytes().to_vec()),
-        ("coverage.qml", COVERAGE.as_bytes().to_vec()),
-        ("Grid62.qgs", project()?.into_bytes()),
+        ("coverage.qml", qgis::COVERAGE.as_bytes().to_vec()),
+        ("Grid62.qgs", qgis::demo(&request, CHANGE)?.into_bytes()),
         ("README.txt", include_bytes!("../demo/README.txt").to_vec()),
     ]);
     let bytes = archive(files)?;

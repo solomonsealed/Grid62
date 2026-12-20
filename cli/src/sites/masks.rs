@@ -18,34 +18,27 @@ pub struct Masks {
 }
 
 impl Masks {
-    pub fn read(mut options: &[&str], grid: &MosaicGrid) -> Result<Self> {
-        let mut masks = Self::default();
-        while let [flag, path, rest @ ..] = options {
-            let (slot, kind) = match *flag {
-                "--sites" => (&mut masks.sites, Kind::Sites),
-                "--before-footprint" => (&mut masks.before.footprint, Kind::Footprint),
-                "--after-footprint" => (&mut masks.after.footprint, Kind::Footprint),
-                _ => return Err(crate::USAGE.into()),
-            };
-            if slot.is_some() {
-                return Err(format!("duplicate option {flag}").into());
-            }
-            if path.starts_with("--") {
-                return Err(format!("expected a GeoJSON path after {flag}").into());
-            }
-            *slot = Some(
-                Boundaries::read(path, grid, kind)
-                    .map_err(|error| format!("{flag} {path}: {error}"))?,
-            );
-            options = rest;
+    pub fn load(&mut self, flag: &str, path: &str, grid: &MosaicGrid) -> Result<()> {
+        let (slot, kind) = match flag {
+            "--sites" => (&mut self.sites, Kind::Sites),
+            "--before-footprint" => (&mut self.before.footprint, Kind::Footprint),
+            "--after-footprint" => (&mut self.after.footprint, Kind::Footprint),
+            _ => return Err(crate::USAGE.into()),
+        };
+        if slot.is_some() {
+            return Err(format!("duplicate option {flag}").into());
         }
-        if !options.is_empty() {
-            return Err(crate::USAGE.into());
+        if path.starts_with("--") {
+            return Err(format!("expected a GeoJSON path after {flag}").into());
         }
-        if masks.sites.is_some() || masks.has_footprints() {
-            masks.points = centres(grid)?;
+        *slot = Some(
+            Boundaries::read(path, grid, kind)
+                .map_err(|error| format!("{flag} {path}: {error}"))?,
+        );
+        if self.points.is_empty() {
+            self.points = centres(grid)?;
         }
-        Ok(masks)
+        Ok(())
     }
 
     pub fn has_footprints(&self) -> bool {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<qgis version="3.34.0" styleCategories="Symbology">
+  <pipe>
+    <rasterrenderer type="singlebandpseudocolor" band="1" opacity="1" alphaBand="-1"
+                    classificationMin="-{limit}" classificationMax="{limit}">
+      <rastershader>
+        <colorrampshader colorRampType="INTERPOLATED" minimumValue="-{limit}" maximumValue="{limit}" clip="0">
+          <item value="-{limit}" color="#ffaf77" alpha="255" label="-{limit} m"/>
+          <item value="0" color="#20303c" alpha="255" label="0 m (unchanged)"/>
+          <item value="{limit}" color="#6bf3d3" alpha="255" label="+{limit} m"/>
+        </colorrampshader>
+      </rastershader>
+    </rasterrenderer>
+  </pipe>
+</qgis>
