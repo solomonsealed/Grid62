@@ -9,7 +9,9 @@ name = "direct-readback"
 path = "main.rs"
 
 [dependencies]
-icechunk = { version = "=2.5.0", default-features = false, features = ["object-store-fs"] }
+# Icechunk 2.5.0 compiles its virtual chunk attribution code even for local storage.
+# The HTTP feature enables that module. This reader only opens local files.
+icechunk = { version = "=2.5.0", default-features = false, features = ["object-store-fs", "object-store-http"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt"] }
 zarrs = { version = "=0.23.14", default-features = false, features = ["async", "zstd"] }
