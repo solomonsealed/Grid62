@@ -56,10 +56,27 @@ adds array metadata for all 62 zones in one commit. Each array includes
 and units. The Rust reader checks the array metadata against the writer's
 schema before interpreting the bytes.
 
-Each chunk holds 1,000 × 1,000 little-endian float32 values in row-major
-`[y, x]` order. Edge chunks keep their full size. Values outside the array
-are padded with NaN. Zstandard compression uses level 5 with a checksum.
-A missing chunk means all NaN. A malformed chunk is an error.
+## Cell values
+
+Each layer uses the same storage type in all zones. The default is
+`float32`. A layer's `utm:layer` variable and Zarr array must agree on
+`data_type`. Integer arrays also record the fill code in `_FillValue`.
+
+| Zarr data type | Bytes per cell | Valid data | Zarr fill value |
+| --- | ---: | --- | --- |
+| `float32` | 4 | Single-precision values other than NaN | `"NaN"` |
+| `uint8` | 1 | 0 to 254 | 255 |
+| `int16` | 2 | −32,767 to 32,767 | −32,768 |
+| `uint16` | 2 | 0 to 65,534 | 65,535 |
+
+The Rust API represents all cells as `f32`. Writing NaN stores the layer's
+fill value. Writing an integer layer requires whole values in the listed
+range or NaN. Invalid values abort the update without rounding or clipping.
+
+Each chunk holds 1,000 × 1,000 little-endian values in row-major `[y, x]`
+order. Edge chunks keep their full size and use the layer's fill value
+outside the array. Zstandard compression uses level 5 with a checksum.
+A missing chunk reads as all NaN. A malformed chunk is an error.
 
 ## Writes and reads
 

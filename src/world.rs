@@ -5,7 +5,7 @@ use std::sync::Arc;
 use icechunk::{Repository, Store, format::Path, repository::VersionInfo, session::Session};
 use tokio::sync::RwLock;
 
-use crate::{Error, Level, Result, SnapshotId, Window, chunks, metadata};
+use crate::{DataType, Error, Level, Result, SnapshotId, Window, chunks, metadata};
 
 /// A versioned grid on the `main` branch of an Icechunk repository.
 #[derive(Debug)]
@@ -62,8 +62,23 @@ impl World {
     /// Names may contain ASCII letters, digits, underscores, dots and hyphens.
     /// Each layer has one native cell size. Unwritten cells read as NaN.
     pub async fn create_layer(&self, name: &str, level: Level, units: &str) -> Result<SnapshotId> {
+        self.create_layer_with_type(name, level, units, DataType::Float32)
+            .await
+    }
+
+    /// Create a layer with a specific storage type in every zone.
+    ///
+    /// Integer layers accept whole values in the range documented on [`DataType`]
+    /// and NaN. Invalid values cause the entire update to fail.
+    pub async fn create_layer_with_type(
+        &self,
+        name: &str,
+        level: Level,
+        units: &str,
+        data_type: DataType,
+    ) -> Result<SnapshotId> {
         let store = self.writer().await?;
-        metadata::create_layer(&store, name, level, units).await?;
+        metadata::create_layer(&store, name, level, units, data_type).await?;
         commit(&store, format!("Create layer {name}")).await
     }
 

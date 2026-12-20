@@ -8,18 +8,20 @@ use icechunk::{
     store::{KeyNotFoundError, StoreErrorKind},
 };
 
-use crate::{Error, Result, Window};
+use crate::{Error, Result, Window, metadata::ArrayPath};
 
 pub(crate) const SIDE: usize = 1000;
-const BYTES: usize = SIDE * SIDE * size_of::<f32>();
+const CELLS: usize = SIDE * SIDE;
 
 struct Chunk {
     key: String,
     row: usize,
     col: usize,
+    cell_bytes: usize,
 }
 
-fn chunks(path: &str, w: Window) -> impl Iterator<Item = Chunk> {
+fn chunks(array: &ArrayPath, w: Window) -> impl Iterator<Item = Chunk> {
+    let path = &array.key;
     let rows = w.row() / SIDE..(w.row() + w.rows()).div_ceil(SIDE);
     let cols = w.col() / SIDE..(w.col() + w.cols()).div_ceil(SIDE);
     rows.flat_map(move |r| {
@@ -27,6 +29,7 @@ fn chunks(path: &str, w: Window) -> impl Iterator<Item = Chunk> {
             key: format!("{path}/c/{r}/{c}"),
             row: r * SIDE,
             col: c * SIDE,
+            cell_bytes: array.data_type.width(),
         })
     })
 }
@@ -40,7 +43,10 @@ impl Chunk {
         rows.map(move |row| {
             let i = (row - w.row()) * w.cols() + (start - w.col());
             let j = (row - self.row) * SIDE + (start - self.col);
-            (i..i + width, j * 4..(j + width) * 4)
+            (
+                i..i + width,
+                j * self.cell_bytes..(j + width) * self.cell_bytes,
+            )
         })
     }
 
@@ -57,25 +63,29 @@ impl Chunk {
             }
             Err(e) => return Err(e.into()),
         };
-        let raw = zstd::bulk::decompress(&encoded, BYTES)?;
-        if raw.len() != BYTES {
+        let bytes = CELLS * self.cell_bytes;
+        let raw = zstd::bulk::decompress(&encoded, bytes)?;
+        if raw.len() != bytes {
             return Err(Error::Incompatible(self.key.clone()));
         }
         Ok(Some(raw))
     }
 }
 
-pub(crate) async fn read(store: &Store, path: &str, w: Window) -> Result<Vec<f32>> {
+pub(crate) async fn read(store: &Store, array: &ArrayPath, w: Window) -> Result<Vec<f32>> {
     let count = w.rows() * w.cols();
     if count > 1 << 28 {
         return Err(Error::TooLarge);
     }
     let mut result = vec![f32::NAN; count];
-    for chunk in chunks(path, w) {
+    for chunk in chunks(array, w) {
         if let Some(raw) = chunk.load(store).await? {
             for (cells, bytes) in chunk.rows(w) {
-                for (value, data) in result[cells].iter_mut().zip(raw[bytes].as_chunks::<4>().0) {
-                    *value = f32::from_le_bytes(*data);
+                for (value, data) in result[cells]
+                    .iter_mut()
+                    .zip(raw[bytes].chunks_exact(chunk.cell_bytes))
+                {
+                    *value = array.data_type.decode(data);
                 }
             }
         }
@@ -83,7 +93,12 @@ pub(crate) async fn read(store: &Store, path: &str, w: Window) -> Result<Vec<f32
     Ok(result)
 }
 
-pub(crate) async fn write(store: &Store, path: &str, w: Window, values: &[f32]) -> Result<()> {
+pub(crate) async fn write(
+    store: &Store,
+    array: &ArrayPath,
+    w: Window,
+    values: &[f32],
+) -> Result<()> {
     let expected = w.rows() * w.cols();
     if values.len() != expected {
         return Err(Error::Shape {
@@ -91,20 +106,27 @@ pub(crate) async fn write(store: &Store, path: &str, w: Window, values: &[f32]) 
             actual: values.len(),
         });
     }
-    for chunk in chunks(path, w) {
+    let data_type = array.data_type;
+    data_type.validate(values)?;
+    for chunk in chunks(array, w) {
         let existing = chunk.load(store).await?;
         let missing = existing.is_none();
-        let mut raw = existing.unwrap_or_else(|| f32::NAN.to_le_bytes().repeat(SIDE * SIDE));
+        let mut raw = existing.unwrap_or_else(|| {
+            let mut fill = vec![0; chunk.cell_bytes];
+            data_type.encode(f32::NAN, &mut fill);
+            fill.repeat(CELLS)
+        });
         for (cells, bytes) in chunk.rows(w) {
-            for (value, data) in values[cells].iter().zip(raw[bytes].as_chunks_mut::<4>().0) {
-                *data = value.to_le_bytes();
+            for (value, data) in values[cells]
+                .iter()
+                .zip(raw[bytes].chunks_exact_mut(chunk.cell_bytes))
+            {
+                data_type.encode(*value, data);
             }
         }
         if raw
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|b| f32::from_le_bytes(*b).is_nan())
+            .chunks_exact(chunk.cell_bytes)
+            .all(|data| data_type.decode(data).is_nan())
         {
             if !missing {
                 store.delete(&chunk.key).await?;
