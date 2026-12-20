@@ -14,8 +14,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const LAYER: &str = "elevation";
 pub const LEVEL: Level = Level::M10;
 
-pub fn grid() -> std::result::Result<MosaicGrid, grid62::Error> {
-    MosaicGrid::new(32632, [10., 0., 833_820., 0., -10., 300.], [20, 32])
+pub fn grid() -> Result<MosaicGrid> {
+    Ok(MosaicGrid::new(
+        32632,
+        [10., 0., 833_820., 0., -10., 300.],
+        [20, 32],
+    )?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
