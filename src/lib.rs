@@ -21,6 +21,7 @@ mod overview;
 mod pyramid;
 mod world;
 mod write_from;
+mod xyz;
 
 pub use data_type::DataType;
 pub use diff::CellChange;
@@ -30,6 +31,7 @@ pub use mosaic::MosaicGrid;
 pub use overview::Reduction;
 pub use pyramid::Overview;
 pub use world::{Patch, World};
+pub use xyz::XyzTile;
 
 #[cfg(feature = "geotiff")]
 mod geotiff;
@@ -64,6 +66,17 @@ pub enum Error {
     /// A window's cell size differs from the layer's native resolution.
     #[error("layer {0:?} has no level {1}")]
     NoLevel(String, Level),
+    /// An XYZ tile lies outside the zoom range or beyond the Mercator latitude limit.
+    #[error(
+        "expected XYZ zoom 0..={} and row 0..2^zoom, got zoom {zoom}, row {row}",
+        XyzTile::MAX_ZOOM
+    )]
+    InvalidTile {
+        /// Requested zoom.
+        zoom: u8,
+        /// Requested row, counting south from the northern edge.
+        row: i64,
+    },
     /// An integer layer cannot represent this value or reserves its code for fill.
     #[error("{value} is outside the valid whole numbers for {data_type:?}")]
     InvalidValue {
