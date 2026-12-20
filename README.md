@@ -164,6 +164,11 @@ either survey stay separate from measured zero change.
 
 ![A raised pad across zones 32 and 33 and an excavation southwest of it](examples/terrain/change.svg)
 
+Use [`grid62 compare`](cli/README.md#compare-two-surveys) on your own local
+snapshots to get the rasters, [cut and fill](examples/volume/README.md)
+and [changed regions](examples/regions/README.md) in one run. The CLI can
+also show how the volumes respond to several detection thresholds.
+
 ## Read a projected mosaic
 
 Use `MosaicGrid` to choose the output coordinates and pixel spacing. For

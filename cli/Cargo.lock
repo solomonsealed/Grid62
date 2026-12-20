@@ -534,6 +534,7 @@ name = "grid62-cli"
 version = "0.0.0"
 dependencies = [
  "grid62",
+ "proj4rs",
  "serde",
  "serde_json",
  "tiff",

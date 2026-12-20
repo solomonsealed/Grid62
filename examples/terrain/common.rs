@@ -22,56 +22,13 @@ pub fn grid() -> Result<MosaicGrid> {
     )?)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cell {
-    Measured(f64),
-    New,
-    Lost,
-    Missing,
-}
-
-impl Cell {
-    fn difference(before: f32, after: f32) -> Result<Self> {
-        if before.is_infinite() || after.is_infinite() {
-            return Err("infinite survey elevation".into());
-        }
-        Ok(match (before.is_nan(), after.is_nan()) {
-            (true, true) => Self::Missing,
-            (true, false) => Self::New,
-            (false, true) => Self::Lost,
-            (false, false) => Self::Measured(f64::from(after) - f64::from(before)),
-        })
-    }
-}
-
-pub struct Comparison {
-    pub before: SnapshotId,
-    pub after: SnapshotId,
-    pub grid: MosaicGrid,
-    pub cells: Vec<Cell>,
-}
+#[path = "sample.rs"]
+mod sample;
+pub use sample::{Cell, Comparison};
 
 impl Comparison {
     pub async fn between(world: &World, before: SnapshotId, after: SnapshotId) -> Result<Self> {
-        let grid = grid()?;
-        let a = world.mosaic_on_at(&before, LAYER, LEVEL, &grid).await?;
-        let b = world.mosaic_on_at(&after, LAYER, LEVEL, &grid).await?;
-        let cells = a
-            .into_iter()
-            .zip(b)
-            .map(|(a, b)| Cell::difference(a, b))
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            before,
-            after,
-            grid,
-            cells,
-        })
-    }
-
-    pub fn cell_area(&self) -> f64 {
-        let [a, b, _, d, e, _] = self.grid.transform();
-        (a * e - b * d).abs()
+        Self::sample(world, LAYER, LEVEL, before, after, grid()?).await
     }
 
     pub fn metadata(&self) -> Value {
