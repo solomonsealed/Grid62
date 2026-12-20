@@ -175,7 +175,7 @@ impl Zone {
         [size, 0.0, west, 0.0, -size, north]
     }
 
-    fn projection(self) -> Result<Proj, GridError> {
+    pub(crate) fn projection(self) -> Result<Proj, GridError> {
         let name = match self.0 {
             61 => "ups".to_owned(),
             62 => "ups +south".to_owned(),
@@ -186,25 +186,65 @@ impl Zone {
         ))?)
     }
 
-    fn covers(self, centre: f64, span: f64, south: f64, north: f64) -> bool {
-        let overlap = f64::from(OVERLAP_M);
-        let margin = overlap / 110_574.0; // minimum metres per degree of latitude
-        if self.0 == 61 {
-            return south >= NORTH - margin;
+    fn latitude_range(self) -> (f64, f64) {
+        let margin = f64::from(OVERLAP_M) / 110_574.0; // minimum metres per degree of latitude
+        match self.0 {
+            61 => (NORTH - margin, 90.0),
+            62 => (-90.0, SOUTH + margin),
+            _ => (SOUTH - margin, NORTH + margin),
         }
-        if self.0 == 62 {
-            return north <= SOUTH + margin;
-        }
+    }
 
-        // The WGS 84 parallel closest to the equator has the least overlap in degrees.
-        let (sin, cos) = 0.0_f64.clamp(south, north).to_radians().sin_cos();
+    fn meridian(self) -> f64 {
+        6.0 * f64::from(self.0) - 183.0
+    }
+
+    // Angular half-width of a UTM strip and its overlap along a WGS 84 parallel.
+    fn half_width(lat: f64) -> f64 {
+        let (sin, cos) = lat.to_radians().sin_cos();
         let flattening = 1.0 / 298.257_223_563;
         let radius = 6_378_137.0 * cos / (1.0 - flattening * (2.0 - flattening) * sin * sin).sqrt();
-        let meridian = 6.0 * f64::from(self.0) - 183.0;
-        let half_width = wrap(centre - meridian).abs() + span / 2.0;
-        south >= SOUTH - margin
-            && north <= NORTH + margin
-            && (half_width - 3.0).to_radians() * radius <= overlap
+        3.0 + (f64::from(OVERLAP_M) / radius).to_degrees()
+    }
+
+    pub(crate) fn covers(self, centre: f64, span: f64, south: f64, north: f64) -> bool {
+        let (min, max) = self.latitude_range();
+        // The parallel closest to the equator has the least overlap in degrees.
+        south >= min
+            && north <= max
+            && (self.0 > 60
+                || wrap(centre - self.meridian()).abs() + span / 2.0
+                    <= Self::half_width(0.0_f64.clamp(south, north)))
+    }
+
+    // Bound all candidate cells. The exact footprint is checked again at each centre.
+    pub(crate) fn clip(self, [west, south, east, north]: [f64; 4]) -> Option<[f64; 4]> {
+        let (min, max) = self.latitude_range();
+        let south = south.max(min);
+        let north = north.min(max);
+        if south > north {
+            return None;
+        }
+        if self.0 > 60 {
+            return Some([west, south, east, north]);
+        }
+
+        // The overlap is widest towards the poles. Align the source to the
+        // strip's meridian so a date-line crossing works from either side.
+        let width = Self::half_width(south.abs().max(north.abs()));
+        let mid = self.meridian();
+        let origin = mid + wrap(west - mid);
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        for start in [origin - 360.0, origin, origin + 360.0] {
+            let lo = start.max(mid - width);
+            let hi = (start + (east - west)).min(mid + width);
+            if lo <= hi {
+                left = left.min(lo);
+                right = right.max(hi);
+            }
+        }
+        (left <= right).then_some([left, south, right, north])
     }
 }
 
@@ -218,7 +258,19 @@ impl fmt::Display for Zone {
     }
 }
 
-fn wrap(lon: f64) -> f64 {
+pub(crate) fn longitude_span([west, south, east, north]: [f64; 4]) -> Result<f64, GridError> {
+    let span = if east < west {
+        east + 360.0 - west
+    } else {
+        east - west
+    };
+    if !(span > 0.0 && span <= 360.0 && south >= -90.0 && south < north && north <= 90.0) {
+        return Err(GridError::InvalidBounds);
+    }
+    Ok(span)
+}
+
+pub(crate) fn wrap(lon: f64) -> f64 {
     let lon = lon % 360.0;
     if lon >= 180.0 {
         lon - 360.0
@@ -282,20 +334,21 @@ impl Window {
     /// outside the bounds. The entire box must fit the zone of its centre, including
     /// the 5 km overlap on each side.
     pub fn at_level([west, south, east, north]: [f64; 4], level: Level) -> Result<Self, GridError> {
-        let span = if east < west {
-            east + 360.0 - west
-        } else {
-            east - west
-        };
-        if !(span > 0.0 && span <= 360.0 && south >= -90.0 && south < north && north <= 90.0) {
-            return Err(GridError::InvalidBounds);
-        }
+        let span = longitude_span([west, south, east, north])?;
         let centre = west + span / 2.0;
         let zone = Zone::at(centre, (south + north) / 2.0)?;
         if !zone.covers(centre, span, south, north) {
             return Err(GridError::MultipleZones);
         }
+        Self::project(zone, level, [west, south, west + span, north])
+    }
 
+    pub(crate) fn project(
+        zone: Zone,
+        level: Level,
+        [west, south, east, north]: [f64; 4],
+    ) -> Result<Self, GridError> {
+        let span = east - west;
         let source = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
         let target = zone.projection()?;
         let [size, _, left, _, _, top] = zone.transform(level);

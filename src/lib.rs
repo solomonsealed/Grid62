@@ -14,6 +14,7 @@ mod chunks;
 mod grid;
 mod metadata;
 mod world;
+mod write_from;
 
 pub use grid::{GridError, Level, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};

@@ -110,7 +110,7 @@ impl World {
         metadata::checked(store(session).await).await
     }
 
-    async fn writer(&self) -> Result<Store> {
+    pub(crate) async fn writer(&self) -> Result<Store> {
         let session = self.0.writable_session("main").await?;
         metadata::checked(store(session).await).await
     }
@@ -120,7 +120,7 @@ async fn store(session: Session) -> Store {
     Store::from_session(Arc::new(RwLock::new(session))).await
 }
 
-async fn commit(store: &Store, message: impl Into<String>) -> Result<SnapshotId> {
+pub(crate) async fn commit(store: &Store, message: impl Into<String>) -> Result<SnapshotId> {
     let session = store.session();
     let mut session = session.write().await;
     if !session.has_uncommitted_changes() {

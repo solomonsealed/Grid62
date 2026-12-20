@@ -1,0 +1,95 @@
+//! Sample a geographic source into each participating projection in one session.
+
+use std::ops::Range;
+
+use proj4rs::{Proj, adaptors::transform_xy};
+
+use crate::{
+    Error, GridError, Level, Result, SnapshotId, Window, World, Zone, chunks,
+    grid::{longitude_span, wrap},
+    metadata,
+    world::commit,
+};
+
+impl World {
+    /// Write a WGS 84 source to every zone it touches, including the 5 km overlaps.
+    ///
+    /// Bounds are `[west, south, east, north]` in degrees. An east longitude
+    /// smaller than west crosses the date line. Use the layer's native level.
+    /// Each zone samples the source directly at cell centres inside the bounds.
+    /// The callback receives longitude and latitude in degrees. Return `None`
+    /// to keep a cell unchanged or `Some(f32::NAN)` to clear it.
+    ///
+    /// The operation uses one commit, or returns its base snapshot for a no-op.
+    /// Split large sources into smaller boxes if their projected rectangles
+    /// together exceed 2²⁸ cells. This limit is checked before any sampling.
+    pub async fn write_from(
+        &self,
+        layer: &str,
+        bounds: [f64; 4],
+        level: Level,
+        mut sample: impl FnMut(f64, f64) -> Option<f32>,
+    ) -> Result<SnapshotId> {
+        let span = longitude_span(bounds)?;
+        let [west, south, _, north] = bounds;
+        let west = wrap(west);
+        let mut remaining = 1_usize << 28;
+        let mut windows = Vec::new();
+        for id in 1..=62 {
+            let zone = Zone::new(id)?;
+            if let Some(part) = zone.clip([west, south, west + span, north]) {
+                let w = Window::project(zone, level, part)?;
+                remaining = remaining
+                    .checked_sub(w.rows() * w.cols())
+                    .ok_or(Error::TooLarge)?;
+                windows.push(w);
+            }
+        }
+
+        let store = self.writer().await?;
+        let geographic =
+            Proj::from_proj_string("+proj=longlat +datum=WGS84").map_err(GridError::from)?;
+        for w in windows {
+            let path = metadata::array_path(&store, layer, w).await?;
+            let zone = w.zone();
+            let projected = zone.projection()?;
+            for rows in ranges(w.row(), w.rows()) {
+                for cols in ranges(w.col(), w.cols()) {
+                    let tile =
+                        Window::new(zone, level, rows.start, cols.start, rows.len(), cols.len())?;
+                    let [size, _, x0, _, _, y0] = tile.transform();
+                    let mut cells = chunks::read(&store, &path, tile).await?;
+                    let mut changed = false;
+                    for (i, cell) in cells.iter_mut().enumerate() {
+                        let x = x0 + (i % tile.cols()) as f64 * size + size / 2.0;
+                        let y = y0 - (i / tile.cols()) as f64 * size - size / 2.0;
+                        let (lon, lat) =
+                            transform_xy(&projected, &geographic, x, y).map_err(GridError::from)?;
+                        let lon = wrap(lon.to_degrees());
+                        let lat = lat.to_degrees();
+                        if (south..=north).contains(&lat)
+                            && (lon - west).rem_euclid(360.0) <= span
+                            && zone.covers(lon, 0.0, lat, lat)
+                            && let Some(value) = sample(lon, lat)
+                        {
+                            changed |= value.to_bits() != cell.to_bits()
+                                && !(value.is_nan() && cell.is_nan());
+                            *cell = value;
+                        }
+                    }
+                    if changed {
+                        chunks::write(&store, &path, tile, &cells).await?;
+                    }
+                }
+            }
+        }
+        commit(&store, format!("Sample {layer} across zones")).await
+    }
+}
+
+// Keep each read and write within one storage chunk.
+fn ranges(start: usize, len: usize) -> impl Iterator<Item = Range<usize>> {
+    let end = start + len;
+    (start / chunks::SIDE..end.div_ceil(chunks::SIDE))
+        .map(move |i| start.max(i * chunks::SIDE)..end.min((i + 1) * chunks::SIDE))
+}

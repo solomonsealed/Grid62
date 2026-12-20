@@ -66,6 +66,13 @@ A missing chunk means all NaN. A malformed chunk is an error.
 Each update uses one writable Icechunk session on `main`. A patch replaces
 its entire rectangle. Later patches in the same operation take precedence.
 The writer deletes chunks that become all NaN. Overlap cells in adjacent
-zones have separate addresses and require separately projected values.
+zones have separate addresses. Explicit patches update only their own zone.
+
+`World::write_from` samples one geographic source independently in each
+affected zone. It tests the geographic bounds and the 5 km overlap at each
+projected cell centre. The callback can skip a cell, replace its value or
+clear it. An update covering more than 2²⁸ candidate cells across all zones
+fails before sampling. All changes share one snapshot.
+
 An empty update returns its base snapshot. Reads pin one snapshot for all
 the chunks in the requested window.
