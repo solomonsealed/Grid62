@@ -5,6 +5,34 @@ ID in [the release issue](https://github.com/solomonsealed/Grid62/issues/6).
 The [CI workflow](.github/workflows/ci.yml) checks stable Rust and the
 minimum compiler in `Cargo.toml`. All publication steps are manual.
 
+## Try the CLI artifacts
+
+Open [CLI artifacts](https://github.com/solomonsealed/Grid62/actions/workflows/cli-artifacts.yml)
+and select a successful run for the commit under review. Download and
+extract one artifact. These are unsigned test builds retained for 14 days.
+
+| Platform | Artifact | Verify in the extracted directory |
+| --- | --- | --- |
+| Linux x86-64 (GNU) | `grid62-x86_64-unknown-linux-gnu` | `sha256sum -c SHA256SUMS` |
+| macOS Apple silicon | `grid62-aarch64-apple-darwin` | `shasum -a 256 -c SHA256SUMS` |
+| Windows x86-64 | `grid62-x86_64-pc-windows-msvc` | `sha256sum -c SHA256SUMS` in Git Bash |
+
+Check the commit in `BUILD.txt` and compare the checksums with the job
+summary. The manifest covers the executable, `Grid62.zip`, `LICENSE`,
+`NOTICE` and `BUILD.txt`. On Linux and macOS, run `chmod +x grid62`
+after verification. Try `./grid62 --help` or `.\grid62.exe --help` in
+PowerShell. You can also [build from source](cli/README.md).
+
+To inspect the demo without running the binary, extract the entire
+`Grid62.zip` and open `Grid62/Grid62.qgs` in QGIS or `Grid62/change.svg`
+in a browser. Each runner creates its own synthetic survey pair with
+`demo-bundle`. Snapshot IDs and ZIP checksums vary between runs.
+Use the [map and totals](cli/demo/README.md) to check the results.
+
+Once the [workflow](.github/workflows/cli-artifacts.yml) is on the default
+branch, maintainers can run `gh workflow run cli-artifacts.yml --ref main`.
+Check the run’s commit before using the artifacts. Builds run only on request.
+
 ## Check the release candidate
 
 Review the public API and the [storage specification](SPEC.md). Update
@@ -48,6 +76,10 @@ and 49 gaps. Raw fill is 11,300 m³ and cut is 6,300 m³. The net is
 +5,000 m³ before filtering and +4,600 m³ for changes strictly greater
 than 0.5 m in magnitude. Each selected cell contributes its full difference.
 
+Repeat the comparison [with site boundaries](cli/SITES.md). Expect 137
+centres and +8,600 m³ on the pad. The two corners have 18 measured cells
+and 32 excluded cells. A zero net there applies only to the measured area.
+
 For a real pair, the [Longyearbyen walkthrough](examples/longyearbyen/README.md)
 checks 8,100 height pairs and their signed differences against GDAL to
 0.0001 m. Keep the input checksums and processing steps with the result.
@@ -75,8 +107,22 @@ example without relying on files in the checkout.
 
 ## Publish manually
 
-Confirm the name and version on [crates.io](https://crates.io/crates/grid62)
-at release time, then run `cargo publish --locked --dry-run`. After
-maintainer approval, publish the reviewed commit with
+From the repository root, check that the library version matches the
+release notes. Verify the package on the same commit.
+
+```sh
+cargo metadata --locked --no-deps --format-version 1 |
+  jq -er '.packages[] | select(.name == "grid62") | .version'
+cargo publish --dry-run --locked
+```
+
+The Linux CLI artifact job runs this dry run for the root library in
+`solomonsealed/Grid62` without a registry token. A dry run cannot reserve
+a name or confirm publication rights. At release time, check
+[crates.io](https://crates.io/crates/grid62) for name availability or
+ownership and ensure the version is unused. Stop if either check fails.
+
+After maintainer approval, publish the reviewed library with
 `cargo publish --locked`. Confirm the published version and documentation,
-then tag the same commit and attach the release notes.
+then tag the same commit and attach the release notes. The CLI stays
+outside the crate.

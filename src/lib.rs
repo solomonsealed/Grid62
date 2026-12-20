@@ -4,6 +4,10 @@
 //! address cells with [`Window::around`] or explicit row and column indexes.
 //! Use [`World::update`] for atomic edits and [`World::read_at`] for repeatable reads.
 //!
+//! The documentation on docs.rs includes the optional `geotiff` feature.
+//! Enable it to read a raster in memory with `GeoTiff` or stream tiles and
+//! strips into a layer with `GeoTiffReader` and `World::write_geotiff`.
+//!
 //! # Example
 //!
 //! ```

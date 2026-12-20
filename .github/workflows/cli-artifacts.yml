@@ -1,0 +1,76 @@
+name: CLI artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: Build and check ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            binary: grid62
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            binary: grid62
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            binary: grid62.exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      BIN: ${{ matrix.binary }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the native Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc +stable -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+      - name: Verify the root crate without publishing
+        if: runner.os == 'Linux' && github.repository == 'solomonsealed/Grid62'
+        run: cargo +stable publish --dry-run --locked --manifest-path Cargo.toml
+      - name: Build the locked CLI on its native host
+        run: cargo +stable build --release --locked --manifest-path cli/Cargo.toml --target-dir target
+      - name: Run the staged executable and create the demo
+        run: |
+          mkdir dist
+          cp "target/release/$BIN" LICENSE NOTICE dist/
+          cd dist
+          "./$BIN" --help
+          "./$BIN" demo-bundle Grid62.zip
+          test -s Grid62.zip
+          {
+            echo "Grid62 CLI for $TARGET"
+            echo "https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+            rustc +stable -vV
+          } > BUILD.txt
+      - name: Checksum every file
+        working-directory: dist
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            hash=(shasum -a 256)
+          else
+            hash=(sha256sum)
+          fi
+          "${hash[@]}" "$BIN" Grid62.zip LICENSE NOTICE BUILD.txt > SHA256SUMS
+          "${hash[@]}" -c SHA256SUMS
+          sed 's/^/    /' SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: grid62-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

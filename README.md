@@ -29,7 +29,7 @@ and corrects one cell. It needs no survey files or cloud credentials.
 Zone 10, 228 × 225 cells. Northwest cell changed from 42 m to 42.5 m.
 ```
 
-For a local repository, the [Rust CLI](cli/README.md) can import a GeoTIFF,
+For a local repository, the [Rust CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md) can import a GeoTIFF,
 inspect a snapshot and export a georeferenced raster as JSON.
 
 ## Cross a zone boundary with real terrain
@@ -74,7 +74,7 @@ Use `World::open(repo)` to reopen an existing Grid62 repository.
 `World::read` reads the current tip of `main`. For a consistent view of several
 layers, call `World::latest` once and pass that ID to each `read_at`.
 
-Try the [private S3 and R2 example](cloud/README.md) to create a repository,
+Try the [private S3 and R2 example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md) to create a repository,
 reopen it and verify an edit. It also runs locally against a disposable
 Moto server with dummy credentials.
 
@@ -164,13 +164,13 @@ either survey stay separate from measured zero change.
 
 ![A raised pad across zones 32 and 33 and an excavation southwest of it](examples/terrain/change.svg)
 
-Use [`grid62 compare`](cli/README.md#compare-two-surveys) on your own local
+Use [`grid62 compare`](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md#compare-two-surveys) on your own local
 snapshots to get the rasters, [cut and fill](examples/volume/README.md)
 and [changed regions](examples/regions/README.md) in one run. The CLI can
 also show how the volumes respond to several detection thresholds.
 
 To try the same synthetic site in a desktop GIS, generate a
-[portable QGIS project](cli/demo/README.md) with
+[portable QGIS project](https://github.com/solomonsealed/Grid62/blob/main/cli/demo/README.md) with
 `grid62 demo-bundle survey.zip`.
 
 ## Read a projected mosaic
@@ -385,7 +385,7 @@ repository root with `cargo test --locked --manifest-path interop/Cargo.toml --t
 The reader dependencies stay outside the library and its normal test suite.
 
 With `zarrs_icechunk` 0.5.1, a range request for an absent chunk can report
-a missing-key error. For sparse subsets the [readback example](interop/sparse.rs)
+a missing-key error. For sparse subsets the [readback example](https://github.com/solomonsealed/Grid62/blob/main/interop/sparse.rs)
 checks the key in the same immutable Icechunk snapshot before requesting
 ranges. This adds an index lookup. Only an absent key becomes Zarr fill.
 A malformed chunk still fails to decode. The test spans two chunks before
@@ -394,7 +394,7 @@ clearing both cells. Whole-chunk reads also work without this adapter.
 
 The [upstream range-read fix](https://github.com/zarrs/zarrs_icechunk/pull/18)
 shipped in [0.7.1](https://github.com/zarrs/zarrs_icechunk/releases/tag/v0.7.1).
-The [independent reader](interop/direct/main.rs) uses the stock 0.8.0
+The [independent reader](https://github.com/solomonsealed/Grid62/blob/main/interop/direct/main.rs) uses the stock 0.8.0
 adapter with Icechunk 2.5 on recent stable Rust. Its separate manifest
 keeps Grid62 on Icechunk 2.2.2 and Rust 1.93. To check the same four
 snapshots through both readers, run these commands from the repository root.
