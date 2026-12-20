@@ -29,6 +29,9 @@ and corrects one cell. It needs no survey files or cloud credentials.
 Zone 10, 228 × 225 cells. Northwest cell changed from 42 m to 42.5 m.
 ```
 
+For a local repository, the [Rust CLI](cli/README.md) can import a GeoTIFF,
+inspect a snapshot and export a georeferenced raster as JSON.
+
 ## Cross a zone boundary with real terrain
 
 The [Sierra Nevada example](examples/survey/README.md) imports a small
