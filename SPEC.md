@@ -119,3 +119,22 @@ reads the occupied native chunks. Each subsequent step reduces the preceding
 level. A rebuild replaces each occupied output chunk once and removes any
 obsolete ones. All derived levels share one commit. Native writes leave
 these levels and their source IDs unchanged.
+
+## Refreshing stored overviews
+
+`World::refresh_overviews` reads the source snapshot recorded by the last
+build. It locates that build in the current history and asks Icechunk for
+changes since the build. A change in another layer alone causes no write.
+When this layer changes, all its derived levels record the same input
+snapshot in one new commit, including levels in zones with unchanged data.
+
+Both supported reduction factors divide the 1,000-cell chunk side. Each
+changed child therefore supplies one disjoint rectangle within a single
+parent chunk. Refresh replaces those rectangles, preserving unchanged
+siblings. Deleting a child propagates fill through the same rectangles.
+An empty parent is removed. The next level uses the updated parent chunks.
+
+The first refresh performs a full rebuild. A different reduction, an
+unrecognized build commit, pruned history or changes to derived chunks
+also trigger a rebuild. Incompatible array or overview metadata still
+raises an error. Refresh and full rebuild use the same storage format.

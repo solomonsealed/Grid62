@@ -164,7 +164,7 @@ pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Res
 }
 
 impl Layer<'_> {
-    fn path(&self, zone: Zone, level: Level) -> ArrayPath {
+    pub fn path(&self, zone: Zone, level: Level) -> ArrayPath {
         ArrayPath {
             key: format!("{zone}/{}/{level}/{}", self.name, self.name),
             data_type: if level == self.native {
