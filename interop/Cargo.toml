@@ -9,6 +9,7 @@ name = "readback"
 path = "readback.rs"
 
 [dev-dependencies]
+async-trait = "0.1"
 grid62 = { path = "..", features = ["geotiff"] }
 serde_json = "1"
 tiff = { version = "0.11.3", default-features = false }

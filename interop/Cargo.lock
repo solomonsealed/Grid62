@@ -711,6 +711,7 @@ dependencies = [
 name = "grid62-interop"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "grid62",
  "serde_json",
  "tiff",
