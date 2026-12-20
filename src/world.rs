@@ -102,7 +102,7 @@ impl World {
         commit(&store, "Update Grid62 raster data").await
     }
 
-    async fn reader(&self, id: &SnapshotId) -> Result<Store> {
+    pub(crate) async fn reader(&self, id: &SnapshotId) -> Result<Store> {
         let session = self
             .0
             .readonly_session(&VersionInfo::SnapshotId(id.clone()))

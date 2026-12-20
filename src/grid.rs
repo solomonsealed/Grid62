@@ -175,7 +175,7 @@ impl Zone {
         [size, 0.0, west, 0.0, -size, north]
     }
 
-    fn projection(self) -> Result<Proj, GridError> {
+    pub(crate) fn projection(self) -> Result<Proj, GridError> {
         let name = match self.0 {
             61 => "ups".to_owned(),
             62 => "ups +south".to_owned(),
@@ -218,7 +218,19 @@ impl fmt::Display for Zone {
     }
 }
 
-fn wrap(lon: f64) -> f64 {
+pub(crate) fn longitude_span([west, south, east, north]: [f64; 4]) -> Result<f64, GridError> {
+    let span = if east < west {
+        east + 360.0 - west
+    } else {
+        east - west
+    };
+    if !(span > 0.0 && span <= 360.0 && south >= -90.0 && south < north && north <= 90.0) {
+        return Err(GridError::InvalidBounds);
+    }
+    Ok(span)
+}
+
+pub(crate) fn wrap(lon: f64) -> f64 {
     let lon = lon % 360.0;
     if lon >= 180.0 {
         lon - 360.0
@@ -282,14 +294,7 @@ impl Window {
     /// outside the bounds. The entire box must fit the zone of its centre, including
     /// the 5 km overlap on each side.
     pub fn at_level([west, south, east, north]: [f64; 4], level: Level) -> Result<Self, GridError> {
-        let span = if east < west {
-            east + 360.0 - west
-        } else {
-            east - west
-        };
-        if !(span > 0.0 && span <= 360.0 && south >= -90.0 && south < north && north <= 90.0) {
-            return Err(GridError::InvalidBounds);
-        }
+        let span = longitude_span([west, south, east, north])?;
         let centre = west + span / 2.0;
         let zone = Zone::at(centre, (south + north) / 2.0)?;
         if !zone.covers(centre, span, south, north) {

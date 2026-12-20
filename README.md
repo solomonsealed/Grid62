@@ -50,6 +50,10 @@ layers, call `World::latest` once and pass that ID to each `read_at`.
 
 ## What works today
 
+- **Mosaics.** `World::mosaic(layer, bounds, level, [rows, columns])` reads a
+  regular longitude and latitude grid across zones. Each output cell samples
+  the nearest value in the primary zone of its centre. Missing cells stay
+  NaN. Use `World::mosaic_at` for a specific snapshot.
 - **Coordinates.** Use `Window::around` for one-metre cells, `Window::at_level`
   for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
   indexes. The 60 UTM strips have signed northings across the equator. Two UPS
@@ -73,8 +77,8 @@ or Geography Art repositories.
 1. **Automatic overlap writes.** Sample one georeferenced source into every
    affected zone in a single commit. Test edits on the equator, the date line,
    both cap boundaries and the boundary between zones 32 and 33.
-2. **Reads across zones.** Read a larger area onto a caller's grid. Check
-   that a continuous test surface stays continuous across each boundary.
+2. **Projected mosaics.** Extend the WGS 84 reader to output grids in other
+   projections and check continuity across zone boundaries.
 3. **Release checks.** Verify stored arrays with an independent Zarr reader.
    Test a real elevation survey, document compatibility and measure the cost
    of a small update before publishing a crate.
