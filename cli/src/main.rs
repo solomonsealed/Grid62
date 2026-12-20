@@ -1,0 +1,244 @@
+//! Local Grid62 commands. Each successful operation prints one JSON object.
+
+use std::{
+    collections::BTreeMap,
+    env,
+    fs::{self, File},
+    io::{BufReader, BufWriter, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+use grid62::{
+    GeoTiff, Level, SnapshotId, World,
+    icechunk::{self, Repository, format::Path as ZarrPath, repository::VersionInfo},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const USAGE: &str = "Grid62 local raster tools
+  grid62 init NEW_DIR
+  grid62 create-layer DIR NAME LEVEL UNITS
+  grid62 inspect DIR [--snapshot ID]
+  grid62 import DIR NAME INPUT.tif --expect ID
+  grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]
+
+LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.
+Use inspect to get the current snapshot ID. Import updates main in one commit.
+Use one writer at a time. Export and init require a new path.";
+
+fn level(text: &str) -> Result<Level> {
+    Level::ALL
+        .into_iter()
+        .find(|l| l.to_string() == text)
+        .ok_or_else(|| format!("unknown cell size {text:?}, use a Grid62 level such as 50m").into())
+}
+
+fn id(text: &str) -> Result<SnapshotId> {
+    SnapshotId::try_from(text).map_err(|_| format!("invalid snapshot ID {text:?}").into())
+}
+
+async fn selected(world: &World, options: &[&str]) -> Result<SnapshotId> {
+    match options {
+        [] => Ok(world.latest().await?),
+        ["--snapshot", value] => id(value),
+        _ => Err(USAGE.into()),
+    }
+}
+
+async fn open(dir: &str) -> Result<World> {
+    let path = Path::new(dir);
+    if !path.is_dir() {
+        return Err(
+            format!("missing repository directory {dir:?}, use grid62 init to create one").into(),
+        );
+    }
+    let store = icechunk::new_local_filesystem_storage(path).await?;
+    let repo = Repository::open(None, store, Default::default())
+        .await
+        .map_err(|e| format!("cannot open Icechunk repository {dir:?} ({e})"))?;
+    Ok(World::open(repo).await?)
+}
+
+// Read the public Zarr layer descriptions at the selected snapshot. Grid62
+// handles array validation, sampling, projection and writes.
+async fn layers(world: &World, snapshot: &SnapshotId) -> Result<BTreeMap<String, Value>> {
+    let session = world
+        .repository()
+        .readonly_session(&VersionInfo::SnapshotId(snapshot.clone()))
+        .await?;
+    let root = session.get_group(&ZarrPath::root()).await?;
+    let metadata: Value = serde_json::from_slice(&root.user_data)?;
+    if metadata["attributes"]["grid62:version"] != 1 {
+        return Err(format!("snapshot {snapshot} does not contain a Grid62 v1 grid").into());
+    }
+    let parent = ZarrPath::try_from("/layers")?;
+    let mut layers = BTreeMap::new();
+    for node in session.list_nodes(&parent).await? {
+        let node = node?;
+        if node.path.parent().as_ref() != Some(&parent) {
+            continue;
+        }
+        let name = node.path.name().ok_or("missing layer name")?;
+        let metadata: Value = serde_json::from_slice(&node.user_data)?;
+        let layer = &metadata["attributes"]["utm:layer"];
+        if layer["name"] != name {
+            return Err(format!("invalid layer description at {}", node.path).into());
+        }
+        layers.insert(name.to_owned(), layer.clone());
+    }
+    Ok(layers)
+}
+
+async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Level, String)> {
+    let catalog = layers(world, snapshot).await?;
+    let info = catalog.get(name).ok_or_else(|| {
+        format!("no layer {name:?} at {snapshot}, use grid62 inspect to list available layers")
+    })?;
+    let size = level(info["native"].as_str().ok_or("missing native cell size")?)?;
+    let units = info["variables"][0]["units"]
+        .as_str()
+        .ok_or("missing layer units")?;
+    Ok((size, units.to_owned()))
+}
+
+#[derive(Serialize)]
+struct Raster<'a> {
+    snapshot: String,
+    layer: &'a str,
+    units: String,
+    crs: &'static str,
+    bounds: [f64; 4],
+    shape: [usize; 2],
+    values: &'a [f32],
+}
+
+impl Raster<'_> {
+    fn save(&self, path: &str) -> Result<()> {
+        // JSON encodes NaN as null. Never conflate infinite measurements with gaps.
+        if self.values.iter().any(|v| v.is_infinite()) {
+            return Err("JSON cannot represent infinite samples, choose a different area".into());
+        }
+        let file = File::create_new(path)
+            .map_err(|e| format!("cannot create {path:?} ({e}), choose a new output path"))?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, self)?;
+        writer.flush()?;
+        Ok(())
+    }
+}
+
+async fn run(args: &[&str]) -> Result<Value> {
+    match args {
+        ["init", dir] => {
+            fs::create_dir(dir)
+                .map_err(|e| format!("cannot create {dir:?} ({e}), choose a new directory"))?;
+            let store = icechunk::new_local_filesystem_storage(Path::new(dir)).await?;
+            let repo = Repository::create(None, store, Default::default(), None, true).await?;
+            let world = World::create(repo).await?;
+            Ok(json!({"snapshot": world.latest().await?.to_string()}))
+        }
+        ["create-layer", dir, name, size, units] => {
+            let world = open(dir).await?;
+            let snapshot = world.create_layer(name, level(size)?, units).await?;
+            Ok(json!({"snapshot": snapshot.to_string(), "layer": name}))
+        }
+        ["inspect", dir, options @ ..] => {
+            let world = open(dir).await?;
+            let snapshot = selected(&world, options).await?;
+            let info = world.repository().lookup_snapshot(&snapshot).await?;
+            let catalog = layers(&world, &snapshot).await?;
+            Ok(json!({
+                "snapshot": snapshot.to_string(),
+                "parent": info.parent_id.map(|p| p.to_string()),
+                "message": info.message,
+                "layers": catalog
+            }))
+        }
+        ["import", dir, name, input, "--expect", expected] => {
+            let world = open(dir).await?;
+            let before = world.latest().await?;
+            if id(expected)? != before {
+                return Err(format!(
+                    "main is at {before}, run grid62 inspect before retrying this import"
+                )
+                .into());
+            }
+            let (size, _) = layer(&world, &before, name).await?;
+            let file = File::open(input).map_err(|e| format!("cannot open {input:?} ({e})"))?;
+            let raster = GeoTiff::read(BufReader::new(file))
+                .map_err(|e| format!("cannot import {input:?} ({e})"))?;
+            let snapshot = world
+                .write_from(name, raster.bounds(), size, |lon, lat| {
+                    raster.sample(lon, lat)
+                })
+                .await?;
+            Ok(
+                json!({"snapshot": snapshot.to_string(), "previous": before.to_string(), "layer": name}),
+            )
+        }
+        [
+            "export",
+            dir,
+            name,
+            w,
+            s,
+            e,
+            n,
+            rows,
+            cols,
+            output,
+            options @ ..,
+        ] => {
+            let bounds = [w.parse()?, s.parse()?, e.parse()?, n.parse()?];
+            let shape = [rows.parse()?, cols.parse()?];
+            let world = open(dir).await?;
+            let snapshot = selected(&world, options).await?;
+            let (size, units) = layer(&world, &snapshot, name).await?;
+            let values = world
+                .mosaic_at(&snapshot, name, bounds, size, shape)
+                .await?;
+            Raster {
+                snapshot: snapshot.to_string(),
+                layer: name,
+                units,
+                crs: "EPSG:4326",
+                bounds,
+                shape,
+                values: &values,
+            }
+            .save(output)?;
+            Ok(json!({"snapshot": snapshot.to_string(), "output": output, "shape": shape}))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let Ok(args) = env::args_os()
+        .skip(1)
+        .map(|s| s.into_string())
+        .collect::<std::result::Result<Vec<_>, _>>()
+    else {
+        eprintln!("Grid62 expects UTF-8 arguments");
+        return ExitCode::FAILURE;
+    };
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if matches!(args.as_slice(), ["-h" | "--help"]) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match run(&args).await {
+        Ok(summary) => {
+            println!("{summary}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("grid62 failed with {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
