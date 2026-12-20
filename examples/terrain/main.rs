@@ -157,7 +157,21 @@ mod tests {
         let reopened = common::read(&dir).await?;
         assert_eq!(reopened.cells, original.cells);
         assert_eq!(reopened.after, original.after);
-        drop((world, change, mask));
+        // The signed UTM raster can itself be imported. Check each of its
+        // 640 cells, including holes and the seam between the two zones.
+        world.create_layer("change", common::LEVEL, "m").await?;
+        let file = fs::File::open(dir.join("change.tif"))?;
+        let mut reader = grid62::GeoTiffReader::new(file, 4096)?;
+        let id = world
+            .write_geotiff("change", common::LEVEL, &mut reader)
+            .await?;
+        let saved = world
+            .mosaic_on_at(&id, "change", common::LEVEL, &original.grid)
+            .await?;
+        for (actual, expected) in saved.into_iter().zip(dz) {
+            assert!(actual == expected || (actual.is_nan() && expected.is_nan()));
+        }
+        drop((world, change, mask, reader));
         fs::remove_dir_all(dir)?;
         Ok(())
     }

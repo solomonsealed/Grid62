@@ -21,8 +21,9 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
 - Store float32, uint8, int16 or uint16 samples. Read values as `f32`
   with NaN for missing cells. Apply several patches in one commit.
 - Sample geographic input across zones. The optional `geotiff` feature
-  reads north-up single-band PixelIsArea data in EPSG:4326. Stream tiles or
-  strips with `GeoTiffReader` and `World::write_geotiff` in one commit.
+  reads north-up single-band PixelIsArea inputs in EPSG:4326 and WGS 84 UTM.
+  Inspect headers with `GeoTiffInfo` and stream tiles or strips with
+  `GeoTiffReader` and `World::write_geotiff` in one commit.
 - [Compare two snapshots](examples/changes.rs) of the same layer.
   `changed_windows` finds native chunks touched since an ancestor using
   unpruned history. `cell_changes` compares up to one million native cells
