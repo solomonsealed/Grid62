@@ -10,6 +10,8 @@
 #![doc = include_str!("../examples/seattle.rs")]
 //! ```
 
+mod mosaic;
+
 mod chunks;
 mod data_type;
 mod grid;
