@@ -4,6 +4,8 @@ mod bundle;
 #[path = "../../examples/terrain/sample.rs"]
 mod common;
 mod compare;
+#[path = "../../examples/history/reader.rs"]
+mod history;
 #[path = "../../examples/terrain/raster.rs"]
 mod raster;
 #[path = "../../examples/regions/regions.rs"]
@@ -32,6 +34,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "Grid62 local raster tools
   grid62 demo-bundle NEW_FILE.zip
+  grid62 history demo NEW_DIR
+  grid62 history read REPO MANIFEST LON LAT FROM TO NEW_DIR
   grid62 init NEW_DIR
   grid62 create-layer DIR NAME LEVEL UNITS
   grid62 inspect DIR [--snapshot ID]
@@ -41,9 +45,10 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]
 
 LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.
+History uses YYYY-MM-DD publication dates. Set FROM and TO equal for one day.
 Use inspect to get the current snapshot ID. Import updates main in one commit.
 Compare accepts a WGS 84 UTM analysis grid. See cli/README.md for the request.
-Use one writer at a time. Compare, export and init require a new path.";
+Use one writer at a time. Compare, export, history and init require a new path.";
 
 fn level(text: &str) -> Result<Level> {
     Level::ALL
@@ -149,6 +154,18 @@ impl Raster<'_> {
 async fn run(args: &[&str]) -> Result<Value> {
     match args {
         ["demo-bundle", output] => bundle::run(Path::new(output)).await,
+        ["history", options @ ..] => {
+            let (output, report) = history::run(options).await?;
+            let samples = report["samples"]
+                .as_array()
+                .ok_or("missing history samples")?;
+            let last = samples.last().ok_or("empty history")?;
+            Ok(json!({
+                "output": output, "sample_count": samples.len(),
+                "snapshot": last["snapshot"], "published": last["published"],
+                "height_m": last["height_m"], "source_key": last["source_key"]
+            }))
+        }
         ["init", dir] => {
             fs::create_dir(dir)
                 .map_err(|e| format!("cannot create {dir:?} ({e}), choose a new directory"))?;

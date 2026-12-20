@@ -14,6 +14,11 @@ repository containing a single synthetic 10 m cell at 9.00005° E, 0.0005° N.
 Each publication commits a height and a survey key together. The example
 uses the default features and needs no external data.
 
+With the [Grid62 CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md#check-the-height-published-on-a-given-day)
+installed, replace `cargo run --locked --example history --` with
+`grid62 history`. Both entry points use the same reader and write the same
+reports for a given manifest, repository and query.
+
 ```sh
 work=$(mktemp -d)
 cargo run --locked --example history -- demo "$work/site"
@@ -98,3 +103,34 @@ cmp "$work/site/history.svg" examples/history/history.svg
 ```
 
 Fresh runs create different snapshot IDs and reproduce the same SVG.
+
+## Replay two real elevations
+
+After the [Longyearbyen walkthrough](../longyearbyen/README.md), keep its
+`$work` directory. The inputs identify survey years, so this example
+assigns two **illustrative publication dates** to the snapshots. Neither
+date is a claim about when the survey was flown or published. This
+height-only repository has no source layer. The mapping from each survey
+year to its snapshot stays in `snapshots.json`.
+
+```sh
+jq '{
+  layer, vertical_reference,
+  snapshots: [
+    {published:"2026-12-01", event:"survey", snapshot:.["1990"]},
+    {published:"2026-12-02", event:"survey", snapshot:.["2009"]}
+  ]
+}' "$work/result/snapshots.json" > "$work/publications.json"
+
+cargo run --locked --example history -- read \
+  "$work/result/icechunk" "$work/publications.json" \
+  15.5112756265145 78.0579643114301 2026-12-01 2026-12-02 "$work/point"
+jq '.samples[] | [.height_m, .source_key]' "$work/point/history.json"
+```
+
+This is the first cell centre in `samples.tsv`, easting 511810 m and
+northing 8664890 m in EPSG:32633. The reference pair reads **644.870 m**
+and **635.588 m**. Both source keys are null. Use the same first date
+twice to retrieve just the earlier value. See the [data credit and
+processing steps](../longyearbyen/README.md#data-credit). Interpreting
+the difference requires independent alignment and uncertainty checks.

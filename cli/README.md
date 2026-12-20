@@ -13,6 +13,40 @@ Run `target/debug/grid62 demo-bundle survey.zip` for a
 [synthetic QGIS project](demo/README.md) with a browser preview, inspection
 footprints and a volume report. No input files or external services are needed.
 
+## Check the height published on a given day
+
+Use the CLI to trace one location through eight synthetic publications.
+The first command creates a local Icechunk repository, a dated manifest,
+`history.json` and a chart in `history.svg`. The second reads the saved
+snapshots to answer what a reviewer would have seen on May 20.
+
+```sh
+bin=target/debug/grid62
+history_dir=$(mktemp -d)
+"$bin" history demo "$history_dir/site"
+"$bin" history read "$history_dir/site/icechunk" "$history_dir/site/manifest.json" \
+    9.00005 0.0005 2024-05-20 2024-05-20 "$history_dir/may"
+cat "$history_dir/may/history.json"
+```
+
+The result is **3.00 m**, published May 18. Survey C was acquired May 2.
+The revision corrected the reported height from 3.50 m. Open the full
+`site/history.svg` to see the later withdrawal and gap in coverage.
+
+For your own data, run `grid62 history read REPO MANIFEST LON LAT FROM TO NEW_DIR`.
+Supply a local repository, the [publication manifest](../examples/history/README.md#query-your-own-grid62-repository)
+and WGS 84 coordinates in degrees. Enter publication dates as `YYYY-MM-DD`.
+The opening value comes from the last publication on or before `FROM`, if
+available. The report then includes all later publications through `TO`.
+Use the same date twice for the state at the end of that day.
+
+Both commands require a new output directory. Their JSON summary gives
+`output`, `sample_count` and the final selected publication's `snapshot`,
+`published`, `height_m` and `source_key`. Missing elevation is `null`.
+The source key is also `null` if you omit the optional source layer.
+The report file retains all selected snapshots and their available source
+details. The calendar and survey metadata come from the supplied manifest.
+
 ## Try a survey
 
 Use the `sierra.tif` download from the [Sierra Nevada example](../examples/survey/README.md#run-the-example).
@@ -42,6 +76,8 @@ Each success prints a JSON object with a `snapshot` field or, for a
 comparison, both `before` and `after` IDs. Errors go to stderr and return a nonzero exit status.
 Use UTF-8 arguments and **one writer at a time**.
 
+- `history demo NEW_DIR` and `history read REPO MANIFEST LON LAT FROM TO NEW_DIR`
+  write a [point history](#check-the-height-published-on-a-given-day) as JSON and SVG.
 - `init NEW_DIR` initializes the repository in a new directory.
 - `create-layer DIR NAME LEVEL UNITS` creates a sparse float32 layer.
   Choose a [Grid62 cell size](../SPEC.md#cell-addresses) and use `1` for
