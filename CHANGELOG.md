@@ -23,7 +23,10 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
 - Sample geographic input across zones. The optional `geotiff` feature
   reads north-up single-band PixelIsArea inputs in EPSG:4326 and WGS 84 UTM.
   Inspect headers with `GeoTiffInfo` and stream tiles or strips with
-  `GeoTiffReader` and `World::write_geotiff` in one commit.
+  `GeoTiffReader` and `World::write_geotiff` in one commit. Missing pixels
+  preserve prior measurements by default. For a replacement, pass
+  `NoDataPolicy::Clear` to `World::write_geotiff_with_policy`. Both modes
+  leave cells outside the source rectangle unchanged.
 - [Compare two snapshots](examples/changes.rs) of the same layer.
   `changed_windows` finds native chunks touched since an ancestor using
   unpruned history. `cell_changes` compares up to one million native cells
@@ -36,14 +39,29 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
 - Build mean or mode overviews. Refresh affected chunks after a native
   edit, with a full rebuild when incremental updates are unsafe.
 
+### Survey and publishing examples
+
+- Compare two [synthetic surveys](examples/terrain/README.md) across 12°E.
+  Export signed change and coverage as GeoTIFFs, compute
+  [cut and fill](examples/volume/README.md) and map
+  [changed regions](examples/regions/README.md) as GeoJSON.
+- Check two [Longyearbyen elevation models](examples/longyearbyen/README.md)
+  against independent GDAL samples on a common 20 m grid.
+- [Trace a measurement](examples/lineage/README.md) through a new flight,
+  reprocessing and withdrawal. The example commits heights and source
+  keys together and uses an embedded source catalog.
+- [Identify affected XYZ products](examples/impact/README.md) from touched
+  chunks and compare the resulting tile cache with a full render.
+
 ### Compatibility and limits
 
 - Requires Rust 1.93 or later. Grid62 pins Icechunk 2.2.2 and validates
   its own format marker. Existing Geography Art and `icechunk-utm`
   repositories require conversion. There is no automatic migration.
-- UTM strips are a uniform six degrees wide with signed northings south
-  of the equator. Supply values in compatible units and datums. Grid62
-  performs no vertical transformation.
+- Grid62 uses six-degree UTM strips with signed northings south of the
+  equator. Southern UTM GeoTIFFs use the standard 10,000,000 m false
+  northing. Supply compatible units and datums. Grid62 performs no
+  vertical transformation.
 - A window must fit one zone including its 5 km overlap. Overlap copies
   are separate samples. Use a common mosaic grid for regional totals.
   A single read is limited to 2²⁸ cells. Native edits leave derived levels
@@ -55,6 +73,7 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
   chunks or check each key in the same snapshot before a range read.
   Missing keys yield fill. Malformed chunks still fail to decode. See
   [the sparse readback issue](https://github.com/solomonsealed/Grid62/issues/26).
+  A separate test reads the same snapshots directly with the 0.8.0 adapter.
 
 The [one-cell measurement](examples/measure.md) includes chunk counts,
 compressed payload sizes and the conditions of the run. Timings depend on
@@ -62,9 +81,15 @@ the storage backend, input and build profile.
 
 ### Companion tools in the repository
 
-Two unpublished packages build separately from the library. The
-[local CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md)
-inspects snapshots, imports GeoTIFFs in memory and exports raster JSON.
+The unpublished [local CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md)
+builds separately from the library. It inspects snapshots, imports
+GeoTIFFs in memory or by streaming and exports raster JSON. Use
+`grid62 compare` to compare two saved snapshots on a north-up WGS 84 UTM
+grid of up to 65,536 cells. The report includes change and coverage
+rasters, region footprints, raw and thresholded volumes, sensitivity
+results and a manifest for replay.
+
 The [S3 example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md)
-verifies an edit after reopening a repository. It includes a local Moto
-workflow and configuration guidance for private S3 and R2 buckets.
+also builds separately and verifies an edit after reopening a repository.
+It includes a local Moto workflow and configuration guidance for private
+S3 and R2 buckets.
