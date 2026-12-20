@@ -63,8 +63,10 @@ Use UTF-8 arguments and **one writer at a time**.
 - `compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR` reads two fixed
   snapshots and writes a [survey report](#compare-two-surveys). Both
   snapshots must use the same native cell size and have layer units `m`.
-  Append `--sites SITES.geojson` to report [coverage and volumes for each
-  work boundary](SITES.md).
+  Add `--before-footprint A.geojson` or `--after-footprint B.geojson`
+  (or both) to restrict [where each survey observed ground](FOOTPRINTS.md).
+  Combine either with `--sites SITES.geojson` for [coverage and volumes
+  within each work boundary](SITES.md).
 
 ### Import large surveys or replace missing pixels
 
@@ -84,9 +86,11 @@ A missing pixel leaves the old measurement in place. Use `--no-data clear`
 for a replacement survey. It removes old values at sample centres inside
 the input rectangle where the new file has NaN or its no-data value.
 **Both modes retain data outside the file.** If the second survey is
-smaller, clip the analysis to the intended footprint or supply a padded
-replacement covering the earlier extent. Otherwise retained measurements
-can appear as unchanged ground. A valid zero remains a measurement.
+smaller, retained heights can appear as unchanged ground. Use
+[`compare --after-footprint`](FOOTPRINTS.md) to exclude them from the
+comparison while preserving stored coverage. To remove them from storage,
+pad the replacement with no-data over the earlier extent and import with
+`--no-data clear`. A valid zero remains a measurement.
 
 ## Raster JSON
 
@@ -140,8 +144,10 @@ Stay within 100,000–900,000 m easting, the indicated hemisphere and
 the GeoJSON geometries and retains the grid and region summaries in memory.
 
 Each output centre samples one native cell per snapshot in the primary
-zone. The raw signed change is after minus before. Coverage requires
-observations in both snapshots. A comparison without shared coverage fails.
+zone. The raw signed change is after minus before. A measured cell requires
+both heights and inclusion in any [supplied footprints](FOOTPRINTS.md).
+With footprints, a grid lacking paired observations yields coverage and
+`no_shared_coverage` with null volumes. Without footprints it fails.
 
 | Output | Contents |
 | --- | --- |

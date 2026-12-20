@@ -11,7 +11,7 @@ use proj4rs::{Proj, adaptors::transform_xy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Result, common::Comparison, layer, open, raster, regions, totals};
+use crate::{Result, common::Comparison, layer, open, raster, regions, sites::Masks, totals};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -148,10 +148,25 @@ impl Request {
     }
 
     pub(crate) fn volumes(&self, survey: &Comparison) -> Result<Value> {
+        self.volume_rows(survey, false)
+    }
+
+    fn volume_rows(&self, survey: &Comparison, has_footprints: bool) -> Result<Value> {
         let area = survey.cell_area();
         let row = |t: &Threshold| -> Result<Value> {
-            let totals = totals::integrate(&survey.cells, area, t.metres)?;
+            let totals = if has_footprints {
+                totals::accumulate(&survey.cells, area, t.metres)?
+            } else {
+                totals::integrate(&survey.cells, area, t.metres)?
+            };
             let mut report = totals.report(area, t.metres);
+            if has_footprints {
+                report["status"] = json!(if totals.measured == 0 {
+                    "no_shared_coverage"
+                } else {
+                    "measured"
+                });
+            }
             report["threshold_source"] = json!(t.source);
             Ok(report)
         };
@@ -184,16 +199,14 @@ pub async fn run(
     after: SnapshotId,
     request: &str,
     output: &Path,
-    site_path: Option<&str>,
+    options: &[&str],
 ) -> Result<Value> {
     let request = Request::load(request)?;
     let grid = request.grid()?;
     if output.try_exists()? {
         return Err("choose a new output directory".into());
     }
-    let sites = site_path
-        .map(|p| crate::sites::Sites::read(p, &grid))
-        .transpose()?;
+    let mut masks = Masks::read(options, &grid)?;
     let world = open(dir).await?;
     let (level, units) = layer(&world, &before, name).await?;
     let (other_level, other_units) = layer(&world, &after, name).await?;
@@ -201,22 +214,21 @@ pub async fn run(
         return Err("both snapshots need the same native cell size and units m".into());
     }
 
-    let survey = Comparison::sample(&world, name, level, before, after, grid).await?;
-    let mut volumes = request.volumes(&survey)?;
-    let manifest = request.manifest(&survey, name, level);
+    let survey = if masks.has_footprints() {
+        Comparison::sample_with(&world, name, level, before, after, grid, |i, a, b| {
+            masks.filter(i, a, b)
+        })
+        .await?
+    } else {
+        Comparison::sample(&world, name, level, before, after, grid).await?
+    };
+    let mut volumes = request.volume_rows(&survey, masks.has_footprints())?;
+    let mut manifest = request.manifest(&survey, name, level);
     eprintln!("{}", manifest["warning"].as_str().unwrap());
     // Atomically reserve a new directory even if another writer raced us.
     // Leave any incomplete files for diagnosis. The manifest is written last.
     fs::create_dir(output)?;
-    let mut manifest = manifest;
-    if let Some(sites) = sites {
-        manifest["sites"] = sites.policy();
-        manifest["files"]
-            .as_array_mut()
-            .ok_or("missing comparison file inventory")?
-            .extend([json!("sites.geojson"), json!("sites.json")]);
-        sites.write(output, &survey, request.threshold.metres, &manifest)?;
-    }
+    masks.write(output, &survey, request.threshold(), &mut manifest)?;
     raster::write(output, &survey)?;
     let mut out = BufWriter::new(File::create_new(output.join("regions.geojson"))?);
     regions::export(
@@ -232,8 +244,14 @@ pub async fn run(
     volumes["comparison"] = manifest.clone();
     save(&output.join("volume.json"), &volumes)?;
     save(&output.join("manifest.json"), &manifest)?;
-    Ok(json!({
+    let mut summary = json!({
         "before": manifest["before"], "after": manifest["after"], "output": output,
         "net_m3": volumes["selected"]["net_m3"], "measured_area_m2": volumes["selected"]["measured_area_m2"]
-    }))
+    });
+    if masks.has_footprints() {
+        summary["observations"] = manifest["observations"].clone();
+        summary["status"] = volumes["selected"]["status"].clone();
+        summary["excluded_area_m2"] = volumes["selected"]["excluded_area_m2"].clone();
+    }
+    Ok(summary)
 }

@@ -42,12 +42,30 @@ impl Comparison {
         after: SnapshotId,
         grid: MosaicGrid,
     ) -> Result<Self> {
+        Self::sample_with(world, layer, level, before, after, grid, |_, a, b| (a, b)).await
+    }
+
+    // Visit each row-major pair before classifying coverage. Callers can
+    // replace unobserved heights with NaN without editing either snapshot.
+    pub async fn sample_with(
+        world: &World,
+        layer: &str,
+        level: Level,
+        before: SnapshotId,
+        after: SnapshotId,
+        grid: MosaicGrid,
+        mut filter: impl FnMut(usize, f32, f32) -> (f32, f32),
+    ) -> Result<Self> {
         let a = world.mosaic_on_at(&before, layer, level, &grid).await?;
         let b = world.mosaic_on_at(&after, layer, level, &grid).await?;
         let cells = a
             .into_iter()
             .zip(b)
-            .map(|(a, b)| Cell::difference(a, b))
+            .enumerate()
+            .map(|(i, (a, b))| {
+                let (a, b) = filter(i, a, b);
+                Cell::difference(a, b)
+            })
             .collect::<Result<_>>()?;
         Ok(Self {
             before,

@@ -1,4 +1,4 @@
-//! WGS 84 site masks. Inputs must be simple polygons with valid holes.
+//! WGS 84 site and observation masks. Inputs must be simple polygons with valid holes.
 //! Check coordinates and ring structure here, leaving topology repair to GIS tools.
 
 use std::collections::BTreeSet;
@@ -31,45 +31,71 @@ impl Site {
     }
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Site>> {
-    let collection: Value = serde_json::from_slice(bytes)?;
-    if collection["type"] != "FeatureCollection" {
-        return Err("expected a GeoJSON FeatureCollection".into());
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Sites,
+    Footprint,
+}
+
+pub(super) fn parse(bytes: &[u8], kind: Kind) -> Result<Vec<Site>> {
+    let input: Value = serde_json::from_slice(bytes)?;
+    let features = match input["type"].as_str() {
+        Some("FeatureCollection") => nonempty(&input["features"])?,
+        Some("Feature") if kind == Kind::Footprint => std::slice::from_ref(&input),
+        Some("Polygon" | "MultiPolygon") if kind == Kind::Footprint => {
+            return Ok(vec![Site {
+                id: Value::Null,
+                parts: parts(&input)?,
+            }]);
+        }
+        _ if kind == Kind::Sites => return Err("expected a GeoJSON FeatureCollection".into()),
+        _ => {
+            return Err(
+                "expected a GeoJSON Polygon, MultiPolygon, Feature or FeatureCollection".into(),
+            );
+        }
+    };
+    if input.get("crs").is_some() {
+        return Err(CRS_ERROR.into());
     }
     let mut ids = BTreeSet::new();
     let mut sites = Vec::new();
-    for feature in nonempty(&collection["features"])? {
-        let shape = &feature["geometry"];
-        if [&collection, feature, shape]
-            .iter()
-            .any(|v| v.get("crs").is_some())
-        {
-            return Err("supply WGS 84 longitude and latitude without a legacy crs member".into());
+    for feature in features {
+        if feature.get("crs").is_some() {
+            return Err(CRS_ERROR.into());
+        }
+        if feature["type"] != "Feature" {
+            return Err("expected a GeoJSON Feature".into());
         }
         let id = &feature["id"];
-        if feature["type"] != "Feature"
-            || !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| !s.trim().is_empty()))
-        {
-            return Err("each GeoJSON Feature needs a nonempty string or integer id".into());
+        if kind == Kind::Sites {
+            if !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| !s.trim().is_empty())) {
+                return Err("each GeoJSON Feature needs a nonempty string or integer id".into());
+            }
+            if !ids.insert(id.to_string()) {
+                return Err(format!("duplicate site id {id}").into());
+            }
         }
-        if !ids.insert(id.to_string()) {
-            return Err(format!("duplicate site id {id}").into());
-        }
-        let coords = &shape["coordinates"];
-        let parts = match shape["type"].as_str() {
-            Some("Polygon") => vec![polygon(coords)?],
-            Some("MultiPolygon") => nonempty(coords)?
-                .iter()
-                .map(polygon)
-                .collect::<Result<_>>()?,
-            _ => return Err(format!("site {id} needs a Polygon or MultiPolygon").into()),
-        };
         sites.push(Site {
             id: id.clone(),
-            parts,
+            parts: parts(&feature["geometry"])?,
         });
     }
     Ok(sites)
+}
+
+const CRS_ERROR: &str = "supply WGS 84 longitude and latitude without a legacy crs member";
+
+fn parts(shape: &Value) -> Result<Vec<Polygon>> {
+    if shape.get("crs").is_some() {
+        return Err(CRS_ERROR.into());
+    }
+    let coords = &shape["coordinates"];
+    match shape["type"].as_str() {
+        Some("Polygon") => Ok(vec![polygon(coords)?]),
+        Some("MultiPolygon") => nonempty(coords)?.iter().map(polygon).collect(),
+        _ => Err("expected a Polygon or MultiPolygon".into()),
+    }
 }
 
 fn nonempty(value: &Value) -> Result<&[Value]> {
@@ -166,9 +192,10 @@ mod tests {
     }
 
     fn collection(features: Value) -> Result<Vec<Site>> {
-        parse(&serde_json::to_vec(
-            &json!({"type":"FeatureCollection", "features":features}),
-        )?)
+        parse(
+            &serde_json::to_vec(&json!({"type":"FeatureCollection", "features":features}))?,
+            Kind::Sites,
+        )
     }
 
     #[test]

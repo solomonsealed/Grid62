@@ -33,7 +33,7 @@ pub fn integrate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, 
     Ok(totals)
 }
 
-// An individual site can be empty even when the survey grids overlap.
+// An individual site or a pair of observation footprints can lack shared coverage.
 pub fn accumulate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
     if !threshold_m.is_finite() || threshold_m < 0. {
         return Err("expected a finite, non-negative threshold in metres");
@@ -80,14 +80,16 @@ impl Totals {
         report["area_method"] = json!("absolute determinant of the projected grid transform");
         report["cell_area_m2"] = json!(area);
         report["total_area_m2"] = json!((self.measured + self.excluded()) as f64 * area);
-        report["changed_area_m2"] = json!(self.changed as f64 * area);
+        // No shared samples cannot establish zero change.
+        let paired = self.measured > 0;
+        report["changed_area_m2"] = json!(paired.then_some(self.changed as f64 * area));
         report["threshold_m"] = json!(threshold_m);
         report["rule"] = json!(
             "absolute height difference > threshold, fill for rises, cut for drops, net = fill - cut"
         );
-        report["fill_m3"] = json!(self.fill_m3);
-        report["cut_m3"] = json!(self.cut_m3);
-        report["net_m3"] = json!(self.net_m3());
+        report["fill_m3"] = json!(paired.then_some(self.fill_m3));
+        report["cut_m3"] = json!(paired.then_some(self.cut_m3));
+        report["net_m3"] = json!(paired.then_some(self.net_m3()));
         report
     }
 }

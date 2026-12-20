@@ -286,6 +286,47 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     assert_eq!(rows[2]["lost_area_m2"], 2_000_000.);
     assert_eq!(rows[2]["volumes"], Value::Null);
 
+    // Restrict the second observation to the west of the seam. The two
+    // shared zeros are real, while four stored changes to the east drop out.
+    fs::write(cli.0.join("west.geojson"),
+        br#"{"type":"Polygon","coordinates":[[[11.97,0],[12,0],[12,0.04],[11.97,0.04],[11.97,0]]]}"#)?;
+    let masked = cli.success(&[
+        "compare",
+        "repo",
+        "height",
+        before,
+        after,
+        "site.json",
+        "west",
+        "--sites",
+        "work.geojson",
+        "--after-footprint",
+        "west.geojson",
+    ])?;
+    assert_eq!(masked["status"], "measured");
+    assert_eq!(masked["net_m3"], 0.);
+    assert_eq!(masked["measured_area_m2"], 2_000_000.);
+    let obs = &masked["observations"];
+    assert_eq!(obs["before"]["stored_missing_cells"], 8);
+    assert_eq!(obs["before"]["excluded_stored_cells"], 0);
+    assert_eq!(obs["after"]["stored_missing_cells"], 6);
+    assert_eq!(obs["after"]["excluded_stored_cells"], 4);
+    assert_eq!(obs["after"]["observed_cells"], 6);
+    let masked_sites = cli.raster("west/sites.json")?;
+    assert_eq!(masked_sites["comparison"]["observations"], *obs);
+    assert_eq!(masked_sites["sites"][0]["inside_cells"], 16);
+    assert_eq!(masked_sites["sites"][0]["measured_area_m2"], 2_000_000.);
+    assert_eq!(masked_sites["sites"][0]["volumes"]["net_m3"], 0.);
+    let filtered = cli.raster("west/volume.json")?;
+    assert_eq!(filtered["raw"]["net_m3"], 0.);
+    assert_eq!(filtered["sensitivity"][0]["net_m3"], 0.);
+    assert_eq!(cli.raster("west/regions.geojson")?["features"], json!([]));
+    let DecodingResult::F32(dz) = decode("west/change.tif")? else {
+        panic!()
+    };
+    assert_eq!(&dz[4..6], &[0., 0.]);
+    assert!(dz[6..].iter().all(|d| d.is_nan()));
+
     compare(after, before, "reverse")?;
     let reversed = cli.raster("reverse/volume.json")?;
     assert_eq!(reversed["raw"]["net_m3"], -2_000_000.);
@@ -323,6 +364,202 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     Ok(())
 }
 
+// Two rows of 10 m PixelIsArea cells at (500000, 100) in EPSG:32632.
+fn flat_survey(cli: &Scratch, name: &str, cols: u32, height: f32) -> Result<()> {
+    use tiff::{
+        encoder::{TiffEncoder, colortype::Gray32Float},
+        tags::Tag,
+    };
+    let mut encoder = TiffEncoder::new(fs::File::create(cli.0.join(name))?)?;
+    let mut image = encoder.new_image::<Gray32Float>(cols, 2)?;
+    let keys = [
+        1_u16, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32632, 3076, 0, 1, 9001,
+    ];
+    let tags = image.encoder();
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
+    tags.write_tag(Tag::ModelPixelScaleTag, &[10_f64, 10., 0.][..])?;
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0_f64, 0., 0., 500000., 100., 0.][..],
+    )?;
+    image.write_data(&vec![height; 2 * cols as usize])?;
+    Ok(())
+}
+
+#[test]
+fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()> {
+    use tiff::decoder::{Decoder, DecodingResult};
+    let cli = Scratch::new()?;
+    flat_survey(&cli, "first.tif", 4, 10.)?;
+    flat_survey(&cli, "smaller.tif", 2, 11.)?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |file: &str, id: &str| {
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            file,
+            "--expect",
+            id,
+            "--stream",
+            "8192",
+            "--no-data",
+            "clear",
+        ])
+    };
+    let first = import("first.tif", layer["snapshot"].as_str().unwrap())?;
+    let before = first["snapshot"].as_str().unwrap();
+    let smaller = import("smaller.tif", before)?;
+    let after = smaller["snapshot"].as_str().unwrap();
+    let grid = json!({"epsg":32632, "west":500000, "north":100, "cell_size_m":10, "rows":2, "cols":4,
+        "sensitivity":[{"metres":1.0, "source":"tie"}]});
+    fs::write(cli.0.join("grid.json"), grid.to_string())?;
+    let west = br#"{"type":"Polygon","coordinates":[[
+        [8.9999,0],[9.00018,0],[9.00018,0.001],[8.9999,0.001],[8.9999,0]]]}"#;
+    fs::write(cli.0.join("west.geojson"), west)?;
+    let compare = |dir: &str, options: &[&str]| {
+        let mut args = vec!["compare", "repo", "height", before, after, "grid.json", dir];
+        args.extend_from_slice(options);
+        cli.success(&args)
+    };
+    let stored = compare("stored", &[])?;
+    assert!(stored.get("observations").is_none());
+    assert_eq!(stored["measured_area_m2"], 800.);
+    assert_eq!(stored["net_m3"], 400.);
+    let observed = compare("paired", &["--after-footprint", "west.geojson"])?;
+    assert_eq!(observed["net_m3"], stored["net_m3"]);
+    assert_eq!(observed["measured_area_m2"], 400.);
+    assert_eq!(observed["excluded_area_m2"], 400.);
+    let manifest = cli.raster("paired/manifest.json")?;
+    assert_eq!(manifest["observations"], observed["observations"]);
+    let obs = &manifest["observations"];
+    assert_eq!(obs["before"]["footprint"], Value::Null);
+    assert_eq!(obs["after"]["footprint"], "after-footprint.geojson");
+    assert_eq!(obs["after"]["stored_missing_area_m2"], 0.);
+    assert_eq!(obs["after"]["excluded_stored_area_m2"], 400.);
+    assert_eq!(
+        fs::read(cli.0.join("paired/after-footprint.geojson"))?,
+        west
+    );
+    let report = cli.raster("paired/volume.json")?;
+    assert_eq!(report["raw"]["lost_area_m2"], 400.);
+    assert_eq!(report["sensitivity"][0]["measured_area_m2"], 400.);
+    assert_eq!(report["sensitivity"][0]["net_m3"], 0.);
+    let mut decoder = Decoder::new(fs::File::open(cli.0.join("paired/coverage.tif"))?)?;
+    let DecodingResult::U8(codes) = decoder.read_image()? else {
+        panic!()
+    };
+    assert_eq!(codes, [0, 0, 2, 2, 0, 0, 2, 2]);
+
+    cli.success(&[
+        "compare",
+        "repo",
+        "height",
+        after,
+        before,
+        "grid.json",
+        "reverse",
+        "--before-footprint",
+        "west.geojson",
+    ])?;
+    let reverse = cli.raster("reverse/volume.json")?;
+    assert_eq!(reverse["raw"]["measured_area_m2"], 400.);
+    assert_eq!(reverse["raw"]["new_area_m2"], 400.);
+    assert_eq!(reverse["raw"]["net_m3"], -400.);
+
+    // A hole removes the second column from the second flight only.
+    fs::write(
+        cli.0.join("hole.geojson"),
+        br#"{"type":"Feature","properties":null,
+        "geometry":{"type":"Polygon","coordinates":[
+        [[8.999,0],[9.001,0],[9.001,0.002],[8.999,0.002],[8.999,0]],
+        [[9.00009,0.0006],[9.00018,0.0006],[9.00018,0.0009],[9.00009,0.0009],[9.00009,0.0006]]]}}"#,
+    )?;
+    compare(
+        "hole",
+        &[
+            "--before-footprint",
+            "west.geojson",
+            "--after-footprint",
+            "hole.geojson",
+        ],
+    )?;
+    let hole = cli.raster("hole/volume.json")?;
+    assert_eq!(hole["raw"]["net_m3"], 200.);
+    assert_eq!(hole["selected"]["measured_area_m2"], 200.);
+    assert_eq!(hole["selected"]["new_area_m2"], 400.);
+    assert_eq!(hole["selected"]["lost_area_m2"], 200.);
+    assert_eq!(
+        cli.raster("hole/regions.geojson")?["regions"][0]["area_m2"],
+        200.
+    );
+
+    // Overlapping features describe one observation even without feature IDs.
+    let east = json!({"type":"Feature","geometry":{"type":"MultiPolygon","coordinates":[[[
+        [9.00018,0],[9.001,0],[9.001,0.001],[9.00018,0.001],[9.00018,0]]]]}});
+    fs::write(
+        cli.0.join("east.geojson"),
+        json!({"type":"FeatureCollection","features":[east,east]}).to_string(),
+    )?;
+    let mut site = east;
+    site["id"] = json!("east");
+    fs::write(
+        cli.0.join("fixed.geojson"),
+        json!({"type":"FeatureCollection", "features":[site]}).to_string(),
+    )?;
+    let gaps = compare(
+        "gaps",
+        &[
+            "--after-footprint",
+            "east.geojson",
+            "--sites",
+            "fixed.geojson",
+            "--before-footprint",
+            "west.geojson",
+        ],
+    )?;
+    assert_eq!(gaps["status"], "no_shared_coverage");
+    assert_eq!(gaps["net_m3"], Value::Null);
+    assert_eq!(gaps["measured_area_m2"], 0.);
+    assert_eq!(gaps["observations"]["after"]["observed_cells"], 4);
+    let gaps = cli.raster("gaps/volume.json")?;
+    for row in [&gaps["raw"], &gaps["selected"], &gaps["sensitivity"][0]] {
+        assert_eq!(row["status"], "no_shared_coverage");
+        assert_eq!(row["lost_area_m2"], 400.);
+        assert_eq!(row["new_area_m2"], 400.);
+        for field in ["changed_area_m2", "fill_m3", "cut_m3", "net_m3"] {
+            assert_eq!(row.get(field), Some(&Value::Null));
+        }
+    }
+    assert_eq!(cli.raster("gaps/regions.geojson")?["regions"], json!([]));
+    let site = &cli.raster("gaps/sites.json")?["sites"][0];
+    assert_eq!(site["status"], "no_shared_coverage");
+    assert_eq!(site["new_area_m2"], 400.);
+    assert_eq!(site["volumes"], Value::Null);
+
+    assert_eq!(cli.success(&["inspect", "repo"])?["snapshot"], after);
+    assert_ne!(import("first.tif", after)?["snapshot"], after);
+    compare(
+        "replay",
+        &["--after-footprint", "paired/after-footprint.geojson"],
+    )?;
+    for name in manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .chain(["manifest.json"])
+    {
+        assert_eq!(
+            fs::read(cli.0.join("replay").join(name))?,
+            fs::read(cli.0.join("paired").join(name))?,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn refuse_invalid_grids_thresholds_and_units_before_creating_files() -> Result<()> {
     let cli = Scratch::new()?;
@@ -348,6 +585,35 @@ fn refuse_invalid_grids_thresholds_and_units_before_creating_files() -> Result<(
         request[field] = value;
         fs::write(cli.0.join("config.json"), request.to_string())?;
         cli.failure(&args, error)?;
+        assert!(!cli.0.join("report").exists());
+    }
+    fs::write(
+        cli.0.join("empty.geojson"),
+        br#"{"type":"FeatureCollection","features":[]}"#,
+    )?;
+    fs::write(
+        cli.0.join("mask.geojson"),
+        br#"{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}"#,
+    )?;
+    for (options, error) in [
+        (
+            vec!["--after-footprint", "empty.geojson"],
+            "nonempty GeoJSON",
+        ),
+        (
+            vec![
+                "--before-footprint",
+                "mask.geojson",
+                "--before-footprint",
+                "mask.geojson",
+            ],
+            "duplicate option",
+        ),
+        (vec!["--after-footprint"], "grid62 compare"),
+    ] {
+        let mut command = args.to_vec();
+        command.extend(options);
+        cli.failure(&command, error)?;
         assert!(!cli.0.join("report").exists());
     }
     Ok(())
