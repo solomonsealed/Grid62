@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1064" height="568" viewBox="0 0 1064 568" role="img" aria-labelledby="title desc">
+<title id="title">Elevation change in metres across UTM zones 32 and 33</title>
+<desc id="desc">Two synthetic surveys. A mint raised pad crosses the zone boundary, and an orange excavation lies to its southwest. 95 cells rose, 61 fell, and 435 were unchanged.</desc>
+<defs>
+  <pattern id="grid" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M0 20V0H20" stroke="#0c1622" fill="none" stroke-width="1.4"/></pattern>
+  <pattern id="new" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M4 10h12M10 4v12" stroke="#cbb1ff" stroke-width="2"/></pattern>
+  <pattern id="lost" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M4 10h12" stroke="#cbb1ff" stroke-width="2"/></pattern>
+  <pattern id="gap" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 10L10 0" stroke="#647989" stroke-width="1.5"/></pattern>
+</defs>
+<rect width="1064" height="568" rx="14" fill="#0c141e"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#eff5fa">
+  <text x="36" y="53" font-size="29" font-weight="bold">Elevation change</text>
+  <text x="1020" y="49" text-anchor="end" font-size="15" letter-spacing="2" fill="#9bb4c9">GRID62  /  SYNTHETIC SURVEYS</text>
+  <g font-size="14" fill="#a8bfce">
+    <text x="36" y="91">UTM 32</text><text x="676" y="91" text-anchor="end">UTM 33</text>
+    <text x="353" y="91" text-anchor="middle">12°E</text>
+  </g>
+  <g transform="translate(36 104)">
+    <rect width="640" height="400" fill="#20303c"/>
+    <rect x="0" y="0" width="100" height="20" fill="url(#lost)"/>
+<rect x="0" y="20" width="80" height="20" fill="url(#lost)"/>
+<rect x="260" y="20" width="40" height="20" fill="#12616b"/>
+<rect x="0" y="40" width="60" height="20" fill="url(#lost)"/>
+<rect x="260" y="40" width="20" height="20" fill="#12616b"/>
+<rect x="280" y="40" width="40" height="20" fill="#0eaaa5"/>
+<rect x="320" y="40" width="60" height="20" fill="#12616b"/>
+<rect x="540" y="40" width="20" height="20" fill="url(#gap)"/>
+<rect x="0" y="60" width="40" height="20" fill="url(#lost)"/>
+<rect x="260" y="60" width="20" height="20" fill="#12616b"/>
+<rect x="280" y="60" width="20" height="20" fill="#0eaaa5"/>
+<rect x="300" y="60" width="20" height="20" fill="#6bf3d3"/>
+<rect x="320" y="60" width="80" height="20" fill="#0eaaa5"/>
+<rect x="400" y="60" width="60" height="20" fill="#12616b"/>
+<rect x="520" y="60" width="60" height="20" fill="url(#gap)"/>
+<rect x="0" y="80" width="20" height="20" fill="url(#lost)"/>
+<rect x="240" y="80" width="20" height="20" fill="#12616b"/>
+<rect x="260" y="80" width="40" height="20" fill="#0eaaa5"/>
+<rect x="300" y="80" width="100" height="20" fill="#6bf3d3"/>
+<rect x="400" y="80" width="60" height="20" fill="#0eaaa5"/>
+<rect x="460" y="80" width="20" height="20" fill="#12616b"/>
+<rect x="500" y="80" width="100" height="20" fill="url(#gap)"/>
+<rect x="240" y="100" width="20" height="20" fill="#12616b"/>
+<rect x="260" y="100" width="20" height="20" fill="#0eaaa5"/>
+<rect x="280" y="100" width="140" height="20" fill="#6bf3d3"/>
+<rect x="420" y="100" width="40" height="20" fill="#0eaaa5"/>
+<rect x="460" y="100" width="20" height="20" fill="#12616b"/>
+<rect x="520" y="100" width="60" height="20" fill="url(#gap)"/>
+<rect x="240" y="120" width="20" height="20" fill="#12616b"/>
+<rect x="260" y="120" width="20" height="20" fill="#0eaaa5"/>
+<rect x="280" y="120" width="140" height="20" fill="#6bf3d3"/>
+<rect x="420" y="120" width="20" height="20" fill="#0eaaa5"/>
+<rect x="440" y="120" width="20" height="20" fill="#12616b"/>
+<rect x="540" y="120" width="20" height="20" fill="url(#gap)"/>
+<rect x="220" y="140" width="20" height="20" fill="#12616b"/>
+<rect x="240" y="140" width="40" height="20" fill="#0eaaa5"/>
+<rect x="280" y="140" width="140" height="20" fill="#6bf3d3"/>
+<rect x="420" y="140" width="20" height="20" fill="#0eaaa5"/>
+<rect x="440" y="140" width="20" height="20" fill="#12616b"/>
+<rect x="220" y="160" width="20" height="20" fill="#12616b"/>
+<rect x="240" y="160" width="60" height="20" fill="#0eaaa5"/>
+<rect x="300" y="160" width="100" height="20" fill="#6bf3d3"/>
+<rect x="400" y="160" width="40" height="20" fill="#0eaaa5"/>
+<rect x="440" y="160" width="20" height="20" fill="#12616b"/>
+<rect x="240" y="180" width="60" height="20" fill="#12616b"/>
+<rect x="300" y="180" width="80" height="20" fill="#0eaaa5"/>
+<rect x="380" y="180" width="20" height="20" fill="#6bf3d3"/>
+<rect x="400" y="180" width="20" height="20" fill="#0eaaa5"/>
+<rect x="420" y="180" width="20" height="20" fill="#12616b"/>
+<rect x="320" y="200" width="60" height="20" fill="#12616b"/>
+<rect x="380" y="200" width="40" height="20" fill="#0eaaa5"/>
+<rect x="420" y="200" width="20" height="20" fill="#12616b"/>
+<rect x="80" y="220" width="120" height="20" fill="#94453e"/>
+<rect x="400" y="220" width="40" height="20" fill="#12616b"/>
+<rect x="60" y="240" width="20" height="20" fill="#94453e"/>
+<rect x="80" y="240" width="140" height="20" fill="#ee7355"/>
+<rect x="220" y="240" width="20" height="20" fill="#94453e"/>
+<rect x="60" y="260" width="20" height="20" fill="#94453e"/>
+<rect x="80" y="260" width="40" height="20" fill="#ee7355"/>
+<rect x="120" y="260" width="80" height="20" fill="#ffaf77"/>
+<rect x="200" y="260" width="40" height="20" fill="#ee7355"/>
+<rect x="240" y="260" width="20" height="20" fill="#94453e"/>
+<rect x="60" y="280" width="20" height="20" fill="#94453e"/>
+<rect x="80" y="280" width="40" height="20" fill="#ee7355"/>
+<rect x="120" y="280" width="100" height="20" fill="#ffaf77"/>
+<rect x="220" y="280" width="40" height="20" fill="#ee7355"/>
+<rect x="260" y="280" width="20" height="20" fill="#94453e"/>
+<rect x="620" y="280" width="20" height="20" fill="url(#new)"/>
+<rect x="80" y="300" width="20" height="20" fill="#94453e"/>
+<rect x="100" y="300" width="40" height="20" fill="#ee7355"/>
+<rect x="140" y="300" width="80" height="20" fill="#ffaf77"/>
+<rect x="220" y="300" width="40" height="20" fill="#ee7355"/>
+<rect x="260" y="300" width="20" height="20" fill="#94453e"/>
+<rect x="600" y="300" width="40" height="20" fill="url(#new)"/>
+<rect x="100" y="320" width="20" height="20" fill="#94453e"/>
+<rect x="120" y="320" width="140" height="20" fill="#ee7355"/>
+<rect x="260" y="320" width="20" height="20" fill="#94453e"/>
+<rect x="580" y="320" width="60" height="20" fill="url(#new)"/>
+<rect x="140" y="340" width="120" height="20" fill="#94453e"/>
+<rect x="560" y="340" width="80" height="20" fill="url(#new)"/>
+<rect x="540" y="360" width="100" height="20" fill="url(#new)"/>
+<rect x="520" y="380" width="120" height="20" fill="url(#new)"/>
+
+    <rect width="640" height="400" fill="url(#grid)" stroke="#42596a"/>
+    <path d="M317.96 -6V405" stroke="#e9f1fd" stroke-width="1.5" stroke-dasharray="5 6" opacity="0.75"/>
+  </g>
+  <path d="M36 531v6h100v-6" stroke="#becfdd" stroke-width="2" fill="none"/>
+  <g font-size="14" fill="#a8bfce">
+    <text x="146" y="541">50 m</text><text x="676" y="541" text-anchor="end">10 m cells  ·  EPSG:32632  ·  North up</text>
+  </g>
+  <g transform="translate(728 118)">
+    <text font-weight="bold" font-size="18">Later − earlier (m)</text>
+    <g transform="translate(0 21)" text-anchor="middle" font-size="14"><rect x="0" width="39" height="20" fill="#ffaf77"/><text x="20" y="42">−2</text>
+<rect x="42" width="39" height="20" fill="#ee7355"/><text x="62" y="42">−1</text>
+<rect x="84" width="39" height="20" fill="#94453e"/><text x="104" y="42">−0.5</text>
+<rect x="126" width="39" height="20" fill="#20303c"/><text x="146" y="42">0</text>
+<rect x="168" width="39" height="20" fill="#12616b"/><text x="188" y="42">+0.5</text>
+<rect x="210" width="39" height="20" fill="#0eaaa5"/><text x="230" y="42">+1</text>
+<rect x="252" width="39" height="20" fill="#6bf3d3"/><text x="272" y="42">+2</text>
+</g>
+    <g font-size="17">
+      <text y="111" fill="#6bf3d3">Raised</text><text y="147" fill="#ffaf77">Lowered</text><text y="183">Unchanged</text>
+      <g text-anchor="end"><text x="292" y="111">95 cells</text><text x="292" y="147">61 cells</text><text x="292" y="183">435 cells</text></g>
+      <path d="M0 208H292" stroke="#314150"/>
+      <text y="245" font-size="18" font-weight="bold">Excluded from change</text>
+      <g transform="translate(0 268)"><rect width="20" height="20" fill="url(#new)"/><text x="32" y="16">New coverage</text><text x="292" y="16" text-anchor="end">21</text></g>
+      <g transform="translate(0 308)"><rect width="20" height="20" fill="url(#lost)"/><text x="32" y="16">Lost coverage</text><text x="292" y="16" text-anchor="end">15</text></g>
+      <g transform="translate(0 348)"><rect width="20" height="20" fill="url(#gap)"/><text x="32" y="16">Missing in both</text><text x="292" y="16" text-anchor="end">13</text></g>
+    </g>
+  </g>
+</g>
+</svg>

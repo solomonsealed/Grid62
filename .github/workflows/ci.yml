@@ -26,7 +26,7 @@ jobs:
       - run: cargo +stable fmt --manifest-path cli/Cargo.toml --check
       - run: cargo +stable test --locked --manifest-path cli/Cargo.toml --target-dir target
       - run: cargo +stable run --locked --example seattle
-      - run: cargo +stable test --locked --all-features --example survey
+      - run: cargo +stable test --locked --all-features --examples
       - run: cargo +stable doc --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings

@@ -36,3 +36,7 @@ missing_docs = "warn"
 [[example]]
 name = "survey"
 required-features = ["geotiff"]
+
+[[example]]
+name = "terrain"
+required-features = ["geotiff"]
