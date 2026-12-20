@@ -1,9 +1,12 @@
-//! Zarr v3 groups and arrays for native-resolution layers.
+//! Zarr v3 groups and arrays for layers and their overviews.
 
 use icechunk::{Store, format::ByteRange};
 use serde_json::{Value, json};
 
-use crate::{DataType, Error, Level, Result, Window, Zone, chunks::SIDE, grid::OVERLAP_M};
+use crate::{
+    DataType, Error, Level, Reduction, Result, SnapshotId, Window, Zone, chunks::SIDE,
+    grid::OVERLAP_M,
+};
 
 fn grid() -> Value {
     json!({
@@ -113,18 +116,26 @@ pub(crate) struct ArrayPath {
     pub data_type: DataType,
 }
 
-// Never decode or replace chunks using assumptions from another storage layout.
-pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Result<ArrayPath> {
+pub(crate) struct Layer<'a> {
+    name: &'a str,
+    pub native: Level,
+    units: String,
+    data_type: DataType,
+}
+
+pub(crate) async fn layer<'a>(store: &Store, name: &'a str) -> Result<Layer<'a>> {
     let key = layer_key(name)?;
     if !store.exists(&key).await? {
         return Err(Error::NoLayer(name.into()));
     }
     let info = metadata(store, &key).await?;
     let layer = &info["attributes"]["utm:layer"];
-    let level = window.level();
-    if layer["native"] != level.to_string() {
-        return Err(Error::NoLevel(name.into(), level));
-    }
+    let Some(level) = Level::ALL
+        .into_iter()
+        .find(|level| layer["native"] == level.to_string())
+    else {
+        return Err(Error::Incompatible(key));
+    };
     let variable = &layer["variables"][0];
     let Some(units) = variable["units"].as_str() else {
         return Err(Error::Incompatible(key));
@@ -135,16 +146,112 @@ pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Res
     if info["attributes"] != layer_metadata(name, level, units, data_type) {
         return Err(Error::Incompatible(key));
     }
-    let zone = window.zone();
-    let path = format!("{zone}/{name}/{level}/{name}");
-    let key = format!("{path}/zarr.json");
-    if metadata(store, &key).await? != array_metadata(zone, level, units, data_type) {
-        return Err(Error::Incompatible(key));
-    }
-    Ok(ArrayPath {
-        key: path,
+    Ok(Layer {
+        name,
+        native: level,
+        units: units.into(),
         data_type,
     })
+}
+
+// Keep native data and derived levels separate, especially on write.
+pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Result<ArrayPath> {
+    let info = layer(store, name).await?;
+    if window.level() != info.native {
+        return Err(Error::NoLevel(name.into(), window.level()));
+    }
+    info.array(store, window.zone(), info.native).await
+}
+
+impl Layer<'_> {
+    fn path(&self, zone: Zone, level: Level) -> ArrayPath {
+        ArrayPath {
+            key: format!("{zone}/{}/{level}/{}", self.name, self.name),
+            data_type: if level == self.native {
+                self.data_type
+            } else {
+                DataType::Float32
+            },
+        }
+    }
+
+    pub async fn array(&self, store: &Store, zone: Zone, level: Level) -> Result<ArrayPath> {
+        let path = self.path(zone, level);
+        let key = format!("{}/zarr.json", path.key);
+        if metadata(store, &key).await? != array_metadata(zone, level, &self.units, path.data_type)
+        {
+            return Err(Error::Incompatible(key));
+        }
+        Ok(path)
+    }
+
+    pub async fn provenance(
+        &self,
+        store: &Store,
+        zone: Zone,
+        level: Level,
+    ) -> Result<(SnapshotId, Reduction)> {
+        let key = format!("{zone}/{}/{level}/zarr.json", self.name);
+        let mut parents = std::iter::successors(self.native.parent(), |(l, _)| l.parent());
+        if !parents.any(|(parent, _)| parent == level) || !store.exists(&key).await? {
+            return Err(Error::NoLevel(self.name.into(), level));
+        }
+        let info = metadata(store, &key).await?;
+        let attrs = &info["attributes"]["grid62:overview"];
+        let source = attrs["source"]
+            .as_str()
+            .and_then(|s| SnapshotId::try_from(s).ok());
+        let reduction = match attrs["reduction"].as_str() {
+            Some("mean") => Reduction::Mean,
+            Some("mode") => Reduction::Mode,
+            _ => return Err(Error::Incompatible(key)),
+        };
+        let Some(source) = source else {
+            return Err(Error::Incompatible(key));
+        };
+        // A rebuild replaces the group, so refuse to discard unrecognised fields.
+        if info
+            != json!({"zarr_format":3, "node_type":"group", "attributes": overview_attributes(&source,reduction)})
+        {
+            return Err(Error::Incompatible(key));
+        }
+        Ok((source, reduction))
+    }
+
+    pub async fn prepare_overview(
+        &self,
+        store: &Store,
+        zone: Zone,
+        level: Level,
+        source: &SnapshotId,
+        reduction: Reduction,
+    ) -> Result<ArrayPath> {
+        let group_path = format!("{zone}/{}/{level}", self.name);
+        let path = self.path(zone, level);
+        let key = format!("{}/zarr.json", path.key);
+        // Never adopt an unrelated level or overwrite a foreign array.
+        let exists = store.exists(&format!("{group_path}/zarr.json")).await?;
+        if exists {
+            self.provenance(store, zone, level).await?;
+            self.array(store, zone, level).await?;
+        } else if store.exists(&key).await? {
+            return Err(Error::Incompatible(key));
+        }
+        group(store, &group_path, overview_attributes(source, reduction)).await?;
+        if !exists {
+            let array = array_metadata(zone, level, &self.units, path.data_type);
+            store.set(&key, array.to_string().into()).await?;
+        }
+        Ok(path)
+    }
+}
+
+fn overview_attributes(source: &SnapshotId, reduction: Reduction) -> Value {
+    let method = match reduction {
+        Reduction::Mean => "mean",
+        Reduction::Mode => "mode",
+    };
+    json!({"grid62:overview": {"source": source.to_string(), "reduction": method}})
 }
 
 fn array_metadata(zone: Zone, level: Level, units: &str, data_type: DataType) -> Value {

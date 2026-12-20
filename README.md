@@ -86,6 +86,25 @@ The [storage specification](SPEC.md) describes what a Zarr reader sees.
 Grid62 uses its own format marker and does not open existing `icechunk-utm`
 or Geography Art repositories.
 
+## Store coarser views
+
+After writing a survey, call `rebuild_overviews` to create the coarser
+[levels](SPEC.md#computing-an-overview) in one separate commit. Choose
+`Reduction::Mean` for heights or `Reduction::Mode` for categories.
+
+```rust
+use grid62::Reduction;
+
+let id = world.rebuild_overviews("elevation", Reduction::Mean).await?;
+let area = Window::at_level([-122.309, 47.656, -122.306, 47.658], Level::M50)?;
+let overview = world.read_overview_at(&id, "elevation", area).await?;
+```
+
+The rebuild scans all stored native chunks in this layer. A later edit
+leaves the old overviews available until you rebuild again. Check
+`overview.source` for the exact input snapshot. The normal read, mosaic
+and write methods still use the native resolution.
+
 ## Next milestones
 
 1. **Overlap performance.** Measure the cost to sample one raster into every

@@ -487,6 +487,7 @@ dependencies = [
 name = "grid62"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "icechunk",
  "proj4rs",
  "serde_json",
