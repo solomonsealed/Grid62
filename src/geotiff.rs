@@ -40,6 +40,17 @@ pub enum GeoTiffError {
 
 use GeoTiffError::Unsupported;
 
+/// How [streaming imports](World::write_geotiff_with_policy) handle NaN
+/// and GDAL no-data pixels inside the GeoTIFF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoDataPolicy {
+    /// Keep the previous value when applying a patch.
+    #[default]
+    Preserve,
+    /// Clear the previous value when replacing a survey rectangle.
+    Clear,
+}
+
 /// A single-band, north-up EPSG:4326 GeoTIFF, decoded into memory.
 ///
 /// Enable the `geotiff` feature. Decode outside the async writer so file I/O
@@ -168,10 +179,24 @@ impl<R: Read + Seek> GeoTiffReader<R> {
 
     /// Sample the containing pixel, skipping outside, NaN and GDAL no-data values.
     pub fn sample(&mut self, lon: f64, lat: f64) -> Result<Option<f32>, GeoTiffError> {
+        self.sample_with_policy(lon, lat, NoDataPolicy::Preserve)
+    }
+
+    fn sample_with_policy(
+        &mut self,
+        lon: f64,
+        lat: f64,
+        policy: NoDataPolicy,
+    ) -> Result<Option<f32>, GeoTiffError> {
         let Some((col, row)) = self.raster.pixel(lon, lat) else {
             return Ok(None);
         };
-        self.read_pixel(col, row)
+        // Only a successfully decoded pixel can clear an old observation.
+        let value = self.read_pixel(col, row)?;
+        Ok(match policy {
+            NoDataPolicy::Preserve => value,
+            NoDataPolicy::Clear => Some(value.unwrap_or(f32::NAN)),
+        })
     }
 
     /// Read a nonempty source window in row-major order, starting at the
@@ -237,14 +262,47 @@ impl World {
     /// This path accepts more than 2²⁸ candidate cells. It visits one
     /// destination chunk at a time, so check the extent and resolution before
     /// importing. Source reads are synchronous while the session is open.
+    /// To clear missing observations, use [`Self::write_geotiff_with_policy`].
     pub async fn write_geotiff(
         &self,
         layer: &str,
         level: Level,
         source: &mut GeoTiffReader<impl Read + Seek>,
     ) -> crate::Result<SnapshotId> {
+        self.write_geotiff_with_policy(layer, level, source, NoDataPolicy::Preserve)
+            .await
+    }
+
+    /// Import a GeoTIFF with an explicit policy for missing pixels.
+    ///
+    /// [`NoDataPolicy::Preserve`] is equivalent to [`Self::write_geotiff`].
+    /// [`NoDataPolicy::Clear`] replaces missing samples with the layer's fill
+    /// value, including any no-data padding inside the image rectangle.
+    /// Only use it when the entire rectangle should be replaced.
+    ///
+    /// Both policies sample cell centres in each participating zone. The west
+    /// and north edges are included, the east and south edges excluded. Cells
+    /// outside that footprint are unchanged. A decode error aborts the import.
+    ///
+    /// ```no_run
+    /// # use grid62::{GeoTiffReader, Level, NoDataPolicy, World};
+    /// # async fn replace(world: &World) -> Result<(), Box<dyn std::error::Error>> {
+    /// let file = std::fs::File::open("new-survey.tif")?;
+    /// let mut dem = GeoTiffReader::new(std::io::BufReader::new(file), 8 << 20)?;
+    /// let snapshot = world.write_geotiff_with_policy(
+    ///     "elevation", Level::M25, &mut dem, NoDataPolicy::Clear,
+    /// ).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn write_geotiff_with_policy(
+        &self,
+        layer: &str,
+        level: Level,
+        source: &mut GeoTiffReader<impl Read + Seek>,
+        policy: NoDataPolicy,
+    ) -> crate::Result<SnapshotId> {
         self.write_sampled(layer, source.bounds(), level, None, |lon, lat| {
-            Ok(source.sample(lon, lat)?)
+            Ok(source.sample_with_policy(lon, lat, policy)?)
         })
         .await
     }

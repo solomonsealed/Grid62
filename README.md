@@ -241,8 +241,8 @@ Enable the optional `geotiff` feature. The reader accepts north-up EPSG:4326
 files with one BlackIsZero band, PixelIsArea registration, a pixel scale and
 one tiepoint. Both readers use the first image and support uint8, uint16,
 int16 and float32. Reproject other coordinate systems before import and
-match the target layer's units. NaN and GDAL no-data pixels preserve previous
-values.
+match the target layer's units. By default NaN and GDAL no-data pixels
+preserve previous values, which is useful for patching a survey.
 
 For large surveys, give `GeoTiffReader` a cache budget in bytes. This example
 allows 8 MiB of decoded source pixels.
@@ -254,6 +254,29 @@ let file = std::fs::File::open("elevation.tif")?;
 let mut dem = GeoTiffReader::new(std::io::BufReader::new(file), 8 << 20)?;
 let snapshot = world.write_geotiff("elevation", Level::M1, &mut dem).await?;
 ```
+
+For a repeat survey, a gap in the new data can mean a loss of coverage.
+To replace the entire raster rectangle, including those gaps, use this
+call in place of `write_geotiff`.
+
+```rust
+use grid62::NoDataPolicy;
+
+let snapshot = world.write_geotiff_with_policy(
+    "elevation", Level::M1, &mut dem, NoDataPolicy::Clear,
+).await?;
+```
+
+`Clear` turns missing pixels into layer fill, including in the zone overlaps.
+If a measured zero disappears, `cell_changes` reports `Some(0.0)` → `None`.
+The reverse is a gain in coverage. Neither produces a height difference.
+
+Both modes leave cells outside the new rectangle unchanged. Cell centres
+on the west and north edges are inside, those on the east and south edges
+are outside. The rectangle includes any padding around an irregular survey
+polygon. Use `Clear` only if you intend to erase old values in that padding
+too. For a separate observed-area mask, use `write_from` with a callback
+that returns `None` outside the mask.
 
 The cache must fit one full tile or strip at the native sample width. It
 retains up to 128 blocks, evicting before each decode when full. Large
