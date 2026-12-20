@@ -17,7 +17,12 @@ jobs:
       - run: cargo +stable fmt --manifest-path interop/Cargo.toml --check
       - run: cargo +stable clippy --locked --all-features --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-features
-      - run: cargo +stable test --locked --manifest-path interop/Cargo.toml --target-dir target
+      - name: Verify sparse snapshots with both Zarr readers
+        run: |
+          export GRID62_INTEROP_DIR="$RUNNER_TEMP/grid62-sparse"
+          cargo +stable test --locked --manifest-path interop/Cargo.toml --target-dir target
+          cargo +stable fmt --manifest-path interop/direct/Cargo.toml --check
+          cargo +stable run --locked --manifest-path interop/direct/Cargo.toml --target-dir target
       - run: cargo +stable fmt --manifest-path cli/Cargo.toml --check
       - run: cargo +stable test --locked --manifest-path cli/Cargo.toml --target-dir target
       - run: cargo +stable run --locked --example seattle
