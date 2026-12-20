@@ -1,0 +1,43 @@
+name: Local S3 example
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  local-s3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: 'true'
+      GRID62_ENDPOINT: http://127.0.0.1:9000
+      GRID62_BUCKET: grid62-test
+      GRID62_PREFIX: grid62-demo/run-1
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --manifest-path cloud/Cargo.toml --check
+      - run: cargo +stable build --locked --manifest-path cloud/Cargo.toml
+      - name: Create a disposable bucket and compare both snapshots
+        shell: bash
+        run: |
+          set -eu
+          AWS_ACCESS_KEY_ID=$(openssl rand -hex 10)
+          AWS_SECRET_ACCESS_KEY=$(openssl rand -hex 24)
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+          server=$(docker run --detach --rm --publish 127.0.0.1:9000:5000 motoserver/moto:5.2.7)
+          trap 'docker stop "$server" >/dev/null' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
+            "$GRID62_ENDPOINT/" >/dev/null
+          aws --endpoint-url "$GRID62_ENDPOINT" s3api create-bucket --bucket "$GRID62_BUCKET"
+          cargo +stable run --locked --manifest-path cloud/Cargo.toml

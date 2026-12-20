@@ -1,0 +1,13 @@
+[package]
+name = "grid62-cloud"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+grid62 = { path = ".." }
+icechunk = { version = "=2.2.2", default-features = false, features = ["s3"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[profile.dev]
+debug = 0
