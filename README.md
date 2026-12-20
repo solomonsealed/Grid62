@@ -306,4 +306,27 @@ A malformed chunk still fails to decode. The test spans two chunks before
 import, after writing measured zero and negative elevation, and after
 clearing both cells. Whole-chunk reads also work without this adapter.
 
+The [upstream range-read fix](https://github.com/zarrs/zarrs_icechunk/pull/18)
+shipped in [0.7.1](https://github.com/zarrs/zarrs_icechunk/releases/tag/v0.7.1).
+The [independent reader](interop/direct/main.rs) uses the stock 0.8.0
+adapter with Icechunk 2.5 on recent stable Rust. Its separate manifest
+keeps Grid62 on Icechunk 2.2.2 and Rust 1.93. To check the same four
+snapshots through both readers, run these commands from the repository root.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  export GRID62_INTEROP_DIR="$work/sparse"
+  cargo +stable test --locked --manifest-path interop/Cargo.toml --target-dir target \
+    subset_across_a_sparse_chunk_boundary
+  cargo +stable run --locked --manifest-path interop/direct/Cargo.toml --target-dir target
+)
+```
+
+The test requires a new output path and saves a repository plus
+`snapshots.json`. The reader checks missing ranges, verifies the measured
+values and NaN fill in the 2 × 2 subset, and requires a decode error for
+the deliberately corrupt snapshot.
+
 Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

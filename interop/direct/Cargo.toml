@@ -1,0 +1,16 @@
+[package]
+name = "grid62-direct-readback"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "direct-readback"
+path = "main.rs"
+
+[dependencies]
+icechunk = { version = "=2.5.0", default-features = false, features = ["object-store-fs"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+zarrs = { version = "=0.23.14", default-features = false, features = ["async", "zstd"] }
+zarrs_icechunk = { version = "=0.8.0", default-features = false }

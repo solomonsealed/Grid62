@@ -1,6 +1,6 @@
 //! Sparse subset reads with zarrs_icechunk 0.5.1 and Icechunk 2.2.2.
 
-use std::sync::Arc;
+use std::{env, fs, path::PathBuf, sync::Arc};
 
 use grid62::{
     Level::Km1,
@@ -64,7 +64,15 @@ impl AsyncReadableStorageTraits for SparseReader {
 
 #[tokio::test]
 async fn subset_across_a_sparse_chunk_boundary() -> Result<(), Box<dyn std::error::Error>> {
-    let storage = icechunk::new_in_memory_storage().await?;
+    // A separate reader can open the same snapshots with a newer Icechunk.
+    // Keep normal test runs in memory and never reuse an existing directory.
+    let output = env::var_os("GRID62_INTEROP_DIR").map(PathBuf::from);
+    let storage = if let Some(dir) = &output {
+        fs::create_dir(dir)?;
+        icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?
+    } else {
+        icechunk::new_in_memory_storage().await?
+    };
     let repo = Repository::create(None, storage, Default::default(), None, true).await?;
     let world = World::create(repo).await?;
     let empty = world.create_layer("height", Km1, "m").await?;
@@ -109,6 +117,18 @@ async fn subset_across_a_sparse_chunk_boundary() -> Result<(), Box<dyn std::erro
         } else {
             assert!(values.iter().all(|v| v.is_nan()));
         }
+    }
+    if let Some(dir) = output {
+        let snapshots = serde_json::json!({
+            "empty": empty.to_string(),
+            "imported": imported.to_string(),
+            "cleared": cleared.to_string(),
+            "corrupt": corrupt.to_string(),
+        });
+        serde_json::to_writer_pretty(
+            fs::File::create_new(dir.join("snapshots.json"))?,
+            &snapshots,
+        )?;
     }
     Ok(())
 }
