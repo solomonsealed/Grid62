@@ -1,9 +1,9 @@
-//! Zarr v3 groups and arrays for native-resolution float32 layers.
+//! Zarr v3 groups and arrays for native-resolution layers.
 
 use icechunk::{Store, format::ByteRange};
 use serde_json::{Value, json};
 
-use crate::{Error, Level, Result, Window, Zone, chunks::SIDE, grid::OVERLAP_M};
+use crate::{DataType, Error, Level, Result, Window, Zone, chunks::SIDE, grid::OVERLAP_M};
 
 fn grid() -> Value {
     json!({
@@ -74,10 +74,10 @@ fn layer_key(name: &str) -> Result<String> {
     Ok(format!("layers/{name}/zarr.json"))
 }
 
-fn layer_metadata(name: &str, level: Level, units: &str) -> Value {
+fn layer_metadata(name: &str, level: Level, units: &str, data_type: DataType) -> Value {
     json!({"utm:layer": {
         "name": name, "native": level.to_string(), "spatial_chunk": SIDE,
-        "variables": [{"name": name, "data_type": "float32", "units": units, "aggregate": "mean"}]
+        "variables": [{"name": name, "data_type": data_type.name(), "units": units, "aggregate": "mean"}]
     }})
 }
 
@@ -86,11 +86,12 @@ pub(crate) async fn create_layer(
     name: &str,
     level: Level,
     units: &str,
+    data_type: DataType,
 ) -> Result<()> {
     if store.exists(&layer_key(name)?).await? {
         return Err(Error::AlreadyExists(name.into()));
     }
-    let attrs = layer_metadata(name, level, units);
+    let attrs = layer_metadata(name, level, units, data_type);
     group(store, &format!("layers/{name}"), attrs).await?;
     for id in 1..=62 {
         let zone = Zone::new(id)?;
@@ -101,14 +102,19 @@ pub(crate) async fn create_layer(
         group(store, &path, json!({})).await?;
         group(store, &format!("{path}/{level}"), json!({})).await?;
         let key = format!("{path}/{level}/{name}/zarr.json");
-        let array = array_metadata(zone, level, units);
+        let array = array_metadata(zone, level, units, data_type);
         store.set(&key, array.to_string().into()).await?;
     }
     Ok(())
 }
 
+pub(crate) struct ArrayPath {
+    pub key: String,
+    pub data_type: DataType,
+}
+
 // Never decode or replace chunks using assumptions from another storage layout.
-pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Result<String> {
+pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Result<ArrayPath> {
     let key = layer_key(name)?;
     if !store.exists(&key).await? {
         return Err(Error::NoLayer(name.into()));
@@ -119,31 +125,43 @@ pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Res
     if layer["native"] != level.to_string() {
         return Err(Error::NoLevel(name.into(), level));
     }
-    let Some(units) = layer["variables"][0]["units"].as_str() else {
+    let variable = &layer["variables"][0];
+    let Some(units) = variable["units"].as_str() else {
         return Err(Error::Incompatible(key));
     };
-    if info["attributes"] != layer_metadata(name, level, units) {
+    let Some(data_type) = variable["data_type"].as_str().and_then(DataType::from_name) else {
+        return Err(Error::Incompatible(key));
+    };
+    if info["attributes"] != layer_metadata(name, level, units, data_type) {
         return Err(Error::Incompatible(key));
     }
     let zone = window.zone();
     let path = format!("{zone}/{name}/{level}/{name}");
     let key = format!("{path}/zarr.json");
-    if metadata(store, &key).await? != array_metadata(zone, level, units) {
+    if metadata(store, &key).await? != array_metadata(zone, level, units, data_type) {
         return Err(Error::Incompatible(key));
     }
-    Ok(path)
+    Ok(ArrayPath {
+        key: path,
+        data_type,
+    })
 }
 
-fn array_metadata(zone: Zone, level: Level, units: &str) -> Value {
+fn array_metadata(zone: Zone, level: Level, units: &str, data_type: DataType) -> Value {
     let shape = zone.shape(level);
     let transform = zone.transform(level);
     let [size, _, west, _, _, north] = transform;
     let east = west + shape[1] as f64 * size;
     let south = north - shape[0] as f64 * size;
-    json!({
+    let fill = if data_type == DataType::Float32 {
+        json!("NaN")
+    } else {
+        json!(data_type.fill() as i32)
+    };
+    let mut array = json!({
         "zarr_format": 3, "node_type": "array",
         "shape": shape, "dimension_names": ["y","x"],
-        "data_type": "float32", "fill_value": "NaN",
+        "data_type": data_type.name(), "fill_value": fill,
         "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [SIDE, SIDE]}},
         "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
         "codecs": [
@@ -163,7 +181,11 @@ fn array_metadata(zone: Zone, level: Level, units: &str) -> Value {
             "spatial:bbox": [west, south, east, north],
             "spatial:registration": "pixel"
         }
-    })
+    });
+    if data_type != DataType::Float32 {
+        array["attributes"]["_FillValue"] = fill;
+    }
+    array
 }
 
 fn convention(project: &str, name: &str, uuid: &str) -> Value {

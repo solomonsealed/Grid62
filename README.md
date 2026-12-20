@@ -54,9 +54,13 @@ layers, call `World::latest` once and pass that ID to each `read_at`.
   for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
   indexes. The 60 UTM strips have signed northings across the equator. Two UPS
   grids cover the poles.
-- **Values.** Each layer holds one float32 raster at one resolution. Rows run
-  north to south, columns west to east. Unwritten cells read as NaN. Writing
-  NaN clears a cell. A single read can return up to 2²⁸ cells.
+- **Values.** `create_layer` stores float32. For integer storage, use
+  `create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)`,
+  `DataType::Int16` or `DataType::UInt16`. All layers accept and return `f32`
+  values. Integer layers reject fractions, reserved fill codes and values
+  outside their [range](SPEC.md#cell-values). NaN clears a cell and marks
+  missing data on read. Rows run north to south, columns west to east.
+  A single read can return up to 2²⁸ cells.
 - **Edits.** `World::update` commits a slice of `Patch` values together across
   layers and zones. Edits apply in order. Only intersecting chunks change.
   Use a single writer with local filesystem storage.

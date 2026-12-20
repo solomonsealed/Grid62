@@ -11,10 +11,12 @@
 //! ```
 
 mod chunks;
+mod data_type;
 mod grid;
 mod metadata;
 mod world;
 
+pub use data_type::DataType;
 pub use grid::{GridError, Level, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
 pub use world::{Patch, World};
@@ -43,6 +45,14 @@ pub enum Error {
     /// A window's cell size differs from the layer's native resolution.
     #[error("layer {0:?} has no level {1}")]
     NoLevel(String, Level),
+    /// An integer layer cannot represent this value or reserves its code for fill.
+    #[error("{value} is outside the valid whole numbers for {data_type:?}")]
+    InvalidValue {
+        /// Storage type of the layer.
+        data_type: DataType,
+        /// First invalid value in the patch.
+        value: f32,
+    },
     /// The supplied slice does not cover exactly the requested cells.
     #[error("expected {expected} cells, got {actual}")]
     Shape {
