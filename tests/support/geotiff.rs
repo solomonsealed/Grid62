@@ -19,6 +19,7 @@ pub fn fixture(
     {
         let mut encoder = TiffEncoder::new(&mut bytes)?;
         let mut image = encoder.new_image::<Gray32Float>(2, 2)?;
+        image.rows_per_strip(1)?;
         let keys = [
             1_u16,
             1,
