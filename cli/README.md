@@ -59,6 +59,8 @@ Use UTF-8 arguments and **one writer at a time**.
 - `compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR` reads two fixed
   snapshots and writes a [survey report](#compare-two-surveys). Both
   snapshots must use the same native cell size and have layer units `m`.
+  Append `--sites SITES.geojson` to report [coverage and volumes for each
+  work boundary](SITES.md).
 
 ### Import large surveys or replace missing pixels
 

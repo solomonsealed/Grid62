@@ -147,7 +147,7 @@ impl Request {
     }
 }
 
-fn save(path: &Path, value: &Value) -> Result<()> {
+pub(crate) fn save(path: &Path, value: &Value) -> Result<()> {
     let mut file = BufWriter::new(File::create_new(path)?);
     serde_json::to_writer_pretty(&mut file, value)?;
     writeln!(file)?;
@@ -162,12 +162,16 @@ pub async fn run(
     after: SnapshotId,
     request: &str,
     output: &Path,
+    site_path: Option<&str>,
 ) -> Result<Value> {
     let request = Request::load(request)?;
     let grid = request.grid()?;
     if output.try_exists()? {
         return Err("choose a new output directory".into());
     }
+    let sites = site_path
+        .map(|p| crate::sites::Sites::read(p, &grid))
+        .transpose()?;
     let world = open(dir).await?;
     let (level, units) = layer(&world, &before, name).await?;
     let (other_level, other_units) = layer(&world, &after, name).await?;
@@ -196,6 +200,15 @@ pub async fn run(
     // Atomically reserve a new directory even if another writer raced us.
     // Leave any incomplete files for diagnosis. The manifest is written last.
     fs::create_dir(output)?;
+    let mut manifest = manifest;
+    if let Some(sites) = sites {
+        manifest["sites"] = sites.policy();
+        manifest["files"]
+            .as_array_mut()
+            .ok_or("missing comparison file inventory")?
+            .extend([json!("sites.geojson"), json!("sites.json")]);
+        sites.write(output, &survey, request.threshold.metres, &manifest)?;
+    }
     raster::write(output, &survey)?;
     let mut out = BufWriter::new(File::create_new(output.join("regions.geojson"))?);
     regions::export(

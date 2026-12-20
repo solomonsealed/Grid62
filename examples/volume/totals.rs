@@ -26,6 +26,15 @@ impl Totals {
 
 // Each input cell represents one projected location, even in a UTM overlap.
 pub fn integrate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
+    let totals = accumulate(cells, area, threshold_m)?;
+    if totals.measured == 0 {
+        return Err("the surveys have no shared measurements");
+    }
+    Ok(totals)
+}
+
+// An individual site can be empty even when the survey grids overlap.
+pub fn accumulate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
     if !threshold_m.is_finite() || threshold_m < 0. {
         return Err("expected a finite, non-negative threshold in metres");
     }
@@ -52,29 +61,33 @@ pub fn integrate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, 
             Cell::Missing => totals.missing += 1,
         }
     }
-    if totals.measured == 0 {
-        return Err("the surveys have no shared measurements");
-    }
     Ok(totals)
 }
 
 impl Totals {
-    pub fn report(&self, area: f64, threshold_m: f64) -> Value {
+    pub fn coverage(&self, area: f64) -> Value {
         json!({
-            "area_method": "absolute determinant of the projected grid transform",
-            "cell_area_m2": area,
-            "total_area_m2": (self.measured + self.excluded()) as f64 * area,
             "measured_area_m2": self.measured as f64 * area,
             "excluded_area_m2": self.excluded() as f64 * area,
             "new_area_m2": self.new as f64 * area,
             "lost_area_m2": self.lost as f64 * area,
             "missing_both_area_m2": self.missing as f64 * area,
-            "changed_area_m2": self.changed as f64 * area,
-            "threshold_m": threshold_m,
-            "rule": "absolute height difference > threshold, fill for rises, cut for drops, net = fill - cut",
-            "fill_m3": self.fill_m3,
-            "cut_m3": self.cut_m3,
-            "net_m3": self.net_m3(),
         })
+    }
+
+    pub fn report(&self, area: f64, threshold_m: f64) -> Value {
+        let mut report = self.coverage(area);
+        report["area_method"] = json!("absolute determinant of the projected grid transform");
+        report["cell_area_m2"] = json!(area);
+        report["total_area_m2"] = json!((self.measured + self.excluded()) as f64 * area);
+        report["changed_area_m2"] = json!(self.changed as f64 * area);
+        report["threshold_m"] = json!(threshold_m);
+        report["rule"] = json!(
+            "absolute height difference > threshold, fill for rises, cut for drops, net = fill - cut"
+        );
+        report["fill_m3"] = json!(self.fill_m3);
+        report["cut_m3"] = json!(self.cut_m3);
+        report["net_m3"] = json!(self.net_m3());
+        report
     }
 }
