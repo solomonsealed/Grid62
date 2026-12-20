@@ -116,6 +116,20 @@ The [storage specification](SPEC.md) describes what a Zarr reader sees.
 Grid62 uses its own format marker and does not open existing `icechunk-utm`
 or Geography Art repositories.
 
+## Trace a point through time
+
+Which height would a reviewer have seen on May 20? The [history example](examples/history/README.md)
+reads eight synthetic publications from pinned snapshots and plots the
+height at one location. A correction revises the same flight from 3.50 m
+to 3.00 m. Withdrawing it reveals an earlier survey. A gap breaks the line.
+
+```sh
+cargo run --locked --example history -- demo my-history
+```
+
+Open `my-history/history.svg` in a browser. The JSON beside it records the
+source, revision, acquisition date and snapshot for each observation.
+
 ## Map a survey correction
 
 Run `cargo run --example changes` to compare two synthetic elevation surveys

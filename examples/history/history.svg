@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 564" role="img" aria-labelledby="title desc">
+<title id="title">Elevation history at 9.00005°, 0.00050°</title>
+<desc id="desc">Elevation in metres at 8 published snapshots, in publication order. Crosses mark missing coverage. A correction can change a height without a new survey. See history.json for exact values and source revisions.</desc>
+<style>
+text { font: 15px system-ui, sans-serif; fill: #acc0d6 }
+.heading { font-size: 32px; font-weight: bold; fill: #f2f7ff }
+.tag { fill: #66ead4; font-size: 14px; letter-spacing: 2px; font-weight: bold }
+.number { font: 15px monospace; fill: #eff6ff }
+.update { fill: #acc0d6 } .survey { fill: #66ead4 } .withdrawal { fill: #f4a6cc } .correction { fill: #ffd088 }
+</style>
+<rect width="1180" height="564" rx="18" fill="#0b1522"/>
+<text class="tag" x="40" y="40">GRID62   /   POINT HISTORY</text>
+<text class="heading" x="38" y="84">Elevation history</text>
+<g text-anchor="end"><text x="1140" y="40" class="number">9.00005°  /  0.00050°   ·   10m cells</text>
+<text x="1140" y="80">Synthetic site datum   ·   8 snapshots</text></g>
+<path stroke="#304354" d="M40 111H1140 M40 377H1140 M40 508H1140"/>
+<text x="40" y="143">Height (m)</text>
+<text x="40" y="408">Published</text>
+<text x="40" y="435">Event</text>
+<text x="40" y="462">Source</text>
+<text x="40" y="489">Acquired</text>
+<text x="40" y="541">Equal spacing shows publication order. Lines join adjacent measurements only. A cross marks missing coverage.</text>
+<path d="M126 174H1140" stroke="#253748"/><text x="106" y="179" text-anchor="end">3.50</text>
+<path d="M126 217H1140" stroke="#253748"/><text x="106" y="222" text-anchor="end">2.62</text>
+<path d="M126 260H1140" stroke="#253748"/><text x="106" y="265" text-anchor="end">1.75</text>
+<path d="M126 303H1140" stroke="#253748"/><text x="106" y="308" text-anchor="end">0.88</text>
+<path d="M126 346H1140" stroke="#253748"/><text x="106" y="351" text-anchor="end">0.00</text>
+<g text-anchor="middle"><title>2024-01-11 · survey · 0.00 · A · r1 · acquired 2024-01-05</title>
+<g transform="translate(189.38 0)">
+<text y="408">2024-01-11</text><text y="435" class="survey">survey</text><text y="462">A · r1</text><text y="489">2024-01-05</text></g>
+<circle cx="189.38" cy="346.00" r="7.00" class="survey" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="189.38" y="328.00" stroke="#0b1522" stroke-width="5" paint-order="stroke">0.00</text>
+</g>
+<g text-anchor="middle"><title>2024-03-08 · survey · 1.25 · B · r1 · acquired 2024-03-01</title>
+<g transform="translate(316.12 0)">
+<text y="408">2024-03-08</text><text y="435" class="survey">survey</text><text y="462">B · r1</text><text y="489">2024-03-01</text></g>
+<path d="M189.38 346.00L316.12 284.57" stroke="#67bebe" stroke-width="2.5"/>
+<circle cx="316.12" cy="284.57" r="7.00" class="survey" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="316.12" y="266.57" stroke="#0b1522" stroke-width="5" paint-order="stroke">1.25</text>
+</g>
+<g text-anchor="middle"><title>2024-05-12 · survey · 3.50 · C · r1 · acquired 2024-05-02</title>
+<g transform="translate(442.88 0)">
+<text y="408">2024-05-12</text><text y="435" class="survey">survey</text><text y="462">C · r1</text><text y="489">2024-05-02</text></g>
+<path d="M316.12 284.57L442.88 174.00" stroke="#67bebe" stroke-width="2.5"/>
+<circle cx="442.88" cy="174.00" r="7.00" class="survey" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="442.88" y="156.00" stroke="#0b1522" stroke-width="5" paint-order="stroke">3.50</text>
+</g>
+<g text-anchor="middle"><title>2024-05-18 · correction · 3.00 · C · r2 · acquired 2024-05-02</title>
+<g transform="translate(569.62 0)">
+<text y="408">2024-05-18</text><text y="435" class="correction">correction</text><text y="462">C · r2</text><text y="489">2024-05-02</text></g>
+<path d="M442.88 174.00L569.62 198.57" stroke="#67bebe" stroke-width="2.5"/>
+<circle cx="569.62" cy="198.57" r="7.00" class="correction" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="569.62" y="180.57" stroke="#0b1522" stroke-width="5" paint-order="stroke">3.00</text>
+</g>
+<g text-anchor="middle"><title>2024-06-01 · withdrawal · 1.25 · B · r1 · acquired 2024-03-01</title>
+<g transform="translate(696.38 0)">
+<text y="408">2024-06-01</text><text y="435" class="withdrawal">withdrawal</text><text y="462">B · r1</text><text y="489">2024-03-01</text></g>
+<path d="M569.62 198.57L696.38 284.57" stroke="#67bebe" stroke-width="2.5"/>
+<circle cx="696.38" cy="284.57" r="7.00" class="withdrawal" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="696.38" y="266.57" stroke="#0b1522" stroke-width="5" paint-order="stroke">1.25</text>
+</g>
+<g text-anchor="middle"><title>2024-06-12 · withdrawal · No data · — · acquired —</title>
+<g transform="translate(823.12 0)">
+<text y="408">2024-06-12</text><text y="435" class="withdrawal">withdrawal</text><text y="462">—</text><text y="489">—</text></g>
+<path d="M823.12 172V324" stroke="#506175" stroke-dasharray="3 6"/>
+<path d="M-6 -6L6 6M6 -6L-6 6" transform="translate(823.12 346)" stroke="#f4a6cc" stroke-width="3"/>
+<text x="823.12" y="156">No data</text>
+</g>
+<g text-anchor="middle"><title>2024-09-15 · survey · 2.25 · D · r1 · acquired 2024-09-12</title>
+<g transform="translate(949.88 0)">
+<text y="408">2024-09-15</text><text y="435" class="survey">survey</text><text y="462">D · r1</text><text y="489">2024-09-12</text></g>
+<circle cx="949.88" cy="235.43" r="7.00" class="survey" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="949.88" y="217.43" stroke="#0b1522" stroke-width="5" paint-order="stroke">2.25</text>
+</g>
+<g text-anchor="middle"><title>2024-12-04 · survey · 2.25 · E · r1 · acquired 2024-11-18</title>
+<g transform="translate(1076.62 0)">
+<text y="408">2024-12-04</text><text y="435" class="survey">survey</text><text y="462">E · r1</text><text y="489">2024-11-18</text></g>
+<path d="M949.88 235.43L1076.62 235.43" stroke="#67bebe" stroke-width="2.5"/>
+<circle cx="1076.62" cy="235.43" r="7.00" class="survey" stroke="#0b1522" stroke-width="2"/>
+<text class="number" x="1076.62" y="217.43" stroke="#0b1522" stroke-width="5" paint-order="stroke">2.25</text>
+</g>
+</svg>
