@@ -97,6 +97,27 @@ or Geography Art repositories.
    Test a real elevation survey, document compatibility and measure the cost
    of a small update before publishing a crate.
 
+## Import a GeoTIFF
+
+Enable the optional `geotiff` feature. The reader accepts north-up EPSG:4326
+files with one BlackIsZero band, PixelIsArea registration, a pixel scale and
+one tiepoint. It decodes the first image in memory, up to 2²⁶ pixels. Supported
+samples are uint8, uint16, int16 and float32. Reproject other coordinate
+systems before import. The source must already use the target layer's units.
+
+```rust
+use grid62::GeoTiff;
+
+let file = std::fs::File::open("elevation.tif")?;
+let dem = GeoTiff::read(std::io::BufReader::new(file))?;
+world.write_from("elevation", dem.bounds(), Level::M1,
+    |lon, lat| dem.sample(lon, lat)).await?;
+```
+
+NaN and GDAL no-data pixels preserve previous values. For a complete import
+with a generated sample file, run
+`cargo test --locked --features geotiff --test geotiff`.
+
 ## Contributing
 
 Run `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`

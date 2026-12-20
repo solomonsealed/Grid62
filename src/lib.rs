@@ -26,6 +26,11 @@ pub use icechunk::{self, format::SnapshotId};
 pub use overview::Reduction;
 pub use world::{Patch, World};
 
+#[cfg(feature = "geotiff")]
+mod geotiff;
+#[cfg(feature = "geotiff")]
+pub use geotiff::{GeoTiff, GeoTiffError};
+
 use thiserror::Error;
 
 /// Errors returned by Grid62 storage operations.
