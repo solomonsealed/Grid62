@@ -37,7 +37,7 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 inspect DIR [--snapshot ID]
   grid62 import DIR NAME INPUT.tif --expect ID [--stream BYTES [--no-data preserve|clear]]
   grid62 compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR
-      [--before-footprint A.geojson] [--after-footprint B.geojson] [--sites SITES.geojson]
+      [--before-footprint A.geojson] [--after-footprint B.geojson] [--sites SITES.geojson] [--qgis]
   grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]
 
 LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.

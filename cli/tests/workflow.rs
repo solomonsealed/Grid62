@@ -214,6 +214,8 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     compare(before, after, "out")?;
     let report = cli.raster("out/volume.json")?;
     let manifest = cli.raster("out/manifest.json")?;
+    assert!(manifest.get("qgis").is_none());
+    assert!(!cli.0.join("out/Grid62.qgs").exists());
     assert_eq!(manifest["before"], before);
     assert_eq!(manifest["after"], after);
     assert_eq!(manifest["request"]["before_date"], "2024-01-01");
@@ -300,6 +302,7 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
         "west",
         "--sites",
         "work.geojson",
+        "--qgis",
         "--after-footprint",
         "west.geojson",
     ])?;
@@ -313,6 +316,13 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     assert_eq!(obs["after"]["excluded_stored_cells"], 4);
     assert_eq!(obs["after"]["observed_cells"], 6);
     let masked_sites = cli.raster("west/sites.json")?;
+    let west = cli.raster("west/manifest.json")?;
+    assert_eq!(masked_sites["comparison"], west);
+    assert_eq!(west["qgis"]["change_scale_m"], json!([-1., 1.]));
+    assert_eq!(west["qgis"]["inspection_layer"], false);
+    let xml = fs::read_to_string(cli.0.join("west/Grid62.qgs"))?;
+    assert!(!xml.contains("inspection_regions"));
+    assert!(xml.contains("EPSG:32632"));
     assert_eq!(masked_sites["comparison"]["observations"], *obs);
     assert_eq!(masked_sites["sites"][0]["inside_cells"], 16);
     assert_eq!(masked_sites["sites"][0]["measured_area_m2"], 2_000_000.);
@@ -511,6 +521,7 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
     let gaps = compare(
         "gaps",
         &[
+            "--qgis",
             "--after-footprint",
             "east.geojson",
             "--sites",
@@ -533,6 +544,13 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
         }
     }
     assert_eq!(cli.raster("gaps/regions.geojson")?["regions"], json!([]));
+    let xml = fs::read_to_string(cli.0.join("gaps/Grid62.qgs"))?;
+    assert!(!xml.contains("regions.geojson"));
+    assert!(xml.contains("./coverage.tif"));
+    assert_eq!(
+        gaps["comparison"]["qgis"]["change_scale_m"],
+        json!([-1., 1.])
+    );
     let site = &cli.raster("gaps/sites.json")?["sites"][0];
     assert_eq!(site["status"], "no_shared_coverage");
     assert_eq!(site["new_area_m2"], 400.);
@@ -555,6 +573,97 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
             fs::read(cli.0.join("replay").join(name))?,
             fs::read(cli.0.join("paired").join(name))?,
             "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn portable_qgis_project_on_a_southern_grid() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "1km", "m"])?;
+    let import = |file: &str, previous: &Value, values| -> Result<Value> {
+        let bytes = geotiff::fixture(4326, 1, geotiff::STEP, 0., values)?;
+        fs::write(cli.0.join(file), bytes.into_inner())?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            file,
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let a = import("a.tif", &layer, [10.; 4])?;
+    let b = import("b.tif", &a, [17., 23., 9.875, 10.0625])?;
+    // The requested row is south of the equator and straddles 12°E.
+    let mut request = json!({
+        "epsg":32732, "west":833000, "north":10000000, "cell_size_m":1000, "rows":1, "cols":2,
+        "threshold":{"metres":0.0625, "source":"<private> & \"quoted\""}
+    });
+    let compare = |dir: &str, request: &Value| -> Result<Value> {
+        fs::write(cli.0.join("request.json"), request.to_string())?;
+        cli.success(&[
+            "compare",
+            "repo",
+            "height",
+            a["snapshot"].as_str().unwrap(),
+            b["snapshot"].as_str().unwrap(),
+            "request.json",
+            dir,
+            "--qgis",
+        ])
+    };
+    compare("report", &request)?;
+    fs::rename(cli.0.join("report"), cli.0.join("moved report"))?;
+    let moved = cli.0.join("moved report");
+    let xml = fs::read_to_string(moved.join("Grid62.qgs"))?;
+    let manifest = cli.raster("moved report/manifest.json")?;
+    assert_eq!(manifest["qgis"]["change_scale_m"], json!([-0.125, 0.125]));
+    assert_eq!(manifest["qgis"]["inspection_layer"], true);
+    assert_eq!(manifest["qgis"]["project"], "Grid62.qgs");
+    assert_eq!(
+        cli.raster("moved report/regions.geojson")?["comparison"],
+        manifest
+    );
+    assert_eq!(
+        cli.raster("moved report/volume.json")?["comparison"],
+        manifest
+    );
+    for name in ["Grid62.qgs", "change.qml", "coverage.qml"] {
+        assert!(manifest["files"].as_array().unwrap().contains(&json!(name)));
+    }
+    assert!(xml.contains("<authid>EPSG:32732</authid>"));
+    assert!(!xml.contains("32632"));
+    assert!(xml.contains(
+        "<xmin>833000</xmin><ymin>9999000</ymin><xmax>835000</xmax><ymax>10000000</ymax>"
+    ));
+    assert!(xml.contains("|Δ| &gt; 0.0625 m"));
+    assert!(!xml.contains("private"));
+    assert!(xml.contains("colorRampType=\"INTERPOLATED\""));
+    assert!(xml.contains("minimumValue=\"-0.125\" maximumValue=\"0.125\""));
+    for name in ["change.tif", "coverage.tif", "regions.geojson"] {
+        assert!(xml.contains(&format!("<datasource>./{name}</datasource>")));
+        assert!(moved.join(name).is_file());
+    }
+    for name in ["change.qml", "coverage.qml"] {
+        let style = fs::read_to_string(moved.join(name))?;
+        let pipe = &style[style.find("<pipe>").unwrap()..style.find("</pipe>").unwrap() + 7];
+        assert!(xml.contains(pipe));
+    }
+
+    // The threshold excludes ties from the overlay only. Keep the raw
+    // differences on the same colour scale and omit the empty vector layer.
+    request["threshold"]["metres"] = json!(0.125);
+    compare("ties", &request)?;
+    let ties = fs::read_to_string(cli.0.join("ties/Grid62.qgs"))?;
+    assert!(!ties.contains("inspection_regions"));
+    assert!(!ties.contains("regions.geojson"));
+    for name in ["change.tif", "coverage.tif", "change.qml"] {
+        assert_eq!(
+            fs::read(cli.0.join("ties").join(name))?,
+            fs::read(moved.join(name))?
         );
     }
     Ok(())
@@ -596,6 +705,8 @@ fn refuse_invalid_grids_thresholds_and_units_before_creating_files() -> Result<(
         br#"{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}"#,
     )?;
     for (options, error) in [
+        (vec!["--qgis", "--qgis"], "duplicate option --qgis"),
+        (vec!["--sites", "--qgis"], "expected a GeoJSON path"),
         (
             vec!["--after-footprint", "empty.geojson"],
             "nonempty GeoJSON",

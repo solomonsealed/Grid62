@@ -135,6 +135,9 @@ target/debug/grid62 compare "$work/site/icechunk" elevation "$before" "$after" \
 jq '.raw, .selected, .sensitivity' "$work/report/volume.json"
 ```
 
+Add [`--qgis`](QGIS.md) after the output directory to include a portable
+QGIS project and raster styles scaled to this comparison.
+
 Use WGS 84 UTM EPSG:32601–32660 or 32701–32760, with standard southern
 false northing. The first six fields specify the upper-left **outer**
 corner in metres, positive square cell size and shape on a north-up grid.
