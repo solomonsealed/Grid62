@@ -20,3 +20,13 @@ jobs:
       - run: cargo +stable doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.93.0 --profile minimal
+      - run: cargo +1.93.0 test --locked
+      - run: cargo +1.93.0 package --locked

@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.93"
 description = "Read and update a versioned raster grid across 60 UTM zones and two polar caps with Icechunk"
 license = "Apache-2.0"
+repository = "https://github.com/solomonsealed/Grid62"
 keywords = ["gis", "utm", "raster", "icechunk", "zarr"]
 categories = ["science::geo", "database"]
 include = ["/src/**", "/examples/**", "/tests/**", "/README.md", "/SPEC.md", "/LICENSE", "/NOTICE"]
