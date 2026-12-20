@@ -1,0 +1,5 @@
+Grid62
+
+The grid layout and Zarr metadata conventions are adapted from icechunk-utm
+(https://github.com/solomonsealed/icechunk-utm), Copyright 2026 Lucas Bradley,
+licensed under the Apache License, Version 2.0.

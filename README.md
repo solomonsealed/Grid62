@@ -1,0 +1,88 @@
+# Grid62
+
+**62 zones. One grid.**
+
+Grid62 is a Rust library for storing and editing rasters in metres on
+[Icechunk](https://icechunk.io/). Give it a longitude and latitude box and it
+finds the cells in the local UTM or polar grid. You can change a few cells
+and still read the original survey by snapshot ID.
+
+## Try it
+
+With Rust 1.93 or later, run the [Seattle example](examples/seattle.rs).
+
+```sh
+cargo run --locked --example seattle
+```
+
+It creates an in-memory Icechunk repository, writes synthetic elevation data,
+and corrects one cell. It needs no survey files or cloud credentials.
+
+```text
+Zone 10, 228 × 225 cells. Northwest cell changed from 42 m to 42.5 m.
+```
+
+## Use an Icechunk repository
+
+Grid62 is in development. To try it from another Rust project, add this
+checkout as a path dependency with `cargo add --path /path/to/grid62`.
+The crate re-exports the version of Icechunk it uses.
+
+This example assumes an async function with an empty `icechunk::Repository` called `repo`.
+
+```rust
+use grid62::{Level, Window, World};
+
+let world = World::create(repo).await?;
+world.create_layer("elevation", Level::M1, "m").await?;
+
+// Bounds are west, south, east, north in WGS 84 degrees.
+let area = Window::around([-122.309, 47.656, -122.306, 47.658])?;
+let values = vec![42.0; area.rows() * area.cols()];
+let snapshot = world.write("elevation", area, &values).await?;
+let saved = world.read_at(&snapshot, "elevation", area).await?;
+assert_eq!(saved, values);
+```
+
+Use `World::open(repo)` to reopen an existing Grid62 repository.
+`World::read` reads the current tip of `main`. For a consistent view of several
+layers, call `World::latest` once and pass that ID to each `read_at`.
+
+## What works today
+
+- **Coordinates.** Use `Window::around` for one-metre cells, `Window::at_level`
+  for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
+  indexes. The 60 UTM strips have signed northings across the equator. Two UPS
+  grids cover the poles.
+- **Values.** Each layer holds one float32 raster at one resolution. Rows run
+  north to south, columns west to east. Unwritten cells read as NaN. Writing
+  NaN clears a cell. A single read can return up to 2²⁸ cells.
+- **Edits.** `World::update` commits a slice of `Patch` values together across
+  layers and zones. Edits apply in order. Only intersecting chunks change.
+  Use a single writer with local filesystem storage.
+
+A window must fit its centre zone, including 5 km of overlap. Near a boundary,
+the caller must supply data for each projection where it should be visible.
+The current writer accepts values already aligned to the target cells.
+The [storage specification](SPEC.md) describes what a Zarr reader sees.
+Grid62 uses its own format marker and does not open existing `icechunk-utm`
+or Geography Art repositories.
+
+## Next milestones
+
+1. **Automatic overlap writes.** Sample one georeferenced source into every
+   affected zone in a single commit. Test edits on the equator, the date line,
+   both cap boundaries and the boundary between zones 32 and 33.
+2. **Reads across zones.** Read a larger area onto a caller's grid. Check
+   that a continuous test surface stays continuous across each boundary.
+3. **Release checks.** Verify stored arrays with an independent Zarr reader.
+   Test a real elevation survey, document compatibility and measure the cost
+   of a small update before publishing a crate.
+
+## Contributing
+
+Run `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`
+and `cargo test --locked`. Include a regression test for changes to cell
+addresses or storage. Build the API reference with `cargo doc --no-deps`.
+
+Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

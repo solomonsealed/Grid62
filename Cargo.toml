@@ -1,0 +1,25 @@
+[package]
+name = "grid62"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+description = "Read and update a versioned raster grid across 60 UTM zones and two polar caps with Icechunk"
+license = "Apache-2.0"
+keywords = ["gis", "utm", "raster", "icechunk", "zarr"]
+categories = ["science::geo", "database"]
+include = ["/src/**", "/examples/**", "/tests/**", "/README.md", "/SPEC.md", "/LICENSE", "/NOTICE"]
+
+[dependencies]
+icechunk = { version = "=2.2.2", default-features = false, features = ["object-store-fs"] }
+proj4rs = "0.3.1"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+zstd = "0.14"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

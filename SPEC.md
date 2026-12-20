@@ -1,0 +1,71 @@
+# Grid62 storage format, version 1
+
+Grid62 stores a Zarr v3 hierarchy in an Icechunk repository. This draft
+describes what the Rust implementation writes today. Each snapshot captures
+the whole hierarchy.
+
+## Cell addresses
+
+The reference frame is WGS 84 (G2296), aligned with ITRF2020 at epoch 2020.0.
+The caller supplies values in that frame. The grid performs no datum shifts.
+
+| Storage group | Primary latitude | Projection | Easting range (m) | Northing range (m) |
+| --- | --- | --- | --- | --- |
+| `01` to `60` | −80° ≤ latitude < 84° | EPSG 32601 to 32660 | 100,000 to 900,000 | −9,000,000 to 9,400,000 |
+| `upsn` | latitude ≥ 84° | EPSG 5041 | 0 to 4,000,000 | 0 to 4,000,000 |
+| `upss` | latitude < −80° | EPSG 5042 | 0 to 4,000,000 | 0 to 4,000,000 |
+
+Wrap longitude into [−180°, 180°). UTM strip numbers start at 1 and increase
+every 6° from −180°. The Norway and Svalbard exceptions do not apply. South
+of the equator, UTM northings are negative. Add 10,000,000 m when converting
+to the corresponding southern EPSG 327xx coordinates.
+
+Cell sizes are `10cm`, `50cm`, `1m`, `2m`, `5m`, `10m`, `20m`, `25m`, `50m`,
+`100m`, `200m`, `500m` and `1km`. Given a cell size `s` in metres and the
+zone's northwest corner `(west, north)`, the centre of cell `(row, col)` is
+`(west + (col + 0.5) * s, north - (row + 0.5) * s)`. Indices start at zero.
+The six affine coefficients describe the outer corner of each pixel.
+
+A geographic request selects the zone of its centre. It can extend 5 km
+past a strip edge along a parallel, or 5 km across a polar boundary using
+110,574 m per degree of latitude. Project each box edge in 128 equal steps,
+pad the projected bounds by 2% of the longest step, and round outward to
+cell edges. A request spanning more than this zone returns an error.
+Explicit index windows check only the rectangular array extent.
+
+## Layout
+
+A one-metre elevation layer in zone 10 has the following keys.
+
+```text
+zarr.json                                  root with grid62:version and utm:grid
+layers/elevation/zarr.json                 layer description in utm:layer
+10/zarr.json                               zone with proj:code
+10/elevation/zarr.json                     layer group
+10/elevation/1m/zarr.json                  resolution group
+10/elevation/1m/elevation/zarr.json        array and georeferencing
+10/elevation/1m/elevation/c/4120/451       chunk row 4120, column 451
+```
+
+The root has `grid62:version` equal to 1. Its `utm:grid` attribute records
+the grid version, resolutions, chunk size, overlap, frame and epoch.
+The `layers` group holds one description per layer. A layer has a native
+resolution and one variable with the same name as the layer. Creating it
+adds array metadata for all 62 zones in one commit. Each array includes
+`proj:code`, `spatial:transform`, a bounding box, shape, pixel registration
+and units. The Rust reader checks the array metadata against the writer's
+schema before interpreting the bytes.
+
+Each chunk holds 1,000 × 1,000 little-endian float32 values in row-major
+`[y, x]` order. Edge chunks keep their full size. Values outside the array
+are padded with NaN. Zstandard compression uses level 5 with a checksum.
+A missing chunk means all NaN. A malformed chunk is an error.
+
+## Writes and reads
+
+Each update uses one writable Icechunk session on `main`. A patch replaces
+its entire rectangle. Later patches in the same operation take precedence.
+The writer deletes chunks that become all NaN. Overlap cells in adjacent
+zones have separate addresses and require separately projected values.
+An empty update returns its base snapshot. Reads pin one snapshot for all
+the chunks in the requested window.

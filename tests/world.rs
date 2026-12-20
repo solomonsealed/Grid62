@@ -1,0 +1,160 @@
+//! Exercise the public window API against actual Icechunk snapshots.
+
+use grid62::{Error, Level, Patch, Window, World, Zone};
+use icechunk::{Repository, Storage, new_in_memory_storage};
+use std::sync::Arc;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+async fn new_world() -> Result<(World, Arc<dyn Storage + Send + Sync>)> {
+    let storage = new_in_memory_storage().await?;
+    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    Ok((World::create(repo).await?, storage))
+}
+
+#[tokio::test]
+async fn partial_writes_preserve_neighbors_and_old_snapshots() -> Result<()> {
+    let (world, storage) = new_world().await?;
+    world.create_layer("ground", Level::M1, "m").await?;
+
+    // The four centre cells sit in four different chunks.
+    let zone = Zone::new(10)?;
+    let area = Window::new(zone, Level::M1, 4_120_998, 450_998, 4, 4)?;
+    let middle = Window::new(zone, Level::M1, 4_120_999, 450_999, 2, 2)?;
+    let original: Vec<f32> = (0..16).map(|n| n as f32).collect();
+    let before = world.write("ground", area, &original).await?;
+    let after = world.write("ground", middle, &[21., 22., 23., 24.]).await?;
+    drop(world);
+
+    let repo = Repository::open(None, storage, Default::default()).await?;
+    let reopened = World::open(repo).await?;
+    assert_eq!(reopened.latest().await?, after);
+    assert_eq!(reopened.read_at(&before, "ground", area).await?, original);
+    assert_eq!(
+        reopened.read("ground", area).await?,
+        [
+            0., 1., 2., 3., 4., 21., 22., 7., 8., 23., 24., 11., 12., 13., 14., 15.
+        ]
+    );
+    let edge = Window::new(zone, Level::M1, area.row(), area.col() - 1, 1, 2)?;
+    let values = reopened.read("ground", edge).await?;
+    assert!(values[0].is_nan());
+    assert_eq!(values[1], 0.);
+    Ok(())
+}
+
+#[tokio::test]
+async fn patches_in_two_zones_share_one_commit_or_both_fail() -> Result<()> {
+    let (world, _) = new_world().await?;
+    let empty = world.create_layer("ground", Level::M1, "m").await?;
+    let left = Window::new(Zone::new(32)?, Level::M1, 2_744_794, 567_294, 1, 1)?;
+    let right = Window::new(Zone::new(33)?, Level::M1, 2_744_794, 232_705, 1, 1)?;
+    let mut patches = [
+        Patch {
+            layer: "ground",
+            window: left,
+            values: &[10.],
+        },
+        Patch {
+            layer: "ground",
+            window: right,
+            values: &[11.],
+        },
+    ];
+    let committed = world.update(&patches).await?;
+    let snapshot = world.repository().lookup_snapshot(&committed).await?;
+    assert_eq!(snapshot.parent_id, Some(empty));
+
+    patches[0].values = &[99.];
+    patches[1].layer = "missing";
+    assert!(matches!(
+        world.update(&patches).await,
+        Err(Error::NoLayer(_))
+    ));
+    assert_eq!(world.latest().await?, committed);
+    assert_eq!(world.read("ground", left).await?, [10.]);
+    assert_eq!(world.read("ground", right).await?, [11.]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_requests_leave_the_repository_unchanged() -> Result<()> {
+    let (world, storage) = new_world().await?;
+    let head = world.create_layer("ground", Level::M1, "m").await?;
+    for name in ["", "..", "a/b"] {
+        let result = world.create_layer(name, Level::M1, "m").await;
+        assert!(matches!(result, Err(Error::InvalidName(_))));
+    }
+    let duplicate = world.create_layer("ground", Level::M1, "m").await;
+    assert!(matches!(duplicate, Err(Error::AlreadyExists(_))));
+    let area = Window::new(Zone::new(10)?, Level::M1, 4_120_999, 450_999, 1, 2)?;
+    let short = world.write("ground", area, &[1.]).await;
+    assert!(matches!(
+        short,
+        Err(Error::Shape {
+            expected: 2,
+            actual: 1
+        })
+    ));
+    let coarse = Window::new(area.zone(), Level::M25, 164_839, 18_039, 1, 1)?;
+    assert!(matches!(
+        world.read("ground", coarse).await,
+        Err(Error::NoLevel(..))
+    ));
+    assert!(world.read("ground", area).await?.iter().all(|v| v.is_nan()));
+
+    let existing = Repository::open(None, storage, Default::default()).await?;
+    assert!(matches!(
+        World::create(existing).await,
+        Err(Error::NotEmpty)
+    ));
+    assert_eq!(world.latest().await?, head);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_foreign_zarr_root_is_never_adopted_or_overwritten() -> Result<()> {
+    let storage = new_in_memory_storage().await?;
+    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    let mut session = repo.writable_session("main").await?;
+    let root = r#"{"zarr_format":3,"node_type":"group","attributes":{"utm:grid":{"version":99}}}"#;
+    session
+        .add_group(icechunk::format::Path::root(), root.into())
+        .await?;
+    let original = session.commit("Foreign grid").execute().await?;
+    assert!(World::open(repo).await.is_err());
+
+    let existing = Repository::open(None, storage.clone(), Default::default()).await?;
+    assert!(matches!(
+        World::create(existing).await,
+        Err(Error::NotEmpty)
+    ));
+    let check = Repository::open(None, storage, Default::default()).await?;
+    assert_eq!(check.lookup_branch("main").await?, original);
+    Ok(())
+}
+
+#[tokio::test]
+async fn edits_to_one_chunk_apply_in_order() -> Result<()> {
+    let (world, _) = new_world().await?;
+    world.create_layer("snow", Level::Cm10, "m").await?;
+    let area = Window::new(Zone::new(61)?, Level::Cm10, 20_000_000, 20_000_000, 1, 3)?;
+    let middle = Window::new(area.zone(), area.level(), area.row(), area.col() + 1, 1, 1)?;
+    let head = world
+        .update(&[
+            Patch {
+                layer: "snow",
+                window: area,
+                values: &[1., 2., 3.],
+            },
+            Patch {
+                layer: "snow",
+                window: middle,
+                values: &[4.],
+            },
+        ])
+        .await?;
+    assert_eq!(world.read("snow", area).await?, [1., 4., 3.]);
+    assert_eq!(world.update(&[]).await?, head);
+    Ok(())
+}

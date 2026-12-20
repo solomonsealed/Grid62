@@ -1,0 +1,77 @@
+//! Grid62 reads and updates metric raster windows in an Icechunk repository.
+//!
+//! Start with [`World::create`] on an empty repository, create a layer, and
+//! address cells with [`Window::around`] or explicit row and column indexes.
+//! Use [`World::update`] for atomic edits and [`World::read_at`] for repeatable reads.
+//!
+//! # Example
+//!
+//! ```
+#![doc = include_str!("../examples/seattle.rs")]
+//! ```
+
+mod chunks;
+mod grid;
+mod metadata;
+mod world;
+
+pub use grid::{GridError, Level, Window, Zone};
+pub use icechunk::{self, format::SnapshotId};
+pub use world::{Patch, World};
+
+use thiserror::Error;
+
+/// Errors returned by Grid62 storage operations.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The current branch already contains data.
+    #[error("Grid62 requires an empty branch for initialization")]
+    NotEmpty,
+    /// A Zarr document or decoded chunk does not match the expected layout.
+    #[error("incompatible Grid62 data at {0}")]
+    Incompatible(String),
+    /// A layer name would be ambiguous or unsafe as a Zarr path component.
+    #[error("invalid layer name {0:?}")]
+    InvalidName(String),
+    /// The requested layer already exists.
+    #[error("layer {0:?} already exists")]
+    AlreadyExists(String),
+    /// The layer has not been created at this snapshot.
+    #[error("unknown layer {0:?}")]
+    NoLayer(String),
+    /// A window's cell size differs from the layer's native resolution.
+    #[error("layer {0:?} has no level {1}")]
+    NoLevel(String, Level),
+    /// The supplied slice does not cover exactly the requested cells.
+    #[error("expected {expected} cells, got {actual}")]
+    Shape {
+        /// Number of cells in the window.
+        expected: usize,
+        /// Number of values in the slice.
+        actual: usize,
+    },
+    /// The window exceeds the size limit for a single operation.
+    #[error("window too large, split it into smaller windows")]
+    TooLarge,
+    /// Icechunk could not open a session or resolve a snapshot.
+    #[error(transparent)]
+    Repository(#[from] icechunk::repository::RepositoryError),
+    /// Icechunk could not finish a transaction.
+    #[error(transparent)]
+    Session(#[from] icechunk::session::SessionError),
+    /// Icechunk could not access a Zarr key.
+    #[error(transparent)]
+    Store(#[from] icechunk::store::StoreError),
+    /// A Zarr metadata document could not be decoded.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    /// A chunk could not be encoded or decoded.
+    #[error("chunk codec error: {0}")]
+    Codec(#[from] std::io::Error),
+    /// The grid address is invalid.
+    #[error(transparent)]
+    Grid(#[from] GridError),
+}
+
+type Result<T> = std::result::Result<T, Error>;

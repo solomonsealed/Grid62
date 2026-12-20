@@ -1,0 +1,488 @@
+//! The fixed Grid62 lattice. Rows count south and columns count east.
+
+use std::fmt;
+
+use proj4rs::{Proj, adaptors::transform_xy};
+use thiserror::Error;
+
+pub(crate) const OVERLAP_M: u32 = 5_000;
+const NORTH: f64 = 84.0;
+const SOUTH: f64 = -80.0;
+
+/// A coordinate or window could not be placed on the grid.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum GridError {
+    /// A zone ID outside the 60 strips and two caps.
+    #[error("zone {0} is outside 1..=62")]
+    InvalidZone(u8),
+    /// The point has non-finite coordinates or an invalid latitude.
+    #[error("expected finite coordinates and latitude in -90..=90 degrees")]
+    InvalidPoint,
+    /// The geographic box is empty or outside the latitude limits.
+    #[error("expected valid [west, south, east, north] bounds in degrees")]
+    InvalidBounds,
+    /// The centre zone cannot cover the box, even with the overlap.
+    #[error("bounds extend beyond one zone and its 5 km overlap")]
+    MultipleZones,
+    /// The window is empty, out of bounds or too large for this platform.
+    #[error("expected a nonempty window inside the zone array")]
+    InvalidWindow,
+    /// The coordinate projection failed.
+    #[error("could not project coordinates: {0}")]
+    Projection(#[from] proj4rs::errors::Error),
+}
+
+/// A square cell size. The discriminant is the side length in decimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    /// 10 centimetres.
+    Cm10 = 1,
+    /// 50 centimetres.
+    Cm50 = 5,
+    /// 1 metre.
+    M1 = 10,
+    /// 2 metres.
+    M2 = 20,
+    /// 5 metres.
+    M5 = 50,
+    /// 10 metres.
+    M10 = 100,
+    /// 20 metres.
+    M20 = 200,
+    /// 25 metres.
+    M25 = 250,
+    /// 50 metres.
+    M50 = 500,
+    /// 100 metres.
+    M100 = 1_000,
+    /// 200 metres.
+    M200 = 2_000,
+    /// 500 metres.
+    M500 = 5_000,
+    /// 1 kilometre.
+    Km1 = 10_000,
+}
+
+impl Level {
+    /// All supported resolutions in order from finest to coarsest.
+    pub const ALL: [Self; 13] = [
+        Self::Cm10,
+        Self::Cm50,
+        Self::M1,
+        Self::M2,
+        Self::M5,
+        Self::M10,
+        Self::M20,
+        Self::M25,
+        Self::M50,
+        Self::M100,
+        Self::M200,
+        Self::M500,
+        Self::Km1,
+    ];
+
+    /// Side length of one projected cell in metres.
+    pub fn metres(self) -> f64 {
+        f64::from(self as u16) / 10.0
+    }
+}
+
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cm10 => f.write_str("10cm"),
+            Self::Cm50 => f.write_str("50cm"),
+            Self::Km1 => f.write_str("1km"),
+            _ => write!(f, "{}m", self.metres()),
+        }
+    }
+}
+
+/// One of 60 six-degree UTM strips or two UPS polar caps.
+///
+/// Storage names are `01` through `60`, `upsn` and `upss`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Zone(u8);
+
+impl Zone {
+    /// Select a strip by number, or use 61 for UPS north and 62 for UPS south.
+    pub fn new(id: u8) -> Result<Self, GridError> {
+        match id {
+            1..=62 => Ok(Self(id)),
+            _ => Err(GridError::InvalidZone(id)),
+        }
+    }
+
+    /// Find the primary zone of a WGS 84 point in degrees.
+    ///
+    /// Longitude wraps at the date line, which belongs to zone 1. Strips
+    /// have uniform width even in Norway and Svalbard.
+    pub fn at(lon: f64, lat: f64) -> Result<Self, GridError> {
+        if !lon.is_finite() || !(-90.0..=90.0).contains(&lat) {
+            return Err(GridError::InvalidPoint);
+        }
+        let id = if lat >= NORTH {
+            61
+        } else if lat < SOUTH {
+            62
+        } else {
+            (31.0 + (wrap(lon) / 6.0).floor()) as u8
+        };
+        Self::new(id)
+    }
+
+    /// Numeric zone ID in 1..=62.
+    pub fn id(self) -> u8 {
+        self.0
+    }
+
+    /// EPSG code for storage. Northings remain negative south of the equator
+    /// in UTM strips, so both hemispheres use the northern projection.
+    pub fn epsg(self) -> u32 {
+        match self.0 {
+            61 => 5041,
+            62 => 5042,
+            id => 32600 + u32::from(id),
+        }
+    }
+
+    /// Array shape as `[rows, columns]` at a given resolution.
+    pub fn shape(self, level: Level) -> [usize; 2] {
+        let metres = if self.0 <= 60 {
+            [18_400_000, 800_000]
+        } else {
+            [4_000_000; 2]
+        };
+        metres.map(|m| m * 10 / level as usize)
+    }
+
+    /// Affine transform of cell corners as `[size, 0, west, 0, -size, north]` in metres.
+    pub fn transform(self, level: Level) -> [f64; 6] {
+        self.transform_at(level, 0, 0)
+    }
+
+    fn transform_at(self, level: Level, row: usize, col: usize) -> [f64; 6] {
+        // Subtract in whole decimetres to retain precision near the equator.
+        let (left, top) = if self.0 <= 60 {
+            (1_000_000, 94_000_000)
+        } else {
+            (0, 40_000_000)
+        };
+        let west = (left + col as i64 * level as i64) as f64 / 10.0;
+        let north = (top - row as i64 * level as i64) as f64 / 10.0;
+        let size = level.metres();
+        [size, 0.0, west, 0.0, -size, north]
+    }
+
+    fn projection(self) -> Result<Proj, GridError> {
+        let name = match self.0 {
+            61 => "ups".to_owned(),
+            62 => "ups +south".to_owned(),
+            id => format!("utm +zone={id}"),
+        };
+        Ok(Proj::from_proj_string(&format!(
+            "+proj={name} +datum=WGS84"
+        ))?)
+    }
+
+    fn covers(self, centre: f64, span: f64, south: f64, north: f64) -> bool {
+        let overlap = f64::from(OVERLAP_M);
+        let margin = overlap / 110_574.0; // minimum metres per degree of latitude
+        if self.0 == 61 {
+            return south >= NORTH - margin;
+        }
+        if self.0 == 62 {
+            return north <= SOUTH + margin;
+        }
+
+        // The WGS 84 parallel closest to the equator has the least overlap in degrees.
+        let (sin, cos) = 0.0_f64.clamp(south, north).to_radians().sin_cos();
+        let flattening = 1.0 / 298.257_223_563;
+        let radius = 6_378_137.0 * cos / (1.0 - flattening * (2.0 - flattening) * sin * sin).sqrt();
+        let meridian = 6.0 * f64::from(self.0) - 183.0;
+        let half_width = wrap(centre - meridian).abs() + span / 2.0;
+        south >= SOUTH - margin
+            && north <= NORTH + margin
+            && (half_width - 3.0).to_radians() * radius <= overlap
+    }
+}
+
+impl fmt::Display for Zone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            61 => f.write_str("upsn"),
+            62 => f.write_str("upss"),
+            id => write!(f, "{id:02}"),
+        }
+    }
+}
+
+fn wrap(lon: f64) -> f64 {
+    let lon = lon % 360.0;
+    if lon >= 180.0 {
+        lon - 360.0
+    } else if lon < -180.0 {
+        lon + 360.0
+    } else {
+        lon
+    }
+}
+
+/// A nonempty rectangle of cells in one zone at one resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    zone: Zone,
+    level: Level,
+    row: usize,
+    col: usize,
+    rows: usize,
+    cols: usize,
+}
+
+impl Window {
+    /// Select array cells by their zero-based starting row and column and counts.
+    /// This checks the array extent only. A particular layer may have no data there.
+    pub fn new(
+        zone: Zone,
+        level: Level,
+        row: usize,
+        col: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Self, GridError> {
+        let [height, width] = zone.shape(level);
+        if rows == 0
+            || cols == 0
+            || rows > height.saturating_sub(row)
+            || cols > width.saturating_sub(col)
+            || rows.checked_mul(cols).is_none()
+        {
+            return Err(GridError::InvalidWindow);
+        }
+        Ok(Self {
+            zone,
+            level,
+            row,
+            col,
+            rows,
+            cols,
+        })
+    }
+
+    /// Enclose WGS 84 `[west, south, east, north]` bounds in degrees at one metre.
+    /// See [`Self::at_level`] for date-line and zone boundaries.
+    pub fn around(bounds: [f64; 4]) -> Result<Self, GridError> {
+        Self::at_level(bounds, Level::M1)
+    }
+
+    /// Enclose WGS 84 `[west, south, east, north]` bounds in degrees at a chosen resolution.
+    ///
+    /// East less than west crosses the date line. The rectangle may include cells
+    /// outside the bounds. The entire box must fit the zone of its centre, including
+    /// the 5 km overlap on each side.
+    pub fn at_level([west, south, east, north]: [f64; 4], level: Level) -> Result<Self, GridError> {
+        let span = if east < west {
+            east + 360.0 - west
+        } else {
+            east - west
+        };
+        if !(span > 0.0 && span <= 360.0 && south >= -90.0 && south < north && north <= 90.0) {
+            return Err(GridError::InvalidBounds);
+        }
+        let centre = west + span / 2.0;
+        let zone = Zone::at(centre, (south + north) / 2.0)?;
+        if !zone.covers(centre, span, south, north) {
+            return Err(GridError::MultipleZones);
+        }
+
+        let source = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
+        let target = zone.projection()?;
+        let [size, _, left, _, _, top] = zone.transform(level);
+        let mut x0 = f64::INFINITY;
+        let mut y0 = f64::INFINITY;
+        let mut x1 = f64::NEG_INFINITY;
+        let mut y1 = f64::NEG_INFINITY;
+        let mut chord = 0.0_f64;
+        // Project all four edges. Curved edges can extend beyond their corners.
+        for (x, y, dx, dy) in [
+            (west, south, span, 0.0),
+            (west, north, span, 0.0),
+            (west, south, 0.0, north - south),
+            (east, south, 0.0, north - south),
+        ] {
+            let mut previous: Option<(f64, f64)> = None;
+            for i in 0..=128 {
+                let t = f64::from(i) / 128.0;
+                let lon = wrap(x + t * dx).to_radians();
+                let lat = (y + t * dy).to_radians();
+                let (e, n) = transform_xy(&source, &target, lon, lat)?;
+                if let Some((last_e, last_n)) = previous {
+                    chord = chord.max((e - last_e).hypot(n - last_n));
+                }
+                previous = Some((e, n));
+                x0 = x0.min(e - left);
+                x1 = x1.max(e - left);
+                y0 = y0.min(top - n);
+                y1 = y1.max(top - n);
+            }
+        }
+        // Grid version 1 allows 2% of the longest chord for curvature between samples.
+        let pad = chord * 0.02;
+        let col = ((x0 - pad) / size).floor() as usize;
+        let row = ((y0 - pad) / size).floor() as usize;
+        let end_col = ((x1 + pad) / size).ceil() as usize;
+        let end_row = ((y1 + pad) / size).ceil() as usize;
+        Self::new(
+            zone,
+            level,
+            row,
+            col,
+            end_row.saturating_sub(row),
+            end_col.saturating_sub(col),
+        )
+    }
+
+    /// Zone containing this window.
+    pub fn zone(self) -> Zone {
+        self.zone
+    }
+
+    /// Cell size of this window.
+    pub fn level(self) -> Level {
+        self.level
+    }
+
+    /// First row, counting south from the array's north edge.
+    pub fn row(self) -> usize {
+        self.row
+    }
+
+    /// First column, counting east from the array's west edge.
+    pub fn col(self) -> usize {
+        self.col
+    }
+
+    /// Height in cells.
+    pub fn rows(self) -> usize {
+        self.rows
+    }
+
+    /// Width in cells.
+    pub fn cols(self) -> usize {
+        self.cols
+    }
+
+    /// Affine transform of window cell corners in the same order as [`Zone::transform`].
+    pub fn transform(self) -> [f64; 6] {
+        self.zone.transform_at(self.level, self.row, self.col)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_boundaries_and_storage_names() {
+        for (lon, lat, id, name, epsg) in [
+            (180.0, 0.0, 1, "01", 32601),
+            (-180.0, 0.0, 1, "01", 32601),
+            (179.999, 0.0, 60, "60", 32660),
+            (10.0, -80.0, 32, "32", 32632),
+            (10.0, -80.01, 62, "upss", 5042),
+            (10.0, 84.0, 61, "upsn", 5041),
+        ] {
+            let zone = Zone::at(lon, lat).unwrap();
+            assert_eq!(zone.id(), id);
+            assert_eq!(zone.to_string(), name);
+            assert_eq!(zone.epsg(), epsg);
+        }
+    }
+
+    #[test]
+    fn array_shapes_and_resolutions() {
+        let strip = Zone::new(10).unwrap();
+        assert_eq!(strip.shape(Level::Cm10), [184_000_000, 8_000_000]);
+        assert_eq!(strip.shape(Level::M25), [736_000, 32_000]);
+        assert_eq!(strip.shape(Level::Km1), [18_400, 800]);
+        assert_eq!(Zone::new(61).unwrap().shape(Level::M25), [160_000; 2]);
+        let first_south = Window::new(strip, Level::Cm10, 94_000_001, 0, 1, 1).unwrap();
+        assert_eq!(first_south.transform()[5], -0.1);
+        assert_eq!(
+            Level::ALL.map(|level| level.to_string()),
+            [
+                "10cm", "50cm", "1m", "2m", "5m", "10m", "20m", "25m", "50m", "100m", "200m",
+                "500m", "1km"
+            ]
+        );
+    }
+
+    #[test]
+    fn seattle_matches_the_reference_grid() {
+        let window = Window::around([-122.32, 47.646, -122.288, 47.663]).unwrap();
+        assert_eq!(window.zone().id(), 10);
+        assert_eq!([window.row(), window.col()], [4_120_908, 451_053]);
+        assert_eq!([window.rows(), window.cols()], [1_913, 2_422]);
+        assert_eq!(
+            window.transform(),
+            [1.0, 0.0, 551_053.0, 0.0, -1.0, 5_279_092.0]
+        );
+    }
+
+    #[test]
+    fn windows_cross_the_date_line_and_zone_edges_only_within_the_overlap() {
+        let date_line = Window::around([179.999, -0.001, -179.999, 0.001]).unwrap();
+        assert_eq!(date_line.zone().id(), 1);
+        assert!((220..230).contains(&date_line.cols()));
+        let window = Window::at_level([11.99, 60.0, 12.01, 60.01], Level::M25).unwrap();
+        assert_eq!(window.zone().id(), 33);
+        assert_eq!(window.level(), Level::M25);
+        assert!(Window::around([-0.0449, -0.01, 0.0449, 0.01]).is_ok());
+        assert!(matches!(
+            Window::around([-0.045, -0.01, 0.045, 0.01]),
+            Err(GridError::MultipleZones)
+        ));
+    }
+
+    #[test]
+    fn polar_and_southern_windows_contain_projected_control_points() {
+        for (lon, lat, id, x, y) in [
+            (12.25, 85.05, 61, 2_116_675.684, 1_462_624.380),
+            (12.25, -85.05, 62, 2_116_675.684, 2_537_375.620),
+            (157.25, -20.25, 57, 317_209.828, -2_240_113.098),
+        ] {
+            let window = Window::around([lon - 1e-7, lat - 1e-7, lon + 1e-7, lat + 1e-7]).unwrap();
+            let [_, _, west, _, _, north] = window.transform();
+            assert_eq!(window.zone().id(), id);
+            assert!((west..west + 1.0).contains(&x));
+            assert!((north - 1.0..north).contains(&y));
+        }
+    }
+
+    #[test]
+    fn polar_windows_include_the_curved_edges_between_corners() {
+        for (south, north, id) in [(89.99, 90.0, 61), (-90.0, -89.99, 62)] {
+            let window = Window::around([-180.0, south, 180.0, north]).unwrap();
+            assert_eq!(window.zone().id(), id);
+            assert_eq!(window.rows(), window.cols());
+            assert!((2_220..2_230).contains(&window.rows()));
+        }
+    }
+
+    #[test]
+    fn invalid_inputs_do_not_wrap_array_indexes() {
+        assert!(Zone::new(0).is_err());
+        assert!(Zone::new(63).is_err());
+        assert!(Zone::at(f64::NAN, 0.0).is_err());
+        assert!(Zone::at(0.0, 90.001).is_err());
+        assert!(Window::around([0.0, 0.0, 0.0, 1.0]).is_err());
+        assert!(Window::around([0.0, 0.0, 1.0, f64::NAN]).is_err());
+        let zone = Zone::new(1).unwrap();
+        assert!(Window::new(zone, Level::Km1, 18_399, 799, 1, 1).is_ok());
+        assert!(Window::new(zone, Level::Km1, 18_399, 799, 1, 2).is_err());
+        assert!(Window::new(zone, Level::M1, 0, 0, 0, 1).is_err());
+        assert!(Window::new(zone, Level::M1, usize::MAX, 0, 1, 1).is_err());
+        assert!(Window::new(zone, Level::M1, 1, 0, usize::MAX, 1).is_err());
+    }
+}
