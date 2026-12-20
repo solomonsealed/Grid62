@@ -1,6 +1,9 @@
-//! Report the intersection of each supplied work boundary and the analysis grid.
+//! Apply observation footprints and summarize fixed work boundaries on one grid.
 
 mod geometry;
+mod masks;
+
+pub use masks::Masks;
 
 use std::{
     fs::File,
@@ -21,50 +24,58 @@ use crate::{
 const MAX_BYTES: u64 = 1 << 20;
 const MAX_TESTS: usize = 32_000_000;
 
-pub struct Sites {
+struct Boundaries {
     input: Vec<u8>,
     sites: Vec<geometry::Site>,
 }
 
-impl Sites {
-    pub fn read(path: &str, grid: &MosaicGrid) -> Result<Self> {
+impl Boundaries {
+    fn read(path: &str, grid: &MosaicGrid, kind: geometry::Kind) -> Result<Self> {
         let mut input = Vec::new();
         File::open(path)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut input)?;
         if input.len() as u64 > MAX_BYTES {
-            return Err("site GeoJSON exceeds 1 MiB".into());
+            return Err("GeoJSON exceeds 1 MiB".into());
         }
-        let sites = geometry::parse(&input)?;
+        let sites = geometry::parse(&input, kind)?;
         let vertices: usize = sites.iter().map(geometry::Site::vertices).sum();
         let [rows, cols] = grid.shape();
         if sites.len() > 256 || vertices > MAX_TESTS / (rows * cols) {
-            return Err("use at most 256 sites and 32 million grid cells × vertices".into());
+            return Err("use at most 256 features and 32 million grid cells × vertices".into());
         }
         Ok(Self { input, sites })
     }
 
-    pub fn policy(&self) -> Value {
+    fn policy() -> Value {
         json!({
-            "input": "sites.geojson", "output": "sites.json", "count":self.sites.len(),
             "crs":"WGS 84 longitude, latitude in degrees",
             "mask":"grid centre inside exterior or on its edge, excluding holes and their edges",
             "edge_tolerance_degrees": 1e-10,
             "longitude":"unwrap each ring within 180 degrees of its first vertex",
-            "overlap":"count once within each feature, independently across features",
             "area":"projected whole cells within the analysis grid only"
         })
     }
 
-    pub fn write(
+    fn write_sites(
         &self,
         dir: &Path,
         survey: &Comparison,
         threshold: f64,
-        manifest: &Value,
+        manifest: &mut Value,
+        centres: &[(f64, f64)],
     ) -> Result<()> {
         File::create_new(dir.join("sites.geojson"))?.write_all(&self.input)?;
-        let centres = centres(&survey.grid)?;
+        let mut policy = Self::policy();
+        policy["input"] = json!("sites.geojson");
+        policy["output"] = json!("sites.json");
+        policy["count"] = json!(self.sites.len());
+        policy["overlap"] = json!("count once within each feature, independently across features");
+        manifest["sites"] = policy;
+        manifest["files"]
+            .as_array_mut()
+            .ok_or("missing comparison file inventory")?
+            .extend([json!("sites.geojson"), json!("sites.json")]);
         let mut rows = Vec::new();
         for site in &self.sites {
             let cells: Vec<_> = centres
@@ -82,8 +93,7 @@ impl Sites {
     }
 }
 
-// Each output location is transformed once, independently of the site count.
-// The two native reads have already been done by Comparison::sample.
+// Share one projection per centre across both footprints and every site.
 fn centres(grid: &MosaicGrid) -> Result<Vec<(f64, f64)>> {
     let projected = regions::utm(grid.epsg())?;
     let geographic = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
@@ -171,6 +181,7 @@ mod tests {
              "geometry":{"type":"Polygon","coordinates":[[
              [179.99992,0],[-179.99992,0],[-179.99992,0.001],[179.99992,0.001],[179.99992,0]]]}}
         ]}"#,
+            geometry::Kind::Sites,
         )?;
         assert_eq!(
             points

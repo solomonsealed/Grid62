@@ -25,7 +25,9 @@ The corners have 1,700 m² of new coverage and 1,500 m² of lost coverage.
 The remaining 1,800 m² were measured twice with no change. A site with
 no paired samples has `status: no_shared_coverage` and null statistics
 and volumes. A site with no grid centres has `status: no_centres`.
-If the entire grid lacks paired samples the comparison fails as usual.
+When the entire grid lacks paired samples, a comparison with
+[observation footprints](FOOTPRINTS.md) still produces the coverage and
+site reports. A comparison without footprints fails in this case.
 
 ## Supply boundaries
 
@@ -45,8 +47,9 @@ misplaced holes in a GIS before use.
   independently, so adding site totals can double-count ground.
 - Areas count whole projected cells within the supplied grid only. Narrow
   features may miss every centre. Choose a grid covering the entire site.
-  Check retained data outside each replacement footprint before interpreting
-  a measured zero.
+  Supply `--before-footprint` and/or `--after-footprint` to exclude heights
+  outside each flight. This leaves `inside_cells` fixed while restricting
+  measured coverage, statistics and volumes.
 - The site file is limited to 1 MiB and 256 features. The number of grid
   cells times the total vertex count, including closing positions, may
   not exceed 32 million. The comparison grid still has a 65,536-cell limit.
