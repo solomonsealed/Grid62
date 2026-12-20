@@ -3,14 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::TryStreamExt;
-use icechunk::{Store, format::Path};
+use icechunk::{
+    Store,
+    format::Path,
+    repository::{RepositoryErrorKind, VersionInfo},
+    session::SessionErrorKind,
+    storage::StorageErrorKind,
+};
 
 use crate::{
     Error, Level, Reduction, Result, SnapshotId, Window, World, Zone,
     chunks::{self, SIDE},
-    metadata::{self, ArrayPath},
+    metadata::{self, ArrayPath, Layer},
     world::commit,
 };
+
+type Coordinates = BTreeSet<(usize, usize)>;
+type Changes = BTreeMap<u8, Coordinates>;
 
 /// A north-first raster and the native data it represents.
 #[derive(Debug)]
@@ -30,36 +39,95 @@ impl World {
     /// level, preserving fractional means in float32 even for integer inputs.
     /// Native edits do not update these arrays until the next rebuild.
     pub async fn rebuild_overviews(&self, layer: &str, reduction: Reduction) -> Result<SnapshotId> {
+        self.build_overviews(layer, reduction, false).await
+    }
+
+    /// Refresh the coarser levels of a layer after editing native cells.
+    ///
+    /// Uses Icechunk history to recompute only affected chunks. With no edits
+    /// to this layer, returns the current head and keeps the original source
+    /// snapshot. Otherwise, all levels record the same new source in one commit.
+    ///
+    /// Falls back to a [full rebuild](Self::rebuild_overviews) on the first
+    /// refresh, a different reduction, pruned history or external changes to
+    /// the derived data. As for a full rebuild, unknown metadata is rejected.
+    pub async fn refresh_overviews(&self, layer: &str, reduction: Reduction) -> Result<SnapshotId> {
+        self.build_overviews(layer, reduction, true).await
+    }
+
+    async fn build_overviews(
+        &self,
+        layer: &str,
+        reduction: Reduction,
+        incremental: bool,
+    ) -> Result<SnapshotId> {
         let store = self.writer().await?;
         let source = store.session().read().await.snapshot_id().clone();
         let info = metadata::layer(&store, layer).await?;
-        if info.native.parent().is_none() {
-            return Err(Error::NoOverview(info.native));
+        let (first, _) = info.native.parent().ok_or(Error::NoOverview(info.native))?;
+        let mut changes = None;
+        if incremental {
+            // A Grid62 build writes every level of all 62 zones together. The
+            // history check below invalidates this anchor on any metadata edit.
+            match info.provenance(&store, Zone::new(1)?, first).await {
+                Ok((previous, method)) if method == reduction => {
+                    changes = self
+                        .changed_chunks(layer, &info, &previous, &source)
+                        .await?;
+                }
+                Ok(_) | Err(Error::NoLevel(..)) => (),
+                Err(e) => return Err(e),
+            }
+        }
+        if changes.as_ref().is_some_and(BTreeMap::is_empty) {
+            return Ok(source);
         }
 
         for id in 1..=62 {
             let zone = Zone::new(id)?;
             let mut level = info.native;
             let mut fine = info.array(&store, zone, level).await?;
-            let mut occupied = coordinates(&store, &fine).await?;
+            let mut pending = match &mut changes {
+                None => coordinates(&store, &fine).await?,
+                Some(by_zone) => by_zone.remove(&id).unwrap_or_default(),
+            };
             while let Some((parent, factor)) = level.parent() {
                 let coarse = info
                     .prepare_overview(&store, zone, parent, &source, reduction)
                     .await?;
-                let mut obsolete = coordinates(&store, &coarse).await?;
+                let mut obsolete = if changes.is_none() {
+                    coordinates(&store, &coarse).await?
+                } else {
+                    Coordinates::new()
+                };
                 // Each input chunk maps wholly into one output chunk. Combine
                 // siblings before writing so each output chunk is written once.
                 let mut groups = BTreeMap::new();
-                for (r, c) in occupied {
+                for (r, c) in pending {
                     groups
                         .entry((r / factor, c / factor))
                         .or_insert_with(Vec::new)
                         .push(tile(zone, level, r, c)?);
                 }
-                occupied = BTreeSet::new();
+                pending = Coordinates::new();
                 for ((r, c), children) in groups {
+                    // Both factors divide SIDE, so each child owns a disjoint
+                    // rectangle. For a single edit, patch that rectangle directly.
+                    if changes.is_some()
+                        && let [child] = children.as_slice()
+                    {
+                        let values = chunks::read(&store, &fine, *child).await?;
+                        let (part, block) = child.overview(&values, reduction)?;
+                        chunks::write(&store, &coarse, part, &block).await?;
+                        pending.insert((r, c));
+                        continue;
+                    }
                     let output = tile(zone, parent, r, c)?;
-                    let mut cells = vec![f32::NAN; output.rows() * output.cols()];
+                    let mut cells = if changes.is_some() {
+                        chunks::read(&store, &coarse, output).await?
+                    } else {
+                        vec![f32::NAN; output.rows() * output.cols()]
+                    };
                     for child in children {
                         let values = chunks::read(&store, &fine, child).await?;
                         let (part, block) = child.overview(&values, reduction)?;
@@ -69,9 +137,11 @@ impl World {
                             cells[start..start + part.cols()].copy_from_slice(row);
                         }
                     }
-                    if cells.iter().any(|v| !v.is_nan()) {
+                    // During refresh, propagate deletions too. chunks::write
+                    // removes a chunk once its last valid cell disappears.
+                    if changes.is_some() || cells.iter().any(|v| !v.is_nan()) {
                         chunks::write(&store, &coarse, output, &cells).await?;
-                        occupied.insert((r, c));
+                        pending.insert((r, c));
                         obsolete.remove(&(r, c));
                     }
                 }
@@ -82,7 +152,93 @@ impl World {
                 level = parent;
             }
         }
-        commit(&store, format!("Rebuild {layer} overviews from {source}")).await
+        commit(&store, build_message(layer, &source)).await
+    }
+
+    // None requires a full rebuild. An empty map means this layer is current.
+    async fn changed_chunks(
+        &self,
+        layer: &str,
+        info: &Layer<'_>,
+        previous: &SnapshotId,
+        source: &SnapshotId,
+    ) -> Result<Option<Changes>> {
+        let repo = self.repository();
+        let head = VersionInfo::SnapshotId(source.clone());
+        let mut ancestors = std::pin::pin!(repo.ancestry(&head).await?);
+        // Start the diff *after* the build. Its own writes to every overview
+        // must not mask a later, independent modification of derived data.
+        let build = loop {
+            let Some(snap) = ancestors.try_next().await? else {
+                return Ok(None);
+            };
+            // Icechunk may omit missing logs of expired ancestors from a diff.
+            if !snap.pruned_ancestor_tx_logs.is_empty() {
+                return Ok(None);
+            }
+            if snap.parent_id.as_ref() == Some(previous) {
+                if snap.message != build_message(layer, previous) {
+                    return Ok(None);
+                }
+                break snap.id;
+            }
+        };
+        if build == *source {
+            return Ok(Some(Changes::new()));
+        }
+        let mut diff = match repo.diff(&VersionInfo::SnapshotId(build), &head).await {
+            Ok(diff) => diff,
+            Err(e)
+                if matches!(
+                    e.kind,
+                    SessionErrorKind::BadSnapshotChainForDiff
+                        | SessionErrorKind::RepositoryError(
+                            RepositoryErrorKind::SnapshotNotFound { .. }
+                                | RepositoryErrorKind::StorageError(
+                                    StorageErrorKind::ObjectNotFound
+                                )
+                        )
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // Both /layers/{layer} and /{zone}/{layer}/... have the layer name
+        // as their second component. Other layers can change independently.
+        let belongs = |path: &Path| path.buf().as_str().split('/').nth(2) == Some(layer);
+        if !diff.moved_nodes.is_empty()
+            || diff
+                .new_groups
+                .iter()
+                .chain(&diff.new_arrays)
+                .chain(&diff.deleted_groups)
+                .chain(&diff.deleted_arrays)
+                .chain(&diff.updated_groups)
+                .chain(&diff.updated_arrays)
+                .any(belongs)
+        {
+            return Ok(None);
+        }
+        let mut changes = Changes::new();
+        for id in 1..=62 {
+            let path = info.path(Zone::new(id)?, info.native);
+            if let Some(coords) = diff.updated_chunks.remove(&array_path(&path)?) {
+                for coord in coords {
+                    let &[r, c] = coord.0.as_slice() else {
+                        return Err(Error::Incompatible(path.key));
+                    };
+                    changes
+                        .entry(id)
+                        .or_default()
+                        .insert((r as usize, c as usize));
+                }
+            }
+        }
+        if diff.updated_chunks.keys().any(belongs) {
+            return Ok(None);
+        }
+        Ok(Some(changes))
     }
 
     /// Read a stored overview at a fixed snapshot. The returned source ID
@@ -108,6 +264,10 @@ impl World {
     }
 }
 
+fn build_message(layer: &str, source: &SnapshotId) -> String {
+    format!("Rebuild {layer} overviews from {source}")
+}
+
 fn tile(zone: Zone, level: Level, r: usize, c: usize) -> Result<Window> {
     let [height, width] = zone.shape(level);
     let row = r * SIDE;
@@ -117,10 +277,14 @@ fn tile(zone: Zone, level: Level, r: usize, c: usize) -> Result<Window> {
     Ok(Window::new(zone, level, row, col, rows, cols)?)
 }
 
+fn array_path(array: &ArrayPath) -> Result<Path> {
+    Path::try_from(format!("/{}", array.key).as_str())
+        .map_err(|_| Error::Incompatible(array.key.clone()))
+}
+
 // The index lives in memory for one zone and level. Pixel buffers are per chunk.
-async fn coordinates(store: &Store, array: &ArrayPath) -> Result<BTreeSet<(usize, usize)>> {
-    let path = Path::try_from(format!("/{}", array.key).as_str())
-        .map_err(|_| Error::Incompatible(array.key.clone()))?;
+async fn coordinates(store: &Store, array: &ArrayPath) -> Result<Coordinates> {
+    let path = array_path(array)?;
     let session = store.session();
     let session = session.read().await;
     let mut coords = std::pin::pin!(session.chunk_coordinates(&path).await?);

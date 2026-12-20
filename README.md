@@ -119,8 +119,15 @@ let area = Window::at_level([-122.309, 47.656, -122.306, 47.658], Level::M50)?;
 let overview = world.read_overview_at(&id, "elevation", area).await?;
 ```
 
-The rebuild scans all stored native chunks in this layer. A later edit
-leaves the old overviews available until you rebuild again. Check
+After a small edit, call
+`world.refresh_overviews("elevation", Reduction::Mean).await?`. It uses
+Icechunk history to update affected chunks at each coarser level in one
+commit. If the layer is unchanged, it returns the current snapshot without
+writing anything. A first build, a new reduction method or missing history
+triggers a full rebuild.
+
+`rebuild_overviews` always scans all stored native chunks in this layer.
+Edits leave old overviews available until you refresh or rebuild. Check
 `overview.source` for the exact input snapshot. The normal read, mosaic
 and write methods still use the native resolution.
 
