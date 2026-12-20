@@ -1,12 +1,15 @@
 # Grid62 release notes
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 Grid62 stores a raster in 60 UTM strips and two UPS polar grids. An
 Icechunk snapshot identifies a consistent version of every layer. A reader
 can return to the original survey after a correction on `main`.
 
-### Try the first release candidate
+### Try Grid62
+
+Add the library with `cargo add grid62@0.1.0`. Enable the optional
+`geotiff` feature to import supported GeoTIFF rasters.
 
 Run `cargo run --locked --example seattle` from the source tree. The
 example writes a survey, updates one cell and verifies the original 42 m
@@ -88,7 +91,7 @@ depend on the storage backend, input and build profile.
 
 ### Companion tools in the repository
 
-The unpublished [local CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md)
+The [local CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md)
 builds separately from the library. It inspects snapshots, imports
 GeoTIFFs in memory or by streaming and exports raster JSON. Use
 `grid62 compare` to compare two saved snapshots on a north-up WGS 84 UTM
@@ -96,6 +99,16 @@ grid of up to 65,536 cells. The grid request is limited to 64 KiB and
 32 sensitivity thresholds. The report includes change and coverage
 rasters, region footprints, raw and thresholded volumes, sensitivity
 results and a manifest for replay.
+
+Use [`grid62 history`](https://github.com/solomonsealed/Grid62/blob/main/examples/history/README.md)
+to look up an elevation on a date or plot one point across publications.
+Supply a manifest of publication dates and snapshot IDs. A source layer
+can identify the survey and revision behind each observation.
+
+Pass [`--qgis`](https://github.com/solomonsealed/Grid62/blob/main/cli/QGIS.md)
+to `grid62 compare` to create a portable project for the selected grid.
+The continuous colour scale shows signed differences. A separate layer
+shows where either survey lacks measurements.
 
 Add [`--sites sites.geojson`](https://github.com/solomonsealed/Grid62/blob/main/cli/SITES.md)
 for coverage and cut and fill by WGS 84 polygon or multipolygon. A site
