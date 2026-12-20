@@ -30,18 +30,35 @@ impl World {
         level: Level,
         mut sample: impl FnMut(f64, f64) -> Option<f32>,
     ) -> Result<SnapshotId> {
+        self.write_sampled(layer, bounds, level, Some(1 << 28), |lon, lat| {
+            Ok(sample(lon, lat))
+        })
+        .await
+    }
+
+    // The eager callback has a total work limit. A streaming source opts into
+    // walking larger extents with exactly the same chunk-sized destination tiles.
+    pub(crate) async fn write_sampled(
+        &self,
+        layer: &str,
+        bounds: [f64; 4],
+        level: Level,
+        mut remaining: Option<usize>,
+        mut sample: impl FnMut(f64, f64) -> Result<Option<f32>>,
+    ) -> Result<SnapshotId> {
         let span = longitude_span(bounds)?;
         let [west, south, _, north] = bounds;
         let west = wrap(west);
-        let mut remaining = 1_usize << 28;
         let mut windows = Vec::new();
         for id in 1..=62 {
             let zone = Zone::new(id)?;
             if let Some(part) = zone.clip([west, south, west + span, north]) {
                 let w = Window::project(zone, level, part)?;
-                remaining = remaining
-                    .checked_sub(w.rows() * w.cols())
-                    .ok_or(Error::TooLarge)?;
+                if let Some(limit) = &mut remaining {
+                    *limit = limit
+                        .checked_sub(w.rows() * w.cols())
+                        .ok_or(Error::TooLarge)?;
+                }
                 windows.push(w);
             }
         }
@@ -70,7 +87,7 @@ impl World {
                         if (south..=north).contains(&lat)
                             && (lon - west).rem_euclid(360.0) <= span
                             && zone.covers(lon, 0.0, lat, lat)
-                            && let Some(value) = sample(lon, lat)
+                            && let Some(value) = sample(lon, lat)?
                         {
                             changed |= value.to_bits() != cell.to_bits()
                                 && !(value.is_nan() && cell.is_nan());

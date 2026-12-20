@@ -34,7 +34,7 @@ pub use world::{Patch, World};
 #[cfg(feature = "geotiff")]
 mod geotiff;
 #[cfg(feature = "geotiff")]
-pub use geotiff::{GeoTiff, GeoTiffError};
+pub use geotiff::{GeoTiff, GeoTiffError, GeoTiffReader};
 
 use thiserror::Error;
 
@@ -42,6 +42,10 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// A GeoTIFF source could not be sampled.
+    #[cfg(feature = "geotiff")]
+    #[error(transparent)]
+    GeoTiff(#[from] GeoTiffError),
     /// The current branch already contains data.
     #[error("Grid62 requires an empty branch for initialization")]
     NotEmpty,

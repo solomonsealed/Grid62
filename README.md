@@ -213,12 +213,42 @@ for projected mosaics, larger surveys and release preparation.
 
 Enable the optional `geotiff` feature. The reader accepts north-up EPSG:4326
 files with one BlackIsZero band, PixelIsArea registration, a pixel scale and
-one tiepoint. It decodes the first image in memory, up to 2²⁶ pixels. Supported
-samples are uint8, uint16, int16 and float32. Reproject other coordinate
-systems before import. The source must already use the target layer's units.
+one tiepoint. Both readers use the first image and support uint8, uint16,
+int16 and float32. Reproject other coordinate systems before import and
+match the target layer's units. NaN and GDAL no-data pixels preserve previous
+values.
+
+For large surveys, give `GeoTiffReader` a cache budget in bytes. This example
+allows 8 MiB of decoded source pixels.
 
 ```rust
-use grid62::GeoTiff;
+use grid62::{GeoTiffReader, Level};
+
+let file = std::fs::File::open("elevation.tif")?;
+let mut dem = GeoTiffReader::new(std::io::BufReader::new(file), 8 << 20)?;
+let snapshot = world.write_geotiff("elevation", Level::M1, &mut dem).await?;
+```
+
+The cache must fit one full tile or strip at the native sample width. It
+retains up to 128 blocks, evicting before each decode when full. Large
+single-strip files may need retiling. The TIFF decoder's own tag and block
+limits also apply. For a source pixel window, use
+`dem.read_window(rows, cols, &mut pixels)` with zero-based, end-exclusive
+ranges and a row-major `f32` slice.
+
+`write_geotiff` visits one destination chunk at a time, up to 1,000 × 1,000
+cells, and samples each zone's cell centres including the 5 km overlaps.
+It accepts more than 2²⁸ candidate cells, so check the extent and level
+before importing. Reads and decoding are synchronous. Budget separately for
+TIFF metadata, codec buffers, destination chunks and Icechunk session state,
+which can grow with the number of changes. All changes publish in one
+commit. A failed source read leaves the branch unchanged.
+
+For small files, `GeoTiff::read` decodes up to 2²⁶ pixels before opening a
+write session.
+
+```rust
+use grid62::{GeoTiff, Level};
 
 let file = std::fs::File::open("elevation.tif")?;
 let dem = GeoTiff::read(std::io::BufReader::new(file))?;
@@ -226,8 +256,7 @@ world.write_from("elevation", dem.bounds(), Level::M1,
     |lon, lat| dem.sample(lon, lat)).await?;
 ```
 
-NaN and GDAL no-data pixels preserve previous values. For a complete import
-with a generated sample file, run
+For imports with generated tiled and stripped files, run
 `cargo test --locked --features geotiff --test geotiff`.
 
 ## Contributing
