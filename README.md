@@ -157,4 +157,9 @@ verify elevations and missing data in zones 32 and 33. Run it from the
 repository root with `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target`.
 The reader dependencies stay outside the library and its normal test suite.
 
+With `zarrs_icechunk` 0.5.1, partial reads of absent chunks can return a
+missing-key error. Use a whole-chunk read for sparse areas so `zarrs` applies
+the array fill value. The test checks both an absent chunk before import
+and a no-data pixel inside a populated chunk afterwards.
+
 Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

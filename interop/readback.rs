@@ -70,13 +70,19 @@ async fn read_both_zones_across_the_equator() -> Result<(), Box<dyn std::error::
             assert_eq!(west + (col as f64 + 0.5) * dx, x);
             assert_eq!(north + (row as f64 + 1.5) * dy, -500.);
 
-            let values: Vec<f32> = array
-                .async_retrieve_array_subset(&[row..row + 2, col..col + 2])
-                .await?;
             if populated {
+                let values: Vec<f32> = array
+                    .async_retrieve_array_subset(&[row..row + 2, col..col + 2])
+                    .await?;
                 assert_eq!(&values[..3], &[12.5, -8., 37.]);
                 assert!(values[3].is_nan());
             } else {
+                // zarrs_icechunk 0.5.1 propagates missing keys as errors on
+                // partial reads. A whole-chunk read lets zarrs apply the fill.
+                let values: Vec<f32> = array
+                    .async_retrieve_chunk(&[row / 1000, col / 1000])
+                    .await?;
+                assert_eq!(values.len(), 1_000_000);
                 assert!(values.iter().all(|v| v.is_nan()));
             }
         }
