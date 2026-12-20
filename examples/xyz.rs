@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // PPM stores RGB, so give transparent pixels a midnight blue background.
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(out, "P6\n256 256\n255")?;
-    for pixel in rgba.chunks_exact(4) {
+    for pixel in rgba.as_chunks::<4>().0 {
         out.write_all(if pixel[3] == 0 {
             &[7, 12, 22]
         } else {
