@@ -16,22 +16,43 @@ version. Check the examples again after the final merges.
 | --- | --- | --- |
 | Historical reads | `cargo run --locked --example seattle` | The original cell stays at 42 m and the new snapshot reads 42.5 m. |
 | [Survey corrections](examples/changes.rs) | `cargo run --locked --example changes` | Seven heights change, one cell gains coverage and one loses it. Net change over shared coverage is +1.0 m³. |
-| Streaming import | `cargo test --locked --features geotiff --test geotiff` | Tiled and stripped inputs respect the decoded sample budget. A failed read in the second zone leaves the branch unchanged. |
+| GeoTIFF import | `cargo test --locked --features geotiff --test geotiff --example terrain` | Tiles and strips respect the cache budget. UTM tests cover both hemispheres and all 640 terrain cells, including gaps. A failed read in the second zone leaves the branch unchanged. |
 | [XYZ tiles](examples/xyz.rs) | `cargo test --locked --test xyz` | Adjacent edges align, columns wrap at the date line and pinned native reads ignore stale overviews. |
+| [Source history](examples/lineage/README.md) | `cargo test --locked --example lineage` | Both zones match fresh imports at all four snapshots. Withdrawing the second flight restores the original 33 m reading and source. |
+| [Selective tile updates](examples/impact/README.md) | `cargo test --locked --example impact` | Five of seven products need rendering and three change. The updated cache matches a full render byte for byte. |
 | Real elevation | Follow the [Sierra Nevada walkthrough](examples/survey/README.md) and record the source checksum. | For the recorded input, the western control point rises from 2073.248 m to 2073.748 m after a synthetic edit. The eastern one stays at 2057.375 m. |
 | Independent reader | `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target` | A second Rust reader verifies CRS, transform and samples. The [sparse reader](interop/sparse.rs) checks key existence before range reads. Missing chunks yield fill and malformed chunks fail. |
 | Update cost | `cargo run --locked --example measure` | One native chunk changes. Compare counts with the [reference run](examples/measure.md) and record the resolution, backend and build profile with the timing. |
 
-The real-survey guide also records an independent GDAL check of exported
-Zarr arrays. Repeat that check if the storage layout or georeferencing
-changes. Keep the input TIFF to make the comparison reproducible.
+The Sierra Nevada guide records an independent GDAL check of exported
+Zarr arrays. Repeat it if the storage layout or georeferencing changes.
+Keep the input TIFF to make the comparison reproducible.
+
+For sparse arrays, the [two-reader check](README.md#contributing) opens
+the empty, imported, cleared and corrupt snapshots with both the 0.5.1
+adapter plus a key check and the stock `zarrs_icechunk` 0.8.0 adapter.
 
 For the separate [local CLI](cli/README.md), run
 `cargo test --locked --manifest-path cli/Cargo.toml --target-dir target`
-to compare exports across a seam and check failed imports. The optional
+to check failed imports, patch and replacement semantics, reversed surveys
+and byte-identical reports after a later edit. The optional
 [Moto walkthrough](cloud/README.md#run-with-a-disposable-moto-s3-server)
 checks historical reads against a disposable S3 server. Hosted S3 and R2
 permissions and conditional writes need separate provider checks.
+
+## Reproduce the survey reports
+
+The [synthetic comparison](cli/README.md#compare-two-surveys) includes
+a GDAL check of the raw and filtered totals. Expect 591 measured cells
+and 49 gaps. Raw fill is 11,300 m³ and cut is 6,300 m³. The net is
++5,000 m³ before filtering and +4,600 m³ for changes strictly greater
+than 0.5 m in magnitude. Each selected cell contributes its full difference.
+
+For a real pair, the [Longyearbyen walkthrough](examples/longyearbyen/README.md)
+checks 8,100 height pairs and their signed differences against GDAL to
+0.0001 m. Keep the input checksums and processing steps with the result.
+The tolerance checks numerical agreement. Vertical alignment and survey
+accuracy need independent verification.
 
 ## Check the archive
 
@@ -41,8 +62,9 @@ cargo package --locked
 ```
 
 Review the file list for the sources, tests, examples, specification,
-README, release notes, license and notice. Keep local datasets and
-credentials out of the archive. Cargo unpacks the archive and builds
+README, release notes, license and notice. The CLI, cloud and
+interoperability packages stay in the repository. Keep local datasets
+and credentials out of the archive. Cargo unpacks the archive and builds
 the library during verification.
 
 The package job then creates an independent Rust project in a temporary
