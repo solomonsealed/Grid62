@@ -2,6 +2,7 @@
 
 #[path = "../tests/support/geotiff.rs"]
 mod geotiff;
+mod sparse;
 
 use std::sync::Arc;
 
