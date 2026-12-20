@@ -10,27 +10,39 @@ cargo run --locked --example measure
 For optimized timings, add `--release`. For a local comparison, use the same
 profile, compiler, machine and backend for both runs. No timings gate CI.
 
-## Reference run
+## Reference runs
 
-One unoptimized run on an AMD Ryzen 7 3700X, Linux x86-64, Rust 1.93.1,
-Icechunk 2.2.2, with a single-thread Tokio runtime and reduced process
-priority. Timings include Grid62 calls through commit or read completion.
-They exclude compilation, repository initialization, layer creation,
-snapshot comparisons and validation.
+Three independent runs on an AMD Ryzen 7 3700X, Linux x86-64, Rust 1.93.1,
+Icechunk 2.2.2. The unoptimized example used cached debug dependencies,
+a single-thread Tokio runtime and reduced process priority. Run the example
+three times to repeat the comparison. The table reports medians. Chunk and
+byte counts agreed across all three runs.
 
-| Operation | Elapsed | Chunk keys written | Encoded bytes |
+| Operation | Median elapsed | Chunk keys written | Encoded bytes |
 | --- | ---: | ---: | ---: |
-| Import inside zone 31 | 84.51 ms | 1 | 1,562 |
-| Import across zones 32 and 33 | 109.13 ms | 2 | 4,237 |
-| Aligned read, first / repeat | 4.59 / 4.93 ms | 0 | 0 |
-| Mosaic, first / repeat | 10.99 / 10.77 ms | 0 | 0 |
-| Build mean overviews | 1.40 s | 6 | 4,779 |
-| Edit one cell in zone 31 | 81.63 ms | 1 | 1,567 |
-| Rebuild after the edit | 1.23 s | 6 | 4,778 |
+| Import inside zone 31 | 68.64 ms | 1 | 1,562 |
+| Import across zones 32 and 33 | 131.78 ms | 2 | 4,237 |
+| Aligned read, first / repeat | 5.55 / 5.40 ms | 0 | 0 |
+| Mosaic, first / repeat | 11.13 / 12.89 ms | 0 | 0 |
+| Build mean overviews | 1.59 s | 6 | 4,779 |
+| Edit one cell in zone 31 | 99.62 ms | 1 | 1,567 |
+| Refresh after the edit | 546.72 ms | 2 | 1,658 |
+| Full rebuild on the same native data | 1.45 s | 6 | 4,778 |
 
-**The edit touched one native chunk.** The full rebuild then wrote a 500 m
-chunk and a 1 km chunk for each of the three zones, even though only
-zone 31 changed.
+**The edit touched one native chunk.** Refresh wrote the affected 500 m
+and 1 km chunks in zone 31. The forced rebuild then wrote both levels for
+all three zones. The example compares the encoded payloads for all six
+keys byte for byte, including the four that refresh left alone. It also
+checks the source snapshot recorded by each operation.
+
+The refresh times were 512.64, 561.95 and 546.72 ms. Full rebuilds took
+1.65, 1.45 and 1.39 s respectively. Operations always run in this order.
+The rebuild reads the snapshot just committed by refresh and can benefit
+from warm caches. Timings include Grid62 calls through commit or read
+completion. They exclude compilation, setup, measuring the transaction
+log and validating the outputs. Use the write counts as the reproducible
+comparison. The timings are local observations on a tiny in-memory grid.
+
 
 Chunk counts come from Icechunk's transaction log between adjacent snapshots.
 Bytes sum the compressed payload lengths of those keys in the new snapshot.

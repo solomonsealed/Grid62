@@ -1,0 +1,124 @@
+:root {
+  --ink: #f2f8f6;
+  --muted: #aebfca;
+  --mint: #77f0ce;
+  --rule: #24363e;
+  --base: #080f14;
+  --panel: #0d1820;
+  --mono: ui-monospace, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box }
+html { scroll-padding: 1.25rem }
+body {
+  width: min(90%, 1220px);
+  margin: auto;
+  background: var(--base);
+  color: var(--ink);
+  font: 1rem/1.58 system-ui, sans-serif;
+}
+a { color: var(--mint); font-weight: 550; text-underline-offset: .3em }
+a:not(:hover) { text-decoration: none }
+a:focus-visible, pre:focus-visible, input:focus-visible + label { outline: 3px solid white; outline-offset: 4px }
+.skip { position: absolute; top: -10rem; background: var(--base); padding: .8rem }
+.skip:focus { top: 0 }
+header, nav, .brand, footer, .actions, .caption, .switch, .result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+nav, .actions { gap: clamp(1rem, 2.6vw, 2.6rem); font-size: .93rem }
+header { min-height: 5.25rem }
+nav a { color: #d8e5e8 }
+nav a:last-child, .brand svg { color: var(--mint) }
+.brand { gap: .65rem; color: var(--ink); font-size: 1.48rem; font-weight: 750; letter-spacing: -.06em }
+.hero, .split {
+  display: grid;
+  grid-template-columns: 41fr 54fr;
+  align-items: center;
+  gap: 5%;
+  border-top: 1px solid var(--rule);
+  padding: clamp(4rem, 6.7vw, 6.4rem) 0;
+}
+.split { grid-template-columns: 38fr 56fr; gap: 6% }
+.hero {
+  background: radial-gradient(ellipse at 75% 50%, #12362e75, transparent 61%);
+}
+h1, h2 { line-height: 1.055; letter-spacing: -.06em; text-wrap: balance; margin: 1.25rem 0 }
+h1 { font-size: clamp(2.62rem, 4.94vw, 4.25rem) }
+h2 { font-size: clamp(2rem, 3.3vw, 3rem) }
+em { font-style: normal; color: var(--mint) }
+p { color: var(--muted); margin: 0 0 1.4rem; max-width: 44ch; font-size: 1.04rem }
+.hero p { font-size: clamp(1.05rem, 1.45vw, 1.26rem); max-width: 36ch }
+strong { color: var(--ink) }
+.kicker, .mono { font: 600 .75rem/1.5 var(--mono); text-transform: uppercase; letter-spacing: .105em }
+.kicker { color: var(--mint) }
+.actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 2.1rem }
+.button { display: inline-block; border-radius: .36rem; padding: .82rem 1.18rem; background: var(--mint); color: #05251f; font-weight: 700 }
+.button:hover { background: #b4ffe8 }
+img { display: block; width: 100%; height: auto }
+figure, fieldset, pre { min-width: 0; padding: 0; margin: 0 }
+figure img, fieldset, .bench, pre { border: 1px solid var(--rule); border-radius: .68rem }
+fieldset { background: var(--panel); overflow: hidden }
+.hidden { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
+.switch { padding: .65rem 1rem; gap: .25rem; flex-wrap: wrap; justify-content: flex-start }
+.switch span { margin-right: auto }
+.switch label { padding: .38rem .7rem; border-radius: .3rem; cursor: pointer; font-weight: 600; font-size: .85rem; color: var(--muted) }
+.switch label:hover { color: white }
+#original:checked ~ .switch [for="original"], #edited:checked ~ .switch [for="edited"] { background: #21403f; color: var(--mint) }
+#original:focus-visible ~ .switch [for="original"], #edited:focus-visible ~ .switch [for="edited"] { outline: 2px solid var(--mint) }
+#edited:checked ~ * .old, #original:checked ~ * .new { display: none }
+.map { position: relative; font: .77rem/1.55 var(--mono); color: white }
+.map::after {
+  content: ""; position: absolute; top: 0; height: 100%; left: 50%; border-left: 1px dashed #effffa;
+}
+.seam, .marker {
+  position: absolute; z-index: 1; background: #07161cf2; border-radius: .22rem; padding: .3rem .6rem;
+}
+.seam { top: 6%; left: 50%; transform: translateX(-50%) }
+.marker { bottom: calc(49.9% + 1rem); transform: translateX(-50%); text-align: center; color: var(--muted) }
+.marker b { color: white; white-space: nowrap }
+.marker .new { color: var(--mint) }
+.marker::after {
+  content: ""; position: absolute; left: 50%; bottom: -1rem; transform: translate(-50%, 50%);
+  width: .48rem; height: .48rem; background: white; border-radius: 100%;
+  border: 3px solid #072527; box-shadow: 0 0 0 1px white;
+}
+#edited:checked ~ .map .west::after { background: var(--mint); box-shadow: 0 0 0 4px var(--mint) }
+.west { left: 16.566% }
+.east { left: 83.53% }
+.caption, footer, .bench figcaption { color: var(--muted); font-size: .86rem; flex-wrap: wrap }
+.caption { margin-top: .8rem; gap: .3rem 1rem }
+fieldset .caption { margin: 0; padding: .78rem 1rem }
+pre, .bench { padding: clamp(1.25rem, 3vw, 2.5rem); background: var(--panel) }
+pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--mint); line-height: 2 }
+code { font: .95rem var(--mono) }
+.result { font-size: .92rem; margin: 1.6rem 0 .55rem; flex-wrap: wrap; gap: .25rem }
+.result strong { font: .9rem var(--mono) }
+.bar { height: 1.25rem; background: repeating-linear-gradient(to right, #8ea8ba 0 calc(100% / 6 - 4px), transparent calc(100% / 6 - 4px) calc(100% / 6)) }
+.small { background: repeating-linear-gradient(to right, var(--mint) 0 calc(100% / 6 - 4px), transparent calc(100% / 6 - 4px) calc(100% / 6)); clip-path: inset(0 66.666% 0 0) }
+.bench figcaption { margin-top: 1.8rem }
+footer { border-top: 1px solid var(--rule); padding: 2rem 0 }
+@media (max-width: 920px) {
+  body { width: min(91%, 680px) }
+  .hero, .split { grid-template-columns: 100%; gap: 2rem; padding: 3.25rem 0 }
+  .hero p, p { max-width: 54ch }
+  h1 { font-size: clamp(2.45rem, 9.9vw, 4.25rem) }
+  h2 { font-size: clamp(2.2rem, 7vw, 3rem) }
+  .actions { margin-top: 1.4rem }
+}
+@media (max-width: 600px) {
+  header { min-height: 4.6rem }
+  nav { font-size: .84rem }
+  nav a:nth-child(2), nav a:nth-child(3) { display: none }
+  .brand { font-size: 1.25rem; gap: .35rem }
+  .switch, fieldset .caption { padding: .6rem }
+  .switch span { font-size: .63rem }
+  .switch label { font-size: .78rem; padding: .35rem }
+  .map { font-size: clamp(.58rem, 2.8vw, .76rem) }
+  .marker, .seam { padding: .2rem .35rem }
+  .caption { font-size: .76rem }
+  .actions { gap: 1.1rem }
+  .button { padding: .8rem .9rem }
+  .kicker { font-size: .68rem }
+}

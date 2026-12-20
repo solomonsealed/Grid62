@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Grid62 · Versioned terrain in Rust</title>
+  <meta name="description" content="Edit terrain across UTM zones, reopen saved surveys with Icechunk, and inspect a working comparison in QGIS.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="brand" href="#main" aria-label="Grid62 home">
+    <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <circle cx="16" cy="16" r="14"/><ellipse cx="16" cy="16" rx="7" ry="14"/>
+      <path d="M16 2v28M2 16h28M5 8q11 5 22 0M5 24q11-5 22 0"/>
+    </svg>Grid62
+  </a>
+  <nav aria-label="Main">
+    <a href="#survey">QGIS demo</a><a href="#grid">The grid</a>
+    <a href="#rust">Quickstart</a>
+    <a href="https://github.com/solomonsealed/Grid62">GitHub ↗</a>
+  </nav>
+</header>
+<main id="main">
+  <section class="hero">
+    <div>
+      <div class="kicker">Open source &nbsp; / &nbsp; Rust + Icechunk</div>
+      <h1>Edit the terrain.<br><em>Keep its history.</em></h1>
+      <p>Store elevation in metres across map zones. Correct one cell, then read the original survey by its snapshot ID.</p>
+      <div class="actions">
+        <a class="button" href="#survey">Explore the demo ↓</a>
+        <a href="#rust">Start in Rust →</a>
+      </div>
+    </div>
+    <fieldset>
+      <legend class="hidden">Select a Sierra Nevada snapshot</legend>
+      <input class="hidden" id="original" type="radio" name="snapshot" checked>
+      <input class="hidden" id="edited" type="radio" name="snapshot">
+      <div class="switch">
+        <span class="mono">Sierra Nevada</span>
+        <label for="original">Original</label><label for="edited">Corrected</label>
+      </div>
+      <div class="map">
+        <img src="sierra.jpg" width="940" height="600" alt="Shaded relief of the Sierra Nevada, with two samples on opposite sides of 120°W.">
+        <span class="seam">120°W</span>
+        <span class="west marker">UTM 10<br><b class="old">2073.248 m</b><b class="new">2073.748 m</b></span>
+        <span class="east marker">UTM 11<br><b>2057.375 m</b></span>
+      </div>
+      <div class="caption">
+        <span class="old">Original survey · 50 m cells</span>
+        <span class="new">West +0.500 m · synthetic edit</span>
+        <a href="https://github.com/solomonsealed/Grid62/tree/main/examples/survey">USGS 3DEP ↗</a>
+      </div>
+    </fieldset>
+  </section>
+
+  <section class="split" id="survey">
+    <div>
+      <div class="kicker">01 &nbsp; / &nbsp; Survey comparison</div>
+      <h2>Where did the ground change?</h2>
+      <p>A raised pad crosses 12°E. An excavation sits to the southwest. Of 640 cells, 591 have heights in both synthetic surveys. The other 49 lack a pair.</p>
+      <p>Extract the ZIP and open <strong>Grid62.qgs</strong> in QGIS. Switch off <strong>Height change</strong> to see coverage, or open <strong>change.svg</strong> in a browser.</p>
+      <a class="button" href="Grid62.zip" download>Download QGIS demo ↓</a>
+    </div>
+    <figure>
+      <a href="change.svg"><img src="change.svg" width="1064" height="568" alt="Signed change on a 10 m grid. Mint cells rise by up to two metres. Orange cells fall by up to two metres. Open full map."></a>
+      <figcaption class="caption">
+        <span>Raw net volume &nbsp; +5,000 m³</span>
+        <a href="https://github.com/solomonsealed/Grid62/tree/main/cli/demo">Verify totals ↗</a>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="split" id="grid">
+    <div>
+      <div class="kicker">02 &nbsp; / &nbsp; Storage model</div>
+      <h2>62 zones.<br>One grid.</h2>
+      <p>Give Grid62 a box in longitude and latitude. It finds the cells in 60 UTM strips and two polar caps. Each zone stores chunks of 1,000 × 1,000 cells.</p>
+      <p>Neighbouring zones overlap by 5 km. A mosaic samples each output centre in its primary zone so that you can count the area once.</p>
+      <a href="https://github.com/solomonsealed/Grid62/blob/main/SPEC.md">Read the grid specification ↗</a>
+    </div>
+    <figure>
+      <a href="zones.svg"><img src="zones.svg" width="1600" height="856" alt="Eckert III world map showing six-degree UTM strips and the two polar caps. Open full map."></a>
+      <figcaption class="caption"><span>Primary zones · Natural Earth</span><a href="https://github.com/solomonsealed/Grid62/tree/main/examples/zone_map">Map source ↗</a></figcaption>
+    </figure>
+  </section>
+
+  <section class="split" id="cost">
+    <div>
+      <div class="kicker">03 &nbsp; / &nbsp; Update cost</div>
+      <h2>One cell changed.</h2>
+      <p>After an edit in zone 31, refreshing the overview wrote two chunks. A full rebuild over the same three zones wrote six. All six encoded payloads matched, byte for byte.</p>
+      <a href="https://github.com/solomonsealed/Grid62/blob/main/examples/measure.md">Reproduce the comparison ↗</a>
+    </div>
+    <figure class="bench">
+      <div class="mono">Overview chunks written</div>
+      <div class="result">Selective refresh <strong>2 &nbsp; / &nbsp; 1,658 bytes</strong></div>
+      <div class="bar small" aria-hidden="true"></div>
+      <div class="result">Full rebuild <strong>6 &nbsp; / &nbsp; 4,778 bytes</strong></div>
+      <div class="bar" aria-hidden="true"></div>
+      <figcaption>Three synthetic runs in memory. Encoded payloads only. Metadata, reads and network transfers are excluded.</figcaption>
+    </figure>
+  </section>
+
+  <section id="rust" class="split">
+    <div>
+      <div class="kicker">04 &nbsp; / &nbsp; Rust 1.93+</div>
+      <h2>Read your first snapshot.</h2>
+      <p>Try Seattle in memory. Write a height of 42 m, correct it to 42.5 m and read both versions. The example needs no survey files or cloud account.</p>
+      <a href="https://github.com/solomonsealed/Grid62/blob/main/examples/seattle.rs">Read the Rust example ↗</a>
+    </div>
+    <pre tabindex="0" aria-label="Run from a terminal"><code>git clone https://github.com/solomonsealed/Grid62.git
+cd Grid62
+cargo run --locked --example seattle</code></pre>
+  </section>
+</main>
+<footer>
+  <span>Grid62 &nbsp; / &nbsp; <a href="LICENSE">Apache 2.0</a> &nbsp; · &nbsp; <a href="NOTICE">Notice</a></span>
+  <a href="https://github.com/solomonsealed/Grid62/issues">Report an issue ↗</a>
+</footer>
+</body>
+</html>

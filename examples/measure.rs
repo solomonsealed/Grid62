@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use grid62::{Level, Reduction, SnapshotId, Window, World, Zone, icechunk};
-use icechunk::repository::VersionInfo;
+use icechunk::{format::ByteRange, repository::VersionInfo};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -98,6 +98,13 @@ async fn main() -> Result<()> {
     assert_eq!(world.read_at(&initial, LAYER, cell).await?, [before]);
     assert_eq!(world.read_at(&edited, LAYER, cell).await?, [before + 100.0]);
 
+    let refreshed = measure_write(
+        &world,
+        "Refresh after edit",
+        world.refresh_overviews(LAYER, Reduction::Mean),
+    )
+    .await?;
+    // Force a full pass over the same native cells, including untouched zones.
     let rebuilt = measure_write(
         &world,
         "Rebuild after edit",
@@ -109,7 +116,40 @@ async fn main() -> Result<()> {
     let old = world.read_overview_at(&initial, LAYER, parent).await?;
     let new = world.read_overview_at(&rebuilt, LAYER, parent).await?;
     assert_eq!(old.source, original);
-    assert_eq!(new.source, edited);
+    assert_eq!(
+        world
+            .read_overview_at(&refreshed, LAYER, parent)
+            .await?
+            .source,
+        edited
+    );
+    assert_eq!(new.source, refreshed);
     assert!((new.values[0] - old.values[0] - 1.0).abs() < 0.001);
+
+    // Compare the actual contents of every rebuilt chunk, outside the timers.
+    let from = VersionInfo::SnapshotId(refreshed);
+    let to = VersionInfo::SnapshotId(rebuilt);
+    let repo = world.repository();
+    let incremental = repo.readonly_session(&from).await?;
+    let full = repo.readonly_session(&to).await?;
+    let mut checked = 0;
+    for (path, indices) in repo.diff(&from, &to).await?.updated_chunks {
+        for index in indices {
+            let a = incremental
+                .get_chunk_reader(&path, &index, &ByteRange::ALL)
+                .await?
+                .ok_or("missing refreshed chunk")?
+                .await?;
+            let b = full
+                .get_chunk_reader(&path, &index, &ByteRange::ALL)
+                .await?
+                .ok_or("missing rebuilt chunk")?
+                .await?;
+            assert!(a == b, "different payload at {path} {index:?}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 6);
+    println!("Verified {checked} equal overview payloads");
     Ok(())
 }

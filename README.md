@@ -263,8 +263,8 @@ and write methods still use the native resolution.
 ## Measure a small update
 
 Run `cargo run --locked --example measure` to compare one-zone and overlapping
-imports, aligned reads, cross-zone mosaics, a one-cell edit and overview
-rebuilds. The [workload and reference results](examples/measure.md) show how
+imports, aligned reads, cross-zone mosaics, a one-cell edit, selective
+refresh and full rebuild. The [reference results](examples/measure.md) show how
 many compressed chunks each commit wrote. The example uses in-memory
 storage and needs no downloads beyond the Rust dependencies.
 
