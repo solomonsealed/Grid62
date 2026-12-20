@@ -14,6 +14,7 @@ mod mosaic;
 
 mod chunks;
 mod data_type;
+mod diff;
 mod grid;
 mod metadata;
 mod overview;
@@ -22,6 +23,7 @@ mod world;
 mod write_from;
 
 pub use data_type::DataType;
+pub use diff::CellChange;
 pub use grid::{GridError, Level, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
 pub use mosaic::MosaicGrid;

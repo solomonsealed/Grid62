@@ -116,6 +116,7 @@ pub(crate) struct ArrayPath {
     pub data_type: DataType,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Layer<'a> {
     name: &'a str,
     pub native: Level,

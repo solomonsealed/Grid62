@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::TryStreamExt;
 use icechunk::{
     Store,
+    diff::Diff,
     format::Path,
     repository::{RepositoryErrorKind, VersionInfo},
     session::SessionErrorKind,
@@ -220,21 +221,7 @@ impl World {
         {
             return Ok(None);
         }
-        let mut changes = Changes::new();
-        for id in 1..=62 {
-            let path = info.path(Zone::new(id)?, info.native);
-            if let Some(coords) = diff.updated_chunks.remove(&array_path(&path)?) {
-                for coord in coords {
-                    let &[r, c] = coord.0.as_slice() else {
-                        return Err(Error::Incompatible(path.key));
-                    };
-                    changes
-                        .entry(id)
-                        .or_default()
-                        .insert((r as usize, c as usize));
-                }
-            }
-        }
+        let changes = take_native_chunks(&mut diff, info)?;
         if diff.updated_chunks.keys().any(belongs) {
             return Ok(None);
         }
@@ -268,7 +255,42 @@ fn build_message(layer: &str, source: &SnapshotId) -> String {
     format!("Rebuild {layer} overviews from {source}")
 }
 
-fn tile(zone: Zone, level: Level, r: usize, c: usize) -> Result<Window> {
+// Leave derived chunks in the diff. Only overview refresh needs to inspect them.
+pub(crate) fn take_native_chunks(diff: &mut Diff, info: &Layer<'_>) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for id in 1..=62 {
+        let zone = Zone::new(id)?;
+        let array = info.path(zone, info.native);
+        let path = array_path(&array)?;
+        // A replaced or relocated array can change cells without a chunk edit.
+        if diff.new_arrays.contains(&path)
+            || diff.deleted_arrays.contains(&path)
+            || diff.updated_arrays.contains(&path)
+            || diff
+                .moved_nodes
+                .iter()
+                .any(|m| path.starts_with(&m.from) || path.starts_with(&m.to))
+        {
+            return Err(Error::Incompatible(array.key));
+        }
+        if let Some(coords) = diff.updated_chunks.remove(&path) {
+            let [height, width] = zone.shape(info.native);
+            for coord in coords {
+                let &[r, c] = coord.0.as_slice() else {
+                    return Err(Error::Incompatible(array.key));
+                };
+                let (r, c) = (r as usize, c as usize);
+                if r >= height.div_ceil(SIDE) || c >= width.div_ceil(SIDE) {
+                    return Err(Error::Incompatible(array.key));
+                }
+                changes.entry(id).or_default().insert((r, c));
+            }
+        }
+    }
+    Ok(changes)
+}
+
+pub(crate) fn tile(zone: Zone, level: Level, r: usize, c: usize) -> Result<Window> {
     let [height, width] = zone.shape(level);
     let row = r * SIDE;
     let col = c * SIDE;

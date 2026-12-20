@@ -105,6 +105,45 @@ The [storage specification](SPEC.md) describes what a Zarr reader sees.
 Grid62 uses its own format marker and does not open existing `icechunk-utm`
 or Geography Art repositories.
 
+## Map a survey correction
+
+Run `cargo run --example changes` to compare two synthetic elevation surveys
+in memory. The [example](examples/changes.rs) prints the difference in metres
+at each one-metre cell, with north at the top.
+
+```text
+     .     .     .     .     .     .     .
+     .   new  +0.5  +0.5     .     .     .
+     .     .  +0.5  +1.0  -0.5     .     .
+     .     .     .  -0.5  -0.5  lost     .
+     .     .     .     .     .     .     .
+```
+
+Seven heights changed. One cell gained coverage and one lost it. A dot
+means unchanged. Summing height differences times projected cell area over
+shared coverage gives a net change of **+1.0 m³**.
+
+```rust
+for window in world.changed_windows(&before, &after, "elevation").await? {
+    for edit in world.cell_changes(&before, &after, "elevation", window).await? {
+        println!("{} ({}, {}) {:?} → {:?}", window.zone(), edit.row, edit.col,
+                 edit.before, edit.after);
+    }
+}
+```
+
+`changed_windows` uses Icechunk history to locate native chunks touched
+since an ancestor snapshot, including deletions and edits later undone.
+It requires unpruned history and skips overviews. If you already know the
+area, call `cell_changes` directly on a native window of up to one million
+cells. It compares either snapshot order and reports exact differences.
+Both snapshots must contain the layer with the same schema. A missing
+value yields `None` for that endpoint and for `edit.delta()`.
+
+Adjacent zones store separate samples in the overlap. Both copies appear
+in a storage comparison. For totals across a seam, compare two
+`mosaic_on_at` reads on a common metric grid to sample each location once.
+
 ## Read a projected mosaic
 
 Use `MosaicGrid` to choose the output coordinates and pixel spacing. For
