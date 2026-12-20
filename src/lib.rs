@@ -15,6 +15,7 @@ mod data_type;
 mod grid;
 mod metadata;
 mod world;
+mod write_from;
 
 pub use data_type::DataType;
 pub use grid::{GridError, Level, Window, Zone};
