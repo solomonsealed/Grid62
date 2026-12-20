@@ -245,6 +245,47 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     assert_eq!(dz[10], -2.);
     assert!(dz[14].is_nan());
 
+    // West of the seam all shared heights agree. The southern strip
+    // contains new and lost coverage only. Both also belong to the full site.
+    let sites = br#"{"type":"FeatureCollection","features":[
+      {"type":"Feature","id":"both zones","properties":null,"geometry":{"type":"Polygon",
+       "coordinates":[[[11.97,0],[12.03,0],[12.03,0.04],[11.97,0.04],[11.97,0]]]}},
+      {"type":"Feature","id":"west","properties":null,"geometry":{"type":"Polygon",
+       "coordinates":[[[11.97,0],[12,0],[12,0.04],[11.97,0.04],[11.97,0]]]}},
+      {"type":"Feature","id":7,"properties":null,"geometry":{"type":"Polygon",
+       "coordinates":[[[11.97,0],[12.03,0],[12.03,0.009],[11.97,0.009],[11.97,0]]]}}
+    ]}"#;
+    fs::write(cli.0.join("work.geojson"), sites)?;
+    let site_run = |input: &str, output: &str| {
+        cli.success(&[
+            "compare",
+            "repo",
+            "height",
+            before,
+            after,
+            "site.json",
+            output,
+            "--sites",
+            input,
+        ])
+    };
+    site_run("work.geojson", "areas")?;
+    assert_eq!(fs::read(cli.0.join("areas/sites.geojson"))?, sites);
+    let by_site = cli.raster("areas/sites.json")?;
+    assert_eq!(by_site["comparison"], cli.raster("areas/manifest.json")?);
+    let rows = &by_site["sites"];
+    assert_eq!(rows[0]["volumes"]["net_m3"], report["selected"]["net_m3"]);
+    assert_eq!(rows[0]["inside_cells"], 16);
+    assert_eq!(rows[1]["id"], "west");
+    assert_eq!(rows[1]["inside_cells"], 8);
+    assert_eq!(rows[1]["measured_area_m2"], 2_000_000.);
+    assert_eq!(rows[1]["volumes"]["net_m3"], 0.);
+    assert_eq!(rows[2]["id"], 7);
+    assert_eq!(rows[2]["status"], "no_shared_coverage");
+    assert_eq!(rows[2]["new_area_m2"], 2_000_000.);
+    assert_eq!(rows[2]["lost_area_m2"], 2_000_000.);
+    assert_eq!(rows[2]["volumes"], Value::Null);
+
     compare(after, before, "reverse")?;
     let reversed = cli.raster("reverse/volume.json")?;
     assert_eq!(reversed["raw"]["net_m3"], -2_000_000.);
@@ -263,6 +304,8 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
         ],
         "new output directory",
     )?;
+    site_run("areas/sites.geojson", "replayed")?;
+    assert_eq!(by_site, cli.raster("replayed/sites.json")?);
     compare(before, after, "repeat")?;
     for name in [
         "change.tif",
