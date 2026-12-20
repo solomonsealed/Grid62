@@ -67,6 +67,10 @@ Use `World::open(repo)` to reopen an existing Grid62 repository.
 `World::read` reads the current tip of `main`. For a consistent view of several
 layers, call `World::latest` once and pass that ID to each `read_at`.
 
+Try the [private S3 and R2 example](cloud/README.md) to create a repository,
+reopen it and verify an edit. It also runs locally against a disposable
+Moto server with dummy credentials.
+
 ## What works today
 
 - **Mosaics.** `World::mosaic(layer, bounds, level, [rows, columns])` reads a
