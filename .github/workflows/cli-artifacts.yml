@@ -2,9 +2,6 @@ name: CLI artifacts
 
 on:
   workflow_dispatch:
-  push:
-    branches: [grid62/dist]
-    paths: [.github/workflows/cli-artifacts.yml]
 
 permissions:
   contents: read

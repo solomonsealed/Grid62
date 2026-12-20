@@ -34,7 +34,7 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
 - Read a pinned snapshot on a geographic, Web Mercator, UTM or UPS grid.
   Mosaics sample the nearest native cell in each output centre's primary zone.
 - Render [256 × 256 XYZ tiles](examples/xyz.rs) with a custom RGBA palette
-  and transparent gaps. Tiles sample native cells at every zoom. At low
+  and transparent gaps at zooms 0–24. Tiles sample native cells. At low
   zoom this can skip small features and read many chunks.
 - Build mean or mode overviews. Refresh affected chunks after a native
   edit, with a full rebuild when incremental updates are unsafe.
@@ -64,8 +64,10 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
   vertical transformation.
 - A window must fit one zone including its 5 km overlap. Overlap copies
   are separate samples. Use a common mosaic grid for regional totals.
-  A single read is limited to 2²⁸ cells. Native edits leave derived levels
-  unchanged until refresh or rebuild. Use one writer for local storage.
+  A single read is limited to 2²⁸ cells. `World::write_from` applies the
+  same limit to the sum of the projected rectangles across zones. Native
+  edits leave derived levels unchanged until refresh or rebuild. Use one
+  writer for local storage.
 - The in-memory GeoTIFF reader accepts up to 2²⁶ pixels. The streaming
   cache must hold at least one decoded tile or strip. Budget separately
   for metadata, codec buffers, destination chunks and Icechunk session state.
@@ -85,9 +87,25 @@ The unpublished [local CLI](https://github.com/solomonsealed/Grid62/blob/main/cl
 builds separately from the library. It inspects snapshots, imports
 GeoTIFFs in memory or by streaming and exports raster JSON. Use
 `grid62 compare` to compare two saved snapshots on a north-up WGS 84 UTM
-grid of up to 65,536 cells. The report includes change and coverage
+grid of up to 65,536 cells. The grid request is limited to 64 KiB and
+32 sensitivity thresholds. The report includes change and coverage
 rasters, region footprints, raw and thresholded volumes, sensitivity
 results and a manifest for replay.
+
+Add [`--sites sites.geojson`](https://github.com/solomonsealed/Grid62/blob/main/cli/SITES.md)
+for coverage and cut and fill by WGS 84 polygon or multipolygon. A site
+includes whole cells by centre. Overlapping sites count shared cells
+independently. A site file can contain up to 256 features in 1 MiB.
+The number of grid cells multiplied by the total vertex count must
+stay within 32 million. The output includes a copy of the input
+properties. Review them before sharing.
+
+Run [`grid62 demo-bundle survey.zip`](https://github.com/solomonsealed/Grid62/blob/main/cli/demo/README.md)
+to create a synthetic comparison with a QGIS project, browser preview and
+checksums. Each run writes a new archive with fresh snapshot IDs. The
+[CLI artifact workflow](https://github.com/solomonsealed/Grid62/blob/main/RELEASE.md#try-the-cli-artifacts)
+also supplies this demo alongside test builds for Linux x86-64, macOS
+Apple silicon and Windows x86-64.
 
 The [S3 example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md)
 also builds separately and verifies an edit after reopening a repository.

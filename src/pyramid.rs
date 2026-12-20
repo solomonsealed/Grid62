@@ -25,7 +25,7 @@ type Changes = BTreeMap<u8, Coordinates>;
 /// A north-first raster and the native data it represents.
 #[derive(Debug)]
 pub struct Overview {
-    /// Native snapshot at the start of the last rebuild.
+    /// Native snapshot used by the last rebuild or refresh that updated this overview.
     pub source: SnapshotId,
     /// Operation applied at every step of the resolution sequence.
     pub reduction: Reduction,
@@ -38,7 +38,7 @@ impl World {
     ///
     /// Reads all occupied native chunks. Each step reduces the preceding
     /// level, preserving fractional means in float32 even for integer inputs.
-    /// Native edits do not update these arrays until the next rebuild.
+    /// After native edits, call [`Self::refresh_overviews`] or rebuild again.
     pub async fn rebuild_overviews(&self, layer: &str, reduction: Reduction) -> Result<SnapshotId> {
         self.build_overviews(layer, reduction, false).await
     }
@@ -229,7 +229,7 @@ impl World {
     }
 
     /// Read a stored overview at a fixed snapshot. The returned source ID
-    /// identifies the data used for the rebuild, even after later native edits.
+    /// identifies the native data it represents, even after later native edits.
     pub async fn read_overview_at(
         &self,
         id: &SnapshotId,
