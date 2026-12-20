@@ -35,3 +35,27 @@ jobs:
       - run: rustup toolchain install 1.93.0 --profile minimal
       - run: cargo +1.93.0 test --locked
       - run: cargo +1.93.0 package --locked
+      - name: Run Seattle from the unpacked crate as an external consumer
+        run: |
+          version=$(cargo +1.93.0 metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "grid62") | .version')
+          package="$PWD/target/package/grid62-$version"
+          consumer=$(mktemp -d)
+          test -s "$package/CHANGELOG.md"
+          test -s "$package/SPEC.md"
+          test -s "$package/LICENSE"
+          test -s "$package/NOTICE"
+          mkdir "$consumer/src"
+          cp "$package/examples/seattle.rs" "$consumer/src/main.rs"
+          cp "$package/Cargo.lock" "$consumer/Cargo.lock"
+          cat > "$consumer/Cargo.toml" <<EOF
+          [package]
+          name = "grid62-consumer"
+          version = "0.0.0"
+          edition = "2024"
+          publish = false
+
+          [dependencies]
+          grid62 = { path = "$package" }
+          tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+          EOF
+          cargo +1.93.0 run --offline --manifest-path "$consumer/Cargo.toml" --target-dir target
