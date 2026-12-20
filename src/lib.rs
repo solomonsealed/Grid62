@@ -36,7 +36,7 @@ pub use xyz::XyzTile;
 #[cfg(feature = "geotiff")]
 mod geotiff;
 #[cfg(feature = "geotiff")]
-pub use geotiff::{GeoTiff, GeoTiffError, GeoTiffReader};
+pub use geotiff::{GeoTiff, GeoTiffError, GeoTiffReader, NoDataPolicy};
 
 use thiserror::Error;
 

@@ -10,7 +10,7 @@ use geotiff::{STEP, fixture};
 use grid62::{
     Error, GeoTiff, GeoTiffError, GeoTiffReader,
     Level::{M1, M100},
-    Window, World, Zone, icechunk,
+    NoDataPolicy, Window, World, Zone, icechunk,
 };
 use tiff::{encoder::TiffEncoder, tags::Tag};
 
@@ -139,6 +139,99 @@ async fn import_both_zone_copies_and_skip_missing_pixels() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn replacement_reports_lost_and_regained_coverage_in_both_zones() -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    world.create_layer("height", M100, "m").await?;
+
+    // The follow-up covers only the central quarter of the first survey.
+    let old = fixture(4326, 1, STEP * 2., 60., [0., 7., f32::NAN, 10.])?;
+    let mut first = GeoTiffReader::new(old, 8)?;
+    let before = world.write_geotiff("height", M100, &mut first).await?;
+    let gaps = fixture(4326, 1, STEP, 60., [-9999., f32::NAN, -9999., 10.])?;
+    let mut second = GeoTiffReader::new(gaps, 8)?;
+    // Patches keep the old samples. Replacing the same area clears both
+    // declared no-data and NaN, including at the measured zero.
+    assert_eq!(
+        world.write_geotiff("height", M100, &mut second).await?,
+        before
+    );
+    let lost = world
+        .write_geotiff_with_policy("height", M100, &mut second, NoDataPolicy::Clear)
+        .await?;
+    assert_eq!(
+        world
+            .write_geotiff_with_policy("height", M100, &mut second, NoDataPolicy::Clear)
+            .await?,
+        lost
+    );
+    let filled = fixture(4326, 1, STEP, 60., [0., 9., f32::NAN, 10.])?;
+    let mut third = GeoTiffReader::new(filled, 8)?;
+    let regained = world
+        .write_geotiff_with_policy("height", M100, &mut third, NoDataPolicy::Clear)
+        .await?;
+
+    // Four centres around the intersection of 12°E and 60°N. The southwest
+    // sample was missing on every date. The southeast stayed at 10 m.
+    for (id, col) in [(32, 5672), (33, 2326)] {
+        let zone = Zone::new(id)?;
+        let area = Window::new(zone, M100, 27447, col, 2, 2)?;
+        let losses = world.cell_changes(&before, &lost, "height", area).await?;
+        let gains = world.cell_changes(&lost, &regained, "height", area).await?;
+        assert_eq!(losses.len(), 2);
+        assert_eq!(gains.len(), 2);
+        for (i, (a, b)) in [(0., 0.), (7., 9.)].into_iter().enumerate() {
+            let loss = losses[i];
+            let gain = gains[i];
+            assert_eq!((loss.row, loss.col), (27447, col + i));
+            assert_eq!((gain.row, gain.col), (loss.row, loss.col));
+            assert_eq!(
+                (loss.before, loss.after, loss.delta()),
+                (Some(a), None, None)
+            );
+            assert_eq!(
+                (gain.before, gain.after, gain.delta()),
+                (None, Some(b), None)
+            );
+        }
+        // Move two rows north to stay above 60°N in both rotated UTM grids.
+        let outside = Window::new(zone, M100, 27445, col - 10, 1, 1)?;
+        for snapshot in [&before, &lost, &regained] {
+            assert_eq!(world.read_at(snapshot, "height", outside).await?, [0.]);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacement_excludes_centres_on_the_south_edge() -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    world.create_layer("height", M100, "m").await?;
+    let pair = Window::new(Zone::new(32)?, M100, 27446, 5672, 2, 1)?;
+    world.write("height", pair, &[5., 6.]).await?;
+
+    // Place the outer edge exactly on the southern cell centre. The
+    // geographic writer visits it, but it has no containing TIFF pixel.
+    let projected = proj4rs::Proj::from_proj_string("+proj=utm +zone=32 +datum=WGS84")?;
+    let geographic = proj4rs::Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
+    let (_, lat) = proj4rs::adaptors::transform_xy(&projected, &geographic, 667250., 6655250.)?;
+    let south = lat.to_degrees();
+    let file = fixture(4326, 1, STEP, south + STEP, [f32::NAN; 4])?;
+    let mut reader = GeoTiffReader::new(file, 8)?;
+    assert_eq!(reader.bounds()[1], south);
+    world
+        .write_geotiff_with_policy("height", M100, &mut reader, NoDataPolicy::Clear)
+        .await?;
+    let values = world.read("height", pair).await?;
+    assert!(values[0].is_nan());
+    assert_eq!(values[1], 6.);
+    Ok(())
+}
+
 // Every 128 × 128 tile references the same byte ramp. This keeps the test
 // file small even when the logical raster exceeds the eager reader's limit.
 fn tiled(cols: u32, rows: u32, step: f64, broken_second: bool) -> Result<Cursor<Vec<u8>>> {
@@ -152,6 +245,8 @@ fn tiled(cols: u32, rows: u32, step: f64, broken_second: bool) -> Result<Cursor<
         let mut offsets = vec![offset; count];
         if broken_second {
             offsets[1] = u32::MAX;
+            // At the zone 32 control point below, row 3 + column 76 = 79.
+            tags.write_tag(Tag::GdalNodata, "79")?;
         }
         tags.write_tag(Tag::ImageWidth, cols)?;
         tags.write_tag(Tag::ImageLength, rows)?;
@@ -204,19 +299,24 @@ async fn large_input_and_projected_extent_use_tiled_reads() -> Result<()> {
 #[tokio::test]
 async fn unreadable_tile_in_second_zone_cannot_publish_the_first() -> Result<()> {
     // Tile 2 starts at 12.10°E, beyond zone 32's overlap at this latitude.
-    let mut reader = GeoTiffReader::new(tiled(144, 8, 1. / 512., true)?, 128 * 128)?;
-    assert!(reader.sample(12., 60.)?.is_some());
+    let file = tiled(144, 8, 1. / 512., true)?;
     let storage = icechunk::new_in_memory_storage().await?;
     let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
     let left = Window::new(Zone::new(32)?, M100, 27447, 5672, 1, 1)?;
     let before = world.write("height", left, &[777.]).await?;
-    assert!(matches!(
-        world.write_geotiff("height", M100, &mut reader).await,
-        Err(Error::GeoTiff(GeoTiffError::Decode(_)))
-    ));
-    assert_eq!(world.latest().await?, before);
-    assert_eq!(world.read("height", left).await?, [777.]);
+    for policy in [NoDataPolicy::Preserve, NoDataPolicy::Clear] {
+        let mut reader = GeoTiffReader::new(file.clone(), 128 * 128)?;
+        assert_eq!(reader.sample(11.999233698, 60.000417415)?, None);
+        assert!(matches!(
+            world
+                .write_geotiff_with_policy("height", M100, &mut reader, policy)
+                .await,
+            Err(Error::GeoTiff(GeoTiffError::Decode(_)))
+        ));
+        assert_eq!(world.latest().await?, before);
+        assert_eq!(world.read_at(&before, "height", left).await?, [777.]);
+    }
     Ok(())
 }
