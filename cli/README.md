@@ -34,8 +34,8 @@ For a self-contained check with a generated 2 × 2 survey, run
 
 ## Commands
 
-Every successful operation writes one JSON object to stdout with a
-`snapshot` field. Errors go to stderr and return a nonzero exit status.
+Each success prints a JSON object with a `snapshot` field or, for a
+comparison, both `before` and `after` IDs. Errors go to stderr and return a nonzero exit status.
 Use UTF-8 arguments and **one writer at a time**.
 
 - `init NEW_DIR` initializes the repository in a new directory.
@@ -56,10 +56,31 @@ Use UTF-8 arguments and **one writer at a time**.
 - `export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]`
   samples the native layer into a new file. Inspect and export default to
   the latest snapshot on `main`. Record the reported ID to repeat the read.
+- `compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR` reads two fixed
+  snapshots and writes a [survey report](#compare-two-surveys). Both
+  snapshots must use the same native cell size and have layer units `m`.
 
-Import accepts [single-band north-up EPSG:4326 GeoTIFFs](../README.md#import-a-geotiff)
-in the layer's units. Grid62 reads the first image into memory, up to 2²⁶
-source pixels. Split larger surveys into smaller files.
+### Import large surveys or replace missing pixels
+
+Use the [supported GeoTIFF subset](../README.md#import-a-geotiff) in the
+layer's units. By default the first image is decoded into memory, up to
+2²⁶ source pixels. Add `--stream BYTES` to bound decoded source blocks.
+The budget must hold at least one full tile or strip. Decoder scratch
+space, metadata, output chunks and repository buffers are separate.
+
+```sh
+"$bin" import "$repo" elevation second.tif --expect "$after" \
+    --stream 8388608 --no-data clear
+```
+
+The streaming default, `--no-data preserve`, treats input as a patch.
+A missing pixel leaves the old measurement in place. Use `--no-data clear`
+for a replacement survey. It removes old values at sample centres inside
+the input rectangle where the new file has NaN or its no-data value.
+**Both modes retain data outside the file.** If the second survey is
+smaller, clip the analysis to the intended footprint or supply a padded
+replacement covering the earlier extent. Otherwise retained measurements
+can appear as unchanged ground. A valid zero remains a measurement.
 
 ## Raster JSON
 
@@ -73,3 +94,124 @@ south down the grid. Each pixel centre samples its primary zone once,
 even on a seam. Missing values become JSON `null`. Infinite samples
 cause an error. Export holds the output raster in memory, so start
 with a small grid.
+
+## Compare two surveys
+
+From a clean checkout, use this synthetic site crossing 12°E. It needs
+Cargo and `jq`. For your own site, use the repository from `init`, the
+two IDs from `import` and a request describing your analysis area.
+
+```sh
+work=$(mktemp -d)
+cargo run --locked --features geotiff --example terrain -- "$work/site"
+cargo build --locked --manifest-path cli/Cargo.toml --target-dir target
+before=$(jq -r .before "$work/site/comparison.json")
+after=$(jq -r .after "$work/site/comparison.json")
+cat > "$work/grid.json" <<'JSON'
+{
+  "epsg": 32632, "west": 833820, "north": 300,
+  "cell_size_m": 10, "rows": 20, "cols": 32,
+  "vertical_reference": "shared arbitrary synthetic zero",
+  "alignment": "synthetic data on a common grid",
+  "threshold": {"metres": 0.5, "source": "demonstrate strict ties"},
+  "sensitivity": [
+    {"metres": 0.2, "source": "example low setting"},
+    {"metres": 1.0, "source": "example high setting"}
+  ]
+}
+JSON
+target/debug/grid62 compare "$work/site/icechunk" elevation "$before" "$after" \
+    "$work/grid.json" "$work/report"
+jq '.raw, .selected, .sensitivity' "$work/report/volume.json"
+```
+
+Use WGS 84 UTM EPSG:32601–32660 or 32701–32760, with standard southern
+false northing. The first six fields specify the upper-left **outer**
+corner in metres, positive square cell size and shape on a north-up grid.
+Stay within 100,000–900,000 m easting, the indicated hemisphere and
+80°S–84°N. A grid can cross a zone edge. The CLI limits a report to
+65,536 cells, 32 sensitivity thresholds and a 64 KiB request. It streams
+the GeoJSON geometries and retains the grid and region summaries in memory.
+
+Each output centre samples one native cell per snapshot in the primary
+zone. The raw signed change is after minus before. Coverage requires
+observations in both snapshots. A comparison without shared coverage fails.
+
+| Output | Contents |
+| --- | --- |
+| `change.tif` | Float32 change in metres before filtering, NaN where either height is absent |
+| `coverage.tif` | Byte codes 0 measured, 1 new, 2 lost, 3 missing in both |
+| `regions.geojson` | Selected cells in WGS 84 longitude and latitude, grouped by sign and shared sides into [regions](../examples/regions/README.md) |
+| `volume.json` | Raw, selected and sensitivity results with measured, excluded and detected areas and signed net volume |
+| `manifest.json` | Snapshot IDs, layer, grid, sampling, units, warnings and normalized request for replay |
+
+The manifest is written last. Only use a successful run. A failed write may
+leave partial files, and rerunning always requires a new directory. Reuse
+the request via `jq .request "$work/report/manifest.json" > "$work/replay.json"`.
+An additional commit on `main` does not change the pinned result.
+
+### Verify the totals
+
+The synthetic grid has 59,100 m² measured and 4,900 m² excluded. Raw fill
+is 11,300 m³ and cut is 6,300 m³. Net changes from +5,000 m³ to +4,600 m³
+at 0.5 m. Recompute both using GDAL and the 100 m² cell area.
+
+```sh
+gdal_translate -q -of XYZ "$work/report/change.tif" /vsistdout/ |
+  awk 'tolower($3) ~ /nan/ {gap++; next}
+       {n++; if ($3 > 0) fill += 100*$3; if ($3 < 0) cut -= 100*$3;
+        if ($3 > 0.5 || $3 < -0.5) selected += 100*$3}
+       END {print n, gap, fill, cut, fill-cut, selected}'
+```
+
+Expected output is `591 49 11300 6300 5000 4600`. Statistics use float64
+differences. For other inputs, rounding in the float32 raster can matter
+near a threshold. Open the two TIFFs and GeoJSON in QGIS. Set a diverging
+colour ramp centred at zero on the change layer. Use unique values for
+coverage and style the footprints by `direction`. The raised pad crosses
+the zone edge. A measured zero has coverage 0 and remains visible.
+
+### Choose thresholds and prepare real surveys
+
+Each optional threshold needs a non-negative finite value and a source.
+The default is zero. For each setting, count the full height difference
+only where its magnitude **strictly exceeds** the chosen value. A +1 m
+cell of 100 m² adds 100 m³ at a 0.2 m threshold. Raising a reference plane
+by 0.2 m would give 80 m³, a different statistic. Tie cells still count
+towards measured area. Projected area approximates horizontal ground area.
+
+Supply observation labels as `before_date` and `after_date` strings,
+independent of commit times. Leave unverified vertical references and
+alignment out. Grid62 records them as unknown. Even when supplied, these
+are caller statements. No datum conversion or registration is performed.
+
+For field data, align both surveys externally on stable ground. For
+example, export the registered pair and an eligibility mask from an xDEM
+workflow. Apply the same mask to both rasters, setting excluded pixels to
+no-data. Use a common footprint, then import each with `--no-data clear`
+into a dedicated layer. Record the mask and alignment procedure in
+`alignment`. Keep the original inputs and processing notes. Sensitivity
+to a threshold supplies no confidence interval or test of significance.
+A processing correction alone can produce an apparent surface change.
+
+### Try two public elevation models
+
+After the [Longyearbyen example](../examples/longyearbyen/README.md)
+has created `$work/result`, reuse the saved snapshots and the exact
+90 × 90 analysis grid. That example includes data attribution and
+independent GDAL checks. This command uses the CLI binary built above.
+
+```sh
+ids="$work/result/snapshots.json"
+cat > "$work/svalbard.json" <<'JSON'
+{"epsg": 32633, "west": 511800, "north": 8664900,
+ "cell_size_m": 20, "rows": 90, "cols": 90,
+ "before_date": "1990", "after_date": "2009"}
+JSON
+target/debug/grid62 compare "$work/result/icechunk" elevation \
+    "$(jq -r '."1990"' "$ids")" "$(jq -r '."2009"' "$ids")" \
+    "$work/svalbard.json" "$work/svalbard-report"
+```
+
+All 8,100 pairs have observations in both crops. The warning about
+unknown alignment is intentional. Use this case to check sampling.

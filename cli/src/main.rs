@@ -1,5 +1,15 @@
 //! Local Grid62 commands. Each successful operation prints one JSON object.
 
+#[path = "../../examples/terrain/sample.rs"]
+mod common;
+mod compare;
+#[path = "../../examples/terrain/raster.rs"]
+mod raster;
+#[path = "../../examples/regions/regions.rs"]
+mod regions;
+#[path = "../../examples/volume/totals.rs"]
+mod totals;
+
 use std::{
     collections::BTreeMap,
     env,
@@ -10,7 +20,7 @@ use std::{
 };
 
 use grid62::{
-    GeoTiff, Level, SnapshotId, World,
+    GeoTiff, GeoTiffReader, Level, NoDataPolicy, SnapshotId, World,
     icechunk::{self, Repository, format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
@@ -22,12 +32,14 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 init NEW_DIR
   grid62 create-layer DIR NAME LEVEL UNITS
   grid62 inspect DIR [--snapshot ID]
-  grid62 import DIR NAME INPUT.tif --expect ID
+  grid62 import DIR NAME INPUT.tif --expect ID [--stream BYTES [--no-data preserve|clear]]
+  grid62 compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR
   grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]
 
 LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.
 Use inspect to get the current snapshot ID. Import updates main in one commit.
-Use one writer at a time. Export and init require a new path.";
+Compare accepts a WGS 84 UTM analysis grid. See cli/README.md for the request.
+Use one writer at a time. Compare, export and init require a new path.";
 
 fn level(text: &str) -> Result<Level> {
     Level::ALL
@@ -157,7 +169,26 @@ async fn run(args: &[&str]) -> Result<Value> {
                 "layers": catalog
             }))
         }
-        ["import", dir, name, input, "--expect", expected] => {
+        ["compare", dir, name, before, after, request, output] => {
+            compare::run(
+                dir,
+                name,
+                id(before)?,
+                id(after)?,
+                request,
+                Path::new(output),
+            )
+            .await
+        }
+        [
+            "import",
+            dir,
+            name,
+            input,
+            "--expect",
+            expected,
+            options @ ..,
+        ] => {
             let world = open(dir).await?;
             let before = world.latest().await?;
             if id(expected)? != before {
@@ -168,13 +199,31 @@ async fn run(args: &[&str]) -> Result<Value> {
             }
             let (size, _) = layer(&world, &before, name).await?;
             let file = File::open(input).map_err(|e| format!("cannot open {input:?} ({e})"))?;
-            let raster = GeoTiff::read(BufReader::new(file))
-                .map_err(|e| format!("cannot import {input:?} ({e})"))?;
-            let snapshot = world
-                .write_from(name, raster.bounds(), size, |lon, lat| {
-                    raster.sample(lon, lat)
-                })
-                .await?;
+            let reader = BufReader::new(file);
+            let snapshot = match options {
+                [] => {
+                    let raster = GeoTiff::read(reader)
+                        .map_err(|e| format!("cannot import {input:?} ({e})"))?;
+                    world
+                        .write_from(name, raster.bounds(), size, |lon, lat| {
+                            raster.sample(lon, lat)
+                        })
+                        .await?
+                }
+                ["--stream", bytes, policy @ ..] => {
+                    let policy = match policy {
+                        [] | ["--no-data", "preserve"] => NoDataPolicy::Preserve,
+                        ["--no-data", "clear"] => NoDataPolicy::Clear,
+                        _ => return Err(USAGE.into()),
+                    };
+                    let mut raster = GeoTiffReader::new(reader, bytes.parse()?)
+                        .map_err(|e| format!("cannot import {input:?} ({e})"))?;
+                    world
+                        .write_geotiff_with_policy(name, size, &mut raster, policy)
+                        .await?
+                }
+                _ => return Err(USAGE.into()),
+            };
             Ok(
                 json!({"snapshot": snapshot.to_string(), "previous": before.to_string(), "layer": name}),
             )

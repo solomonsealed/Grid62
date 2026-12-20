@@ -138,3 +138,174 @@ fn import_across_a_seam_and_compare_pinned_exports() -> Result<()> {
     assert_eq!(cli.success(&["inspect", "repo"])?["snapshot"], after);
     Ok(())
 }
+
+#[test]
+fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
+    use tiff::decoder::{Decoder, DecodingResult};
+
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let created = cli.success(&["create-layer", "repo", "height", "1km", "m"])?;
+    let empty = created["snapshot"].as_str().unwrap();
+
+    // The second flight shifts south by half a source pixel. Both span 12°E.
+    let step = geotiff::STEP;
+    for (file, lat, data) in [
+        ("a.tif", step, [0., -1., -9999., 4.]),
+        ("b.tif", step / 2., [0., 2., 3., -9999.]),
+    ] {
+        let bytes = geotiff::fixture(4326, 1, step, lat, data)?;
+        fs::write(cli.0.join(file), bytes.into_inner())?;
+    }
+    let import = |file: &str, id: &str, policy: &str| {
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            file,
+            "--expect",
+            id,
+            "--stream",
+            "8",
+            "--no-data",
+            policy,
+        ])
+    };
+    cli.failure(
+        &[
+            "import", "repo", "height", "a.tif", "--expect", empty, "--stream", "7",
+        ],
+        "cache budget",
+    )?;
+    let a = import("a.tif", empty, "preserve")?;
+    let before = a["snapshot"].as_str().unwrap();
+    let patch = cli.success(&[
+        "import", "repo", "height", "b.tif", "--expect", before, "--stream", "8",
+    ])?;
+    let preserved = patch["snapshot"].as_str().unwrap();
+    let b = import("b.tif", preserved, "clear")?;
+    let after = b["snapshot"].as_str().unwrap();
+    assert_ne!(preserved, after);
+
+    let request = json!({
+        "epsg":32632, "west":832000, "north":4000, "cell_size_m":1000, "rows":4, "cols":4,
+        "before_date":"2024-01-01", "after_date":"2024-02-01",
+        "threshold":{"metres":2.0, "source":"tie test"},
+        "sensitivity":[{"metres":0.2, "source":"low"}, {"metres":3.0, "source":"high"}]
+    });
+    fs::write(cli.0.join("site.json"), request.to_string())?;
+    let compare = |a: &str, b: &str, dir: &str| {
+        cli.success(&["compare", "repo", "height", a, b, "site.json", dir])
+    };
+    cli.failure(
+        &[
+            "compare",
+            "repo",
+            "height",
+            empty,
+            after,
+            "site.json",
+            "out",
+        ],
+        "no shared measurements",
+    )?;
+    compare(before, preserved, "patch")?;
+    assert_eq!(cli.raster("patch/volume.json")?["raw"]["lost_area_m2"], 0.);
+    compare(before, after, "out")?;
+    let report = cli.raster("out/volume.json")?;
+    let manifest = cli.raster("out/manifest.json")?;
+    assert_eq!(manifest["before"], before);
+    assert_eq!(manifest["after"], after);
+    assert_eq!(manifest["request"]["before_date"], "2024-01-01");
+    assert!(manifest["warning"].as_str().unwrap().contains("Unknown"));
+    assert_eq!(report["comparison"], manifest);
+    let raw = &report["raw"];
+    assert_eq!(raw["measured_area_m2"], 6_000_000.);
+    assert_eq!(raw["excluded_area_m2"], 10_000_000.);
+    assert_eq!(raw["fill_m3"], 6_000_000.);
+    assert_eq!(raw["cut_m3"], 4_000_000.);
+    assert_eq!(report["selected"]["net_m3"], 6_000_000.);
+    assert_eq!(report["sensitivity"][0]["net_m3"], raw["net_m3"]);
+    assert_eq!(report["sensitivity"][1]["changed_area_m2"], 0.);
+    let regions = cli.raster("out/regions.geojson")?;
+    assert_eq!(regions["features"].as_array().unwrap().len(), 2);
+    assert_eq!(regions["regions"][0]["area_m2"], 2_000_000.);
+    assert_eq!(regions["comparison"], manifest);
+    let decode = |name: &str| -> Result<_> {
+        Ok(Decoder::new(fs::File::open(cli.0.join(name))?)?.read_image()?)
+    };
+    let DecodingResult::U8(coverage) = decode("out/coverage.tif")? else {
+        panic!()
+    };
+    assert_eq!(coverage, [3, 3, 3, 3, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 2, 2]);
+    let DecodingResult::F32(dz) = decode("out/change.tif")? else {
+        panic!()
+    };
+    assert_eq!(dz[4], 0.);
+    assert_eq!(dz[10], -2.);
+    assert!(dz[14].is_nan());
+
+    compare(after, before, "reverse")?;
+    let reversed = cli.raster("reverse/volume.json")?;
+    assert_eq!(reversed["raw"]["net_m3"], -2_000_000.);
+    assert_eq!(reversed["raw"]["lost_area_m2"], raw["new_area_m2"]);
+    let corrected = import("a.tif", after, "clear")?;
+    assert_ne!(corrected["snapshot"], after);
+    cli.failure(
+        &[
+            "compare",
+            "repo",
+            "height",
+            before,
+            after,
+            "site.json",
+            "out",
+        ],
+        "new output directory",
+    )?;
+    compare(before, after, "repeat")?;
+    for name in [
+        "change.tif",
+        "coverage.tif",
+        "manifest.json",
+        "volume.json",
+        "regions.geojson",
+    ] {
+        assert_eq!(
+            fs::read(cli.0.join("out").join(name))?,
+            fs::read(cli.0.join("repeat").join(name))?,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn refuse_invalid_grids_thresholds_and_units_before_creating_files() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let created = cli.success(&["create-layer", "repo", "height", "1km", "ft"])?;
+    let id = created["snapshot"].as_str().unwrap();
+    let args = ["compare", "repo", "height", id, id, "config.json", "report"];
+    let base =
+        json!({"epsg":32732, "west":500000, "north":9900000, "cell_size_m":10, "rows":1, "cols":1});
+    for (field, value, error) in [
+        ("rows", json!(65537), "65536"),
+        ("epsg", json!(25832), "WGS 84 UTM"),
+        ("cell_size_m", json!(0), "positive cell size"),
+        (
+            "threshold",
+            json!({"metres":-1,"source":"bad"}),
+            "non-negative",
+        ),
+        ("sensitivity", json!([{"metres":1,"source":""}]), "source"),
+        ("epsg", json!(32732), "units m"),
+    ] {
+        let mut request = base.clone();
+        request[field] = value;
+        fs::write(cli.0.join("config.json"), request.to_string())?;
+        cli.failure(&args, error)?;
+        assert!(!cli.0.join("report").exists());
+    }
+    Ok(())
+}
