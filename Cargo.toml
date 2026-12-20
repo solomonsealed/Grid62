@@ -10,7 +10,7 @@ keywords = ["gis", "utm", "raster", "icechunk", "zarr"]
 categories = ["science::geo", "database"]
 include = [
     "/src/**", "/examples/**", "/tests/**", "/docs/zones.svg", "/docs/sierra.jpg",
-    "/README.md", "/SPEC.md", "/LICENSE", "/NOTICE",
+    "/README.md", "/CHANGELOG.md", "/SPEC.md", "/LICENSE", "/NOTICE",
 ]
 
 [features]
