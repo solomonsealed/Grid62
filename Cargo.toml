@@ -9,7 +9,7 @@ repository = "https://github.com/solomonsealed/Grid62"
 keywords = ["gis", "utm", "raster", "icechunk", "zarr"]
 categories = ["science::geo", "database"]
 include = [
-    "/src/**", "/examples/**", "/tests/**", "/docs/zones.svg",
+    "/src/**", "/examples/**", "/tests/**", "/docs/zones.svg", "/docs/sierra.jpg",
     "/README.md", "/SPEC.md", "/LICENSE", "/NOTICE",
 ]
 
@@ -32,3 +32,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+
+[[example]]
+name = "survey"
+required-features = ["geotiff"]

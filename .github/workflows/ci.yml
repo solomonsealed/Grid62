@@ -17,6 +17,7 @@ jobs:
       - run: cargo +stable clippy --locked --all-features --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-features
       - run: cargo +stable run --locked --example seattle
+      - run: cargo +stable test --locked --all-features --example survey
       - run: cargo +stable doc --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
