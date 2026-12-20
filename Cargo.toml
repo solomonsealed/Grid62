@@ -34,6 +34,10 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 
 [[example]]
+name = "longyearbyen"
+required-features = ["geotiff"]
+
+[[example]]
 name = "survey"
 required-features = ["geotiff"]
 

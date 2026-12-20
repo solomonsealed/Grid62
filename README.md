@@ -44,6 +44,10 @@ down the centre of this hillshade. Both halves come from one snapshot.
 The example builds coarser views, raises one 50 m cell by half a metre
 and reads the original height back from the earlier snapshot.
 
+For a [comparison of two real survey dates](examples/longyearbyen/README.md),
+reopen the 1990 and 2009 Longyearbyen elevation models by snapshot ID and
+check 8,100 pairs of heights against GDAL.
+
 ## Use an Icechunk repository
 
 Grid62 is in development. To try it from another Rust project, add this
