@@ -1,5 +1,6 @@
 //! Local Grid62 commands. Each successful operation prints one JSON object.
 
+mod bundle;
 #[path = "../../examples/terrain/sample.rs"]
 mod common;
 mod compare;
@@ -30,6 +31,7 @@ use serde_json::{Value, json};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "Grid62 local raster tools
+  grid62 demo-bundle NEW_FILE.zip
   grid62 init NEW_DIR
   grid62 create-layer DIR NAME LEVEL UNITS
   grid62 inspect DIR [--snapshot ID]
@@ -145,6 +147,7 @@ impl Raster<'_> {
 
 async fn run(args: &[&str]) -> Result<Value> {
     match args {
+        ["demo-bundle", output] => bundle::run(Path::new(output)).await,
         ["init", dir] => {
             fs::create_dir(dir)
                 .map_err(|e| format!("cannot create {dir:?} ({e}), choose a new directory"))?;

@@ -9,6 +9,10 @@ cargo build --locked --manifest-path cli/Cargo.toml --target-dir target
 target/debug/grid62 --help
 ```
 
+Run `target/debug/grid62 demo-bundle survey.zip` for a
+[synthetic QGIS project](demo/README.md) with a browser preview, inspection
+footprints and a volume report. No input files or external services are needed.
+
 ## Try a survey
 
 Use the `sierra.tif` download from the [Sierra Nevada example](../examples/survey/README.md#run-the-example).

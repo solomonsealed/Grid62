@@ -1,13 +1,10 @@
 //! Two synthetic surveys near 12°E. Sample both zone copies from the same
 //! terrain, expressed on a local UTM 32N grid.
 
-use grid62::{SnapshotId, World};
+use grid62::{Level, MosaicGrid, SnapshotId, World};
 use proj4rs::{Proj, adaptors::transform_xy};
 
-use crate::{
-    Result,
-    common::{LAYER, LEVEL, grid},
-};
+use crate::Result;
 
 fn elevation(row: i32, col: i32, later: bool) -> f32 {
     // Lost coverage in the north-west, new in the south-east and a gap
@@ -48,11 +45,16 @@ fn elevation(row: i32, col: i32, later: bool) -> f32 {
     base + change
 }
 
-pub async fn surveys(world: &World) -> Result<(SnapshotId, SnapshotId)> {
-    world.create_layer(LAYER, LEVEL, "m").await?;
+pub async fn surveys(
+    world: &World,
+    layer: &str,
+    level: Level,
+    grid: &MosaicGrid,
+) -> Result<(SnapshotId, SnapshotId)> {
+    world.create_layer(layer, level, "m").await?;
     let geographic = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
     let projected = Proj::from_proj_string("+proj=utm +zone=32 +datum=WGS84")?;
-    let [dx, _, west, _, dy, north] = grid()?.transform();
+    let [dx, _, west, _, dy, north] = grid.transform();
     // Pad the analysis area so the nearest source centre is always inside.
     let bounds = [11.998, 0.0005, 12.002, 0.0035];
     let sample = |later| {
@@ -66,8 +68,8 @@ pub async fn surveys(world: &World) -> Result<(SnapshotId, SnapshotId)> {
         }
     };
     let before = world
-        .write_from(LAYER, bounds, LEVEL, sample(false))
+        .write_from(layer, bounds, level, sample(false))
         .await?;
-    let after = world.write_from(LAYER, bounds, LEVEL, sample(true)).await?;
+    let after = world.write_from(layer, bounds, level, sample(true)).await?;
     Ok((before, after))
 }
