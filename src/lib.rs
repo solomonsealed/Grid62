@@ -24,6 +24,7 @@ mod write_from;
 pub use data_type::DataType;
 pub use grid::{GridError, Level, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
+pub use mosaic::MosaicGrid;
 pub use overview::Reduction;
 pub use pyramid::Overview;
 pub use world::{Patch, World};
