@@ -45,6 +45,12 @@ Run `cargo test --locked --features geotiff --example terrain` to check
 the snapshot order, coverage, TIFF tags, sample values and exact SVG output.
 New runs use different snapshot IDs and reproduce the same map.
 
+## Measure cut and fill
+
+Pass the saved site to the [cut and fill report](../volume/README.md) to
+integrate height changes over the measured area. The report includes both
+snapshot IDs and accounts separately for each type of gap.
+
 ## Before comparing real surveys
 
 Check horizontal alignment on stable ground, match vertical references and
