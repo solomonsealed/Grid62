@@ -31,7 +31,7 @@ impl Default for Threshold {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     epsg: u32,
     west: f64,
     north: f64,
@@ -58,7 +58,7 @@ impl Request {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    fn grid(&self) -> Result<MosaicGrid> {
+    pub(crate) fn grid(&self) -> Result<MosaicGrid> {
         if self
             .rows
             .checked_mul(self.cols)
@@ -125,7 +125,29 @@ impl Request {
         )?)
     }
 
-    fn volumes(&self, survey: &Comparison) -> Result<Value> {
+    pub(crate) fn manifest(&self, survey: &Comparison, name: &str, level: grid62::Level) -> Value {
+        let warning = if self.vertical_reference.is_none() || self.alignment.is_none() {
+            "Unknown vertical reference or alignment. Verify both before interpreting surface differences."
+        } else {
+            "Vertical reference and alignment supplied by caller. Grid62 has not verified either."
+        };
+        json!({
+            "before": survey.before.to_string(), "after": survey.after.to_string(),
+            "layer": name, "native": level.to_string(), "units": "m",
+            "request": self, "warning": warning,
+            "grid": {"epsg": survey.grid.epsg(), "transform": survey.grid.transform(), "shape": survey.grid.shape()},
+            "sampling": "nearest native cell in the primary zone at each output centre",
+            "difference": "after minus before in metres, float64 for statistics, float32 for change.tif",
+            "coverage": {"0":"measured in both", "1":"new", "2":"lost", "3":"missing in both"},
+            "files": ["change.tif", "coverage.tif", "regions.geojson", "volume.json"]
+        })
+    }
+
+    pub(crate) fn threshold(&self) -> f64 {
+        self.threshold.metres
+    }
+
+    pub(crate) fn volumes(&self, survey: &Comparison) -> Result<Value> {
         let area = survey.cell_area();
         let row = |t: &Threshold| -> Result<Value> {
             let totals = totals::integrate(&survey.cells, area, t.metres)?;
@@ -177,22 +199,8 @@ pub async fn run(
 
     let survey = Comparison::sample(&world, name, level, before, after, grid).await?;
     let mut volumes = request.volumes(&survey)?;
-    let warning = if request.vertical_reference.is_none() || request.alignment.is_none() {
-        "Unknown vertical reference or alignment. Verify both before interpreting surface differences."
-    } else {
-        "Vertical reference and alignment supplied by caller. Grid62 has not verified either."
-    };
-    eprintln!("{warning}");
-    let manifest = json!({
-        "before": survey.before.to_string(), "after": survey.after.to_string(),
-        "layer": name, "native": level.to_string(), "units": units,
-        "request": request, "warning": warning,
-        "grid": {"epsg": survey.grid.epsg(), "transform": survey.grid.transform(), "shape": survey.grid.shape()},
-        "sampling": "nearest native cell in the primary zone at each output centre",
-        "difference": "after minus before in metres, float64 for statistics, float32 for change.tif",
-        "coverage": {"0":"measured in both", "1":"new", "2":"lost", "3":"missing in both"},
-        "files": ["change.tif", "coverage.tif", "regions.geojson", "volume.json"]
-    });
+    let manifest = request.manifest(&survey, name, level);
+    eprintln!("{}", manifest["warning"].as_str().unwrap());
     // Atomically reserve a new directory even if another writer raced us.
     // Leave any incomplete files for diagnosis. The manifest is written last.
     fs::create_dir(output)?;

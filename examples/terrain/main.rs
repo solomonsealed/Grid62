@@ -20,7 +20,8 @@ async fn generate(dir: &Path) -> Result<Comparison> {
     let storage = icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?;
     let repo = Repository::create(None, storage, Default::default(), None, true).await?;
     let world = World::create(repo).await?;
-    let (before, after) = fixture::surveys(&world).await?;
+    let (before, after) =
+        fixture::surveys(&world, common::LAYER, common::LEVEL, &common::grid()?).await?;
     drop(world);
 
     let metadata = common::manifest(&before, &after, &common::grid()?);
@@ -80,7 +81,8 @@ mod tests {
         let storage = icechunk::new_in_memory_storage().await?;
         let repo = Repository::create(None, storage, Default::default(), None, true).await?;
         let world = World::create(repo).await?;
-        let (before, after) = fixture::surveys(&world).await?;
+        let (before, after) =
+            fixture::surveys(&world, common::LAYER, common::LEVEL, &common::grid()?).await?;
         let touched = world
             .changed_windows(&before, &after, common::LAYER)
             .await?;

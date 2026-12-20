@@ -1,0 +1,11 @@
+{
+  "epsg": 32632, "west": 833820, "north": 300,
+  "cell_size_m": 10, "rows": 20, "cols": 32,
+  "vertical_reference": "shared arbitrary synthetic zero",
+  "alignment": "synthetic data on a common grid",
+  "threshold": {"metres": 0.5, "source": "demonstrate strict ties"},
+  "sensitivity": [
+    {"metres": 0.2, "source": "example low setting"},
+    {"metres": 1.0, "source": "example high setting"}
+  ]
+}

@@ -169,6 +169,10 @@ snapshots to get the rasters, [cut and fill](examples/volume/README.md)
 and [changed regions](examples/regions/README.md) in one run. The CLI can
 also show how the volumes respond to several detection thresholds.
 
+To try the same synthetic site in a desktop GIS, generate a
+[portable QGIS project](cli/demo/README.md) with
+`grid62 demo-bundle survey.zip`.
+
 ## Read a projected mosaic
 
 Use `MosaicGrid` to choose the output coordinates and pixel spacing. For

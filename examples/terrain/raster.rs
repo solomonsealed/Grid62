@@ -1,7 +1,7 @@
 //! Write projected, north-up PixelIsArea GeoTIFFs. Coverage retains the
 //! distinction between three kinds of absent observations in the change band.
 
-use std::{fs::File, path::Path};
+use std::io::{Seek, Write};
 
 use tiff::{
     encoder::{
@@ -25,7 +25,15 @@ pub fn code(cell: Cell) -> u8 {
     }
 }
 
-pub fn write(dir: &Path, comparison: &Comparison) -> Result<()> {
+pub fn write(dir: &std::path::Path, comparison: &Comparison) -> Result<()> {
+    encode(
+        comparison,
+        std::fs::File::create_new(dir.join("change.tif"))?,
+        std::fs::File::create_new(dir.join("coverage.tif"))?,
+    )
+}
+
+pub fn encode<W: Write + Seek>(comparison: &Comparison, heights: W, mask: W) -> Result<()> {
     let [rows, cols] = comparison.grid.shape().map(|n| n as u32);
     let [dx, _, west, _, dy, north] = comparison.grid.transform();
     let keys = [
@@ -52,8 +60,8 @@ pub fn write(dir: &Path, comparison: &Comparison) -> Result<()> {
     ];
     let scale = [dx, -dy, 0.];
     let tie = [0., 0., 0., west, north, 0.];
-    let mut heights = TiffEncoder::new(File::create_new(dir.join("change.tif"))?)?;
-    let mut mask = TiffEncoder::new(File::create_new(dir.join("coverage.tif"))?)?;
+    let mut heights = TiffEncoder::new(heights)?;
+    let mut mask = TiffEncoder::new(mask)?;
     let mut change = heights.new_image::<Gray32Float>(cols, rows)?;
     let mut coverage = mask.new_image::<Gray8>(cols, rows)?;
     for tags in [change.encoder(), coverage.encoder()] {
