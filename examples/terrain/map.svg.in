@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1064" height="568" viewBox="0 0 1064 568" role="img" aria-labelledby="title desc">
+<title id="title">Elevation change in metres across UTM zones 32 and 33</title>
+<desc id="desc">Two synthetic surveys. A mint raised pad crosses the zone boundary, and an orange excavation lies to its southwest. {gain} cells rose, {loss} fell, and {unchanged} were unchanged.</desc>
+<defs>
+  <pattern id="grid" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M0 20V0H20" stroke="#0c1622" fill="none" stroke-width="1.4"/></pattern>
+  <pattern id="new" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M4 10h12M10 4v12" stroke="#cbb1ff" stroke-width="2"/></pattern>
+  <pattern id="lost" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M4 10h12" stroke="#cbb1ff" stroke-width="2"/></pattern>
+  <pattern id="gap" patternUnits="userSpaceOnUse" width="10" height="10"><path d="M0 10L10 0" stroke="#647989" stroke-width="1.5"/></pattern>
+</defs>
+<rect width="1064" height="568" rx="14" fill="#0c141e"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#eff5fa">
+  <text x="36" y="53" font-size="29" font-weight="bold">Elevation change</text>
+  <text x="1020" y="49" text-anchor="end" font-size="15" letter-spacing="2" fill="#9bb4c9">GRID62  /  SYNTHETIC SURVEYS</text>
+  <g font-size="14" fill="#a8bfce">
+    <text x="36" y="91">UTM 32</text><text x="676" y="91" text-anchor="end">UTM 33</text>
+    <text x="353" y="91" text-anchor="middle">12°E</text>
+  </g>
+  <g transform="translate(36 104)">
+    <rect width="640" height="400" fill="#20303c"/>
+    {pixels}
+    <rect width="640" height="400" fill="url(#grid)" stroke="#42596a"/>
+    <path d="M317.96 -6V405" stroke="#e9f1fd" stroke-width="1.5" stroke-dasharray="5 6" opacity="0.75"/>
+  </g>
+  <path d="M36 531v6h100v-6" stroke="#becfdd" stroke-width="2" fill="none"/>
+  <g font-size="14" fill="#a8bfce">
+    <text x="146" y="541">50 m</text><text x="676" y="541" text-anchor="end">10 m cells  ·  EPSG:32632  ·  North up</text>
+  </g>
+  <g transform="translate(728 118)">
+    <text font-weight="bold" font-size="18">Later − earlier (m)</text>
+    <g transform="translate(0 21)" text-anchor="middle" font-size="14">{legend}</g>
+    <g font-size="17">
+      <text y="111" fill="#6bf3d3">Raised</text><text y="147" fill="#ffaf77">Lowered</text><text y="183">Unchanged</text>
+      <g text-anchor="end"><text x="292" y="111">{gain} cells</text><text x="292" y="147">{loss} cells</text><text x="292" y="183">{unchanged} cells</text></g>
+      <path d="M0 208H292" stroke="#314150"/>
+      <text y="245" font-size="18" font-weight="bold">Excluded from change</text>
+      <g transform="translate(0 268)"><rect width="20" height="20" fill="url(#new)"/><text x="32" y="16">New coverage</text><text x="292" y="16" text-anchor="end">{new}</text></g>
+      <g transform="translate(0 308)"><rect width="20" height="20" fill="url(#lost)"/><text x="32" y="16">Lost coverage</text><text x="292" y="16" text-anchor="end">{lost}</text></g>
+      <g transform="translate(0 348)"><rect width="20" height="20" fill="url(#gap)"/><text x="32" y="16">Missing in both</text><text x="292" y="16" text-anchor="end">{gap}</text></g>
+    </g>
+  </g>
+</g>
+</svg>

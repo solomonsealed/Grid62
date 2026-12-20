@@ -151,6 +151,15 @@ Adjacent zones store separate samples in the overlap. Both copies appear
 in a storage comparison. For totals across a seam, compare two
 `mosaic_on_at` reads on a common metric grid to sample each location once.
 
+### Compare two surveys across a UTM boundary
+
+The [terrain example](examples/terrain/README.md) generates two synthetic
+surveys, pins their snapshot IDs and exports signed elevation differences
+and coverage as GeoTIFFs. The raised pad crosses 12°E. Cells missing in
+either survey stay separate from measured zero change.
+
+![A raised pad across zones 32 and 33 and an excavation southwest of it](examples/terrain/change.svg)
+
 ## Read a projected mosaic
 
 Use `MosaicGrid` to choose the output coordinates and pixel spacing. For
