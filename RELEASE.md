@@ -15,13 +15,23 @@ version. Check the examples again after the final merges.
 | Check | How to reproduce it | Expected result |
 | --- | --- | --- |
 | Historical reads | `cargo run --locked --example seattle` | The original cell stays at 42 m and the new snapshot reads 42.5 m. |
+| [Survey corrections](examples/changes.rs) | `cargo run --locked --example changes` | Seven heights change, one cell gains coverage and one loses it. Net change over shared coverage is +1.0 m³. |
+| Streaming import | `cargo test --locked --features geotiff --test geotiff` | Tiled and stripped inputs respect the decoded sample budget. A failed read in the second zone leaves the branch unchanged. |
+| [XYZ tiles](examples/xyz.rs) | `cargo test --locked --test xyz` | Adjacent edges align, columns wrap at the date line and pinned native reads ignore stale overviews. |
 | Real elevation | Follow the [Sierra Nevada walkthrough](examples/survey/README.md) and record the source checksum. | For the recorded input, the western control point rises from 2073.248 m to 2073.748 m after a synthetic edit. The eastern one stays at 2057.375 m. |
-| Independent reader | `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target` | A second Rust implementation reads the affine transform, CRS, grid values and fill from pinned Icechunk snapshots. Check [sparse range-read limitations](https://github.com/solomonsealed/Grid62/issues/26). |
+| Independent reader | `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target` | A second Rust reader verifies CRS, transform and samples. The [sparse reader](interop/sparse.rs) checks key existence before range reads. Missing chunks yield fill and malformed chunks fail. |
 | Update cost | `cargo run --locked --example measure` | One native chunk changes. Compare counts with the [reference run](examples/measure.md) and record the resolution, backend and build profile with the timing. |
 
 The real-survey guide also records an independent GDAL check of exported
 Zarr arrays. Repeat that check if the storage layout or georeferencing
 changes. Keep the input TIFF to make the comparison reproducible.
+
+For the separate [local CLI](cli/README.md), run
+`cargo test --locked --manifest-path cli/Cargo.toml --target-dir target`
+to compare exports across a seam and check failed imports. The optional
+[Moto walkthrough](cloud/README.md#run-with-a-disposable-moto-s3-server)
+checks historical reads against a disposable S3 server. Hosted S3 and R2
+permissions and conditional writes need separate provider checks.
 
 ## Check the archive
 
