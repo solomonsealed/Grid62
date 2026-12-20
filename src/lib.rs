@@ -17,6 +17,7 @@ mod data_type;
 mod grid;
 mod metadata;
 mod overview;
+mod pyramid;
 mod world;
 mod write_from;
 
@@ -24,6 +25,7 @@ pub use data_type::DataType;
 pub use grid::{GridError, Level, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
 pub use overview::Reduction;
+pub use pyramid::Overview;
 pub use world::{Patch, World};
 
 #[cfg(feature = "geotiff")]

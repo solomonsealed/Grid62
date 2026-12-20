@@ -104,4 +104,18 @@ level feeds 10 m, 20 m feeds 100 m, 25 m feeds 50 m, and 200 m feeds 1 km.
 2 or 13 valid values respectively are required. Mean ignores NaN and uses
 a double-precision accumulator. Mode ignores NaN and resolves ties by the
 first value to reach the highest count in north-first row order. The result
-covers exactly the original footprint. Stored layers keep their native level.
+covers exactly the original footprint.
+
+Each stored overview uses the same zone, layer, level and variable path
+structure as the native array. For example, the 50 m overview of a one-metre
+elevation layer in zone 10 lives at `10/elevation/50m/elevation`. All
+overviews use float32, including fractional means of integer data.
+
+`World::rebuild_overviews` records the input snapshot ID in `source` and the
+actual reduction (`mean` or `mode`) in `reduction` under the level group's
+`grid62:overview` attribute. This records the method used at every step,
+independently of the native variable's default aggregate. The first step
+reads the occupied native chunks. Each subsequent step reduces the preceding
+level. A rebuild replaces each occupied output chunk once and removes any
+obsolete ones. All derived levels share one commit. Native writes leave
+these levels and their source IDs unchanged.
