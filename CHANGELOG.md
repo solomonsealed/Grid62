@@ -21,9 +21,17 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
 - Store float32, uint8, int16 or uint16 samples. Read values as `f32`
   with NaN for missing cells. Apply several patches in one commit.
 - Sample geographic input across zones. The optional `geotiff` feature
-  reads north-up single-band PixelIsArea data in EPSG:4326.
+  reads north-up single-band PixelIsArea data in EPSG:4326. Stream tiles or
+  strips with `GeoTiffReader` and `World::write_geotiff` in one commit.
+- [Compare two snapshots](examples/changes.rs) of the same layer.
+  `changed_windows` finds native chunks touched since an ancestor using
+  unpruned history. `cell_changes` compares up to one million native cells
+  per window in either snapshot order, including gains and losses of coverage.
 - Read a pinned snapshot on a geographic, Web Mercator, UTM or UPS grid.
   Mosaics sample the nearest native cell in each output centre's primary zone.
+- Render [256 × 256 XYZ tiles](examples/xyz.rs) with a custom RGBA palette
+  and transparent gaps. Tiles sample native cells at every zoom. At low
+  zoom this can skip small features and read many chunks.
 - Build mean or mode overviews. Refresh affected chunks after a native
   edit, with a full rebuild when incremental updates are unsafe.
 
@@ -37,14 +45,25 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
   performs no vertical transformation.
 - A window must fit one zone including its 5 km overlap. Overlap copies
   are separate samples. Use a common mosaic grid for regional totals.
-  A single read is limited to 2²⁸ cells.
-- The in-memory GeoTIFF reader accepts up to 2²⁶ pixels. A native edit
-  leaves derived levels unchanged until refresh or rebuild. Use one writer
-  at a time on local filesystem storage.
+  A single read is limited to 2²⁸ cells. Native edits leave derived levels
+  unchanged until refresh or rebuild. Use one writer for local storage.
+- The in-memory GeoTIFF reader accepts up to 2²⁶ pixels. The streaming
+  cache must hold at least one decoded tile or strip. Budget separately
+  for metadata, codec buffers, destination chunks and Icechunk session state.
 - When reading sparse arrays through `zarrs_icechunk` 0.5.1, use whole
-  chunks or check whether each key exists before a range read. See
+  chunks or check each key in the same snapshot before a range read.
+  Missing keys yield fill. Malformed chunks still fail to decode. See
   [the sparse readback issue](https://github.com/solomonsealed/Grid62/issues/26).
 
 The [one-cell measurement](examples/measure.md) includes chunk counts,
 compressed payload sizes and the conditions of the run. Timings depend on
 the storage backend, input and build profile.
+
+### Companion tools in the repository
+
+Two unpublished packages build separately from the library. The
+[local CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md)
+inspects snapshots, imports GeoTIFFs in memory and exports raster JSON.
+The [S3 example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md)
+verifies an edit after reopening a repository. It includes a local Moto
+workflow and configuration guidance for private S3 and R2 buckets.
