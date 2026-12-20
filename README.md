@@ -119,9 +119,9 @@ and write methods still use the native resolution.
    both cap boundaries and the boundary between zones 32 and 33.
 2. **Projected mosaics.** Extend the WGS 84 reader to output grids in other
    projections and check continuity across zone boundaries.
-3. **Release checks.** Verify stored arrays with an independent Zarr reader.
-   Test a real elevation survey, document compatibility and measure the cost
-   of a small update before publishing a crate.
+3. **Release checks.** Verify a real elevation survey with an independent Zarr
+   reader, document compatibility and measure the cost of a small update
+   before publishing a crate.
 
 ## Import a GeoTIFF
 
@@ -149,5 +149,12 @@ with a generated sample file, run
 Run `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`
 and `cargo test --locked`. Include a regression test for changes to cell
 addresses or storage. Build the API reference with `cargo doc --no-deps`.
+
+The separate interoperability test imports a 2 × 2 GeoTIFF at 12°E on the
+equator. It uses [zarrs](https://docs.rs/zarrs/) to open Icechunk snapshots
+before and after import, locate cells from the stored affine transform and
+verify elevations and missing data in zones 32 and 33. Run it from the
+repository root with `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target`.
+The reader dependencies stay outside the library and its normal test suite.
 
 Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
