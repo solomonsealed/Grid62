@@ -1,4 +1,4 @@
-//! Read a regular longitude and latitude grid across zone boundaries.
+//! Sample a geographic or projected output grid across zone boundaries.
 
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -12,6 +12,121 @@ use crate::{
 
 // Group samples within one output tile so scratch space stays independent of image size.
 const TILE: usize = 256;
+
+/// The shape, coordinate system and affine transform of a mosaic.
+///
+/// Pass this grid to [`World::mosaic_on`] or [`World::mosaic_on_at`].
+/// The grid defines the output spacing independently of the source [`Level`].
+#[derive(Clone, Debug)]
+pub struct MosaicGrid {
+    epsg: u32,
+    transform: [f64; 6],
+    shape: [usize; 2],
+    projection: Option<Proj>,
+}
+
+impl MosaicGrid {
+    /// Define a nonempty grid of `[rows, columns]` with at most 2²⁸ cells.
+    ///
+    /// The affine coefficients `[a, b, c, d, e, f]` map pixel corners to
+    /// `x = a * column + b * row + c` and `y = d * column + e * row + f`.
+    /// The outer corner of the first pixel is `(c, f)`. Sampling adds 0.5 to
+    /// both indices. Rotation and shear are supported. All coordinates must
+    /// be finite and the two pixel axes must be linearly independent.
+    ///
+    /// - EPSG:4326 uses longitude and latitude in degrees, in that order.
+    ///   Longitudes can cross 180° and latitudes must stay within ±90°.
+    /// - EPSG:3857 (Web Mercator), 32601–32660 and 32701–32760 (UTM), and
+    ///   5041 and 5042 (UPS) use easting and northing in metres. Southern
+    ///   UTM codes include the standard 10,000,000 m false northing.
+    pub fn new(epsg: u32, transform: [f64; 6], shape: [usize; 2]) -> Result<Self> {
+        check_shape(shape)?;
+        let projection = match epsg {
+            4326 => None,
+            3857 => Some(
+                Proj::from_proj_string("+proj=webmerc +datum=WGS84").map_err(GridError::from)?,
+            ),
+            32601..=32660 => Some(Zone::new((epsg - 32600) as u8)?.projection()?),
+            32701..=32760 => Some(
+                Proj::from_proj_string(&format!(
+                    "+proj=utm +zone={} +south +datum=WGS84",
+                    epsg - 32700
+                ))
+                .map_err(GridError::from)?,
+            ),
+            5041 => Some(Zone::new(61)?.projection()?),
+            5042 => Some(Zone::new(62)?.projection()?),
+            _ => return Err(GridError::UnsupportedCrs(epsg).into()),
+        };
+        let [a, b, _, d, e, _] = transform;
+        let det = a * e - b * d;
+        if det == 0.0 || !det.is_finite() {
+            return Err(GridError::InvalidTransform.into());
+        }
+        let grid = Self {
+            epsg,
+            transform,
+            shape,
+            projection,
+        };
+        // The extrema of either affine coordinate occur at outer corners.
+        for row in [0, shape[0]] {
+            for col in [0, shape[1]] {
+                let (x, y) = grid.xy(col as f64, row as f64);
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || (epsg == 4326 && !(-90.0..=90.0).contains(&y))
+                {
+                    return Err(GridError::InvalidTransform.into());
+                }
+            }
+        }
+        Ok(grid)
+    }
+
+    /// EPSG code of the output coordinate system.
+    pub fn epsg(&self) -> u32 {
+        self.epsg
+    }
+
+    /// Affine coefficients for pixel corners, in the order used by [`Self::new`].
+    pub fn transform(&self) -> [f64; 6] {
+        self.transform
+    }
+
+    /// Output dimensions in `[rows, columns]` order.
+    pub fn shape(&self) -> [usize; 2] {
+        self.shape
+    }
+
+    fn xy(&self, col: f64, row: f64) -> (f64, f64) {
+        let [a, b, c, d, e, f] = self.transform;
+        (a * col + b * row + c, d * col + e * row + f)
+    }
+
+    fn centre(&self, geographic: &Proj, row: usize, col: usize) -> Result<(f64, f64)> {
+        let (x, y) = self.xy(col as f64 + 0.5, row as f64 + 0.5);
+        let Some(projection) = &self.projection else {
+            return Ok((wrap(x), y));
+        };
+        let (lon, lat) = transform_xy(projection, geographic, x, y).map_err(GridError::from)?;
+        let (lon, lat) = (lon.to_degrees(), lat.to_degrees());
+        if !lon.is_finite() || !(-90.0..=90.0).contains(&lat) {
+            return Err(GridError::InvalidPoint.into());
+        }
+        Ok((wrap(lon), lat))
+    }
+}
+
+fn check_shape([rows, cols]: [usize; 2]) -> Result<()> {
+    if rows == 0 || cols == 0 {
+        return Err(GridError::InvalidWindow.into());
+    }
+    if rows.checked_mul(cols).is_none_or(|n| n > 1 << 28) {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
 
 impl World {
     /// Sample the latest snapshot on a regular WGS 84 grid of `[rows, columns]`.
@@ -53,15 +168,54 @@ impl World {
     ) -> Result<Vec<f32>> {
         let [west, south, _, north] = bounds;
         let span = longitude_span(bounds)?;
-        if rows == 0 || cols == 0 {
-            return Err(GridError::InvalidWindow.into());
-        }
-        let count = rows
-            .checked_mul(cols)
-            .filter(|&n| n <= 1 << 28)
-            .ok_or(Error::TooLarge)?;
+        check_shape([rows, cols])?;
         let dx = span / cols as f64;
         let dy = (north - south) / rows as f64;
+        // longitude_span checked the original edges before rounding to steps.
+        let grid = MosaicGrid {
+            epsg: 4326,
+            transform: [dx, 0.0, west, 0.0, -dy, north],
+            shape: [rows, cols],
+            projection: None,
+        };
+        self.mosaic_on_at(id, layer, level, &grid).await
+    }
+
+    /// Sample the latest snapshot at the centres of an affine output grid.
+    ///
+    /// Each centre selects the nearest cell at the layer's native `level` in
+    /// the primary source zone. The result is row-major and missing cells
+    /// remain NaN. A centre that cannot be projected fails the whole read.
+    ///
+    /// ```no_run
+    /// # use grid62::{Level, MosaicGrid, World};
+    /// # async fn example(world: &World) -> Result<(), grid62::Error> {
+    /// // A north-up Web Mercator grid spanning the prime meridian.
+    /// let grid = MosaicGrid::new(3857, [100., 0., -6400., 0., -100., 3200.], [64, 128])?;
+    /// let values = world.mosaic_on("elevation", Level::M50, &grid).await?;
+    /// assert_eq!(values.len(), 64 * 128);
+    /// # Ok(()) }
+    /// ```
+    pub async fn mosaic_on(
+        &self,
+        layer: &str,
+        level: Level,
+        grid: &MosaicGrid,
+    ) -> Result<Vec<f32>> {
+        self.mosaic_on_at(&self.latest().await?, layer, level, grid)
+            .await
+    }
+
+    /// Read a [projected or geographic mosaic](Self::mosaic_on) from a fixed snapshot.
+    pub async fn mosaic_on_at(
+        &self,
+        id: &SnapshotId,
+        layer: &str,
+        level: Level,
+        grid: &MosaicGrid,
+    ) -> Result<Vec<f32>> {
+        let [rows, cols] = grid.shape();
+        let count = rows * cols;
         let store = self.reader(id).await?;
         let geographic =
             Proj::from_proj_string("+proj=longlat +datum=WGS84").map_err(GridError::from)?;
@@ -73,9 +227,8 @@ impl World {
             for left in (0..cols).step_by(TILE) {
                 let mut groups = HashMap::new();
                 for row in top..rows.min(top + TILE) {
-                    let lat = north - (row as f64 + 0.5) * dy;
                     for col in left..cols.min(left + TILE) {
-                        let lon = wrap(west + (col as f64 + 0.5) * dx);
+                        let (lon, lat) = grid.centre(&geographic, row, col)?;
                         let (zone, r, c) =
                             source_cell(&geographic, &mut projections, level, lon, lat)?;
                         let key = (zone, r / chunks::SIDE, c / chunks::SIDE);

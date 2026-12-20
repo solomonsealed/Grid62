@@ -105,6 +105,34 @@ The [storage specification](SPEC.md) describes what a Zarr reader sees.
 Grid62 uses its own format marker and does not open existing `icechunk-utm`
 or Geography Art repositories.
 
+## Read a projected mosaic
+
+Use `MosaicGrid` to choose the output coordinates and pixel spacing. For
+example, this Web Mercator grid crosses 120°W within the Sierra Nevada
+survey. It samples the native 50 m layer at 256 × 256 pixel centres.
+
+```rust
+use grid62::{Level, MosaicGrid};
+
+let grid = MosaicGrid::new(
+    3857,
+    [100., 0., -13_371_100., 0., -100., 4_684_500.],
+    [256, 256],
+)?;
+let pixels = world.mosaic_on("elevation", Level::M50, &grid).await?;
+```
+
+The transform maps pixel corners in column, row order. Here the top left
+corner is at (−13,371,100, 4,684,500) and each step moves 100 projected
+metres east or south. Rotation and shear are also supported. For a pinned
+snapshot, use `world.mosaic_on_at(&id, "elevation", Level::M50, &grid)`.
+
+Use longitude and latitude in degrees for EPSG:4326. The projected options
+use easting and northing in metres. They include Web Mercator (3857),
+UTM (32601–32660 and 32701–32760) and UPS (5041 and 5042). Southern UTM
+outputs use the standard 10,000,000 m false northing. Grid62 converts
+each centre to the primary source zone and preserves missing values.
+
 ## Store coarser views
 
 After writing a survey, call `rebuild_overviews` to create the coarser

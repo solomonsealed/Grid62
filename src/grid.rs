@@ -28,6 +28,12 @@ pub enum GridError {
     /// The window is empty, out of bounds or too large for this platform.
     #[error("expected a nonempty window inside the zone array")]
     InvalidWindow,
+    /// Grid62 cannot project a mosaic onto the requested coordinate system.
+    #[error("unsupported mosaic coordinate system EPSG:{0}")]
+    UnsupportedCrs(u32),
+    /// A mosaic's affine transform is singular or produces invalid coordinates.
+    #[error("expected a nonsingular affine transform with valid output coordinates")]
+    InvalidTransform,
     /// The coordinate projection failed.
     #[error("could not project coordinates: {0}")]
     Projection(#[from] proj4rs::errors::Error),
