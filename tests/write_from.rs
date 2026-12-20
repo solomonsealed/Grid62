@@ -172,3 +172,24 @@ async fn oversized_requests_fail_before_sampling() -> Result<()> {
     assert_eq!(world.latest().await?, base);
     Ok(())
 }
+
+#[tokio::test]
+async fn sampled_quadrants_survive_a_cross_zone_mosaic() -> Result<()> {
+    let world = world().await?;
+    for (lon, lat) in [(12., 60.), (180., 0.), (3., 84.), (3., -80.)] {
+        // Straddle a UTM edge, the date line and equator, and each polar cap.
+        let west = lon - 0.10;
+        let east = if lon == 180. { -179.90 } else { lon + 0.10 };
+        let bounds = [west, lat - 0.02, east, lat + 0.02];
+        let id = world
+            .write_from("height", bounds, M100, |x, y| {
+                let right = (lon == 180. && x < 0.) || x >= lon;
+                let row = if y < lat { 3. } else { 1. };
+                Some(if right { row + 1. } else { row })
+            })
+            .await?;
+        let mosaic = world.mosaic_at(&id, "height", bounds, M100, [2, 2]).await?;
+        assert_eq!(mosaic, [1., 2., 3., 4.], "{bounds:?}");
+    }
+    Ok(())
+}

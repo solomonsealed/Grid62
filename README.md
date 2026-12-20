@@ -124,16 +124,16 @@ leaves the old overviews available until you rebuild again. Check
 `overview.source` for the exact input snapshot. The normal read, mosaic
 and write methods still use the native resolution.
 
-## Next milestones
+## Measure a small update
 
-1. **Overlap performance.** Measure the cost to sample one raster into every
-   affected zone in a single commit. Test edits on the equator, the date line,
-   both cap boundaries and the boundary between zones 32 and 33.
-2. **Projected mosaics.** Extend the WGS 84 reader to output grids in other
-   projections and check continuity across zone boundaries.
-3. **Release checks.** Verify a real elevation survey with an independent Zarr
-   reader, document compatibility and measure the cost of a small update
-   before publishing a crate.
+Run `cargo run --locked --example measure` to compare one-zone and overlapping
+imports, aligned reads, cross-zone mosaics, a one-cell edit and overview
+rebuilds. The [workload and reference results](examples/measure.md) show how
+many compressed chunks each commit wrote. The example uses in-memory
+storage and needs no downloads beyond the Rust dependencies.
+
+Follow [open work on GitHub](https://github.com/solomonsealed/Grid62/issues)
+for projected mosaics, larger surveys and release preparation.
 
 ## Import a GeoTIFF
 
