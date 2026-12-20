@@ -8,7 +8,7 @@ use std::io::Cursor;
 
 use geotiff::{STEP, fixture};
 use grid62::{
-    Error, GeoTiff, GeoTiffError, GeoTiffReader,
+    Error, GeoTiff, GeoTiffError, GeoTiffInfo, GeoTiffReader,
     Level::{M1, M100},
     NoDataPolicy, Window, World, Zone, icechunk,
 };
@@ -235,6 +235,25 @@ async fn replacement_excludes_centres_on_the_south_edge() -> Result<()> {
 // Every 128 × 128 tile references the same byte ramp. This keeps the test
 // file small even when the logical raster exceeds the eager reader's limit.
 fn tiled(cols: u32, rows: u32, step: f64, broken_second: bool) -> Result<Cursor<Vec<u8>>> {
+    let keys = [
+        1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+    ];
+    tiled_at(
+        [cols, rows],
+        [11.85, 60.0078125, step],
+        &keys,
+        1,
+        broken_second,
+    )
+}
+
+fn tiled_at(
+    [cols, rows]: [u32; 2],
+    [west, north, step]: [f64; 3],
+    keys: &[u16],
+    compression: u16,
+    broken_second: bool,
+) -> Result<Cursor<Vec<u8>>> {
     let mut bytes = Cursor::new(Vec::new());
     {
         let mut encoder = TiffEncoder::new(&mut bytes)?;
@@ -256,15 +275,10 @@ fn tiled(cols: u32, rows: u32, step: f64, broken_second: bool) -> Result<Cursor<
         tags.write_tag(Tag::TileLength, 128u32)?;
         tags.write_tag(Tag::TileOffsets, &offsets[..])?;
         tags.write_tag(Tag::TileByteCounts, &vec![128 * 128u32; count][..])?;
-        let keys = [
-            1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
-        ];
-        tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
+        tags.write_tag(Tag::Compression, compression)?;
+        tags.write_tag(Tag::GeoKeyDirectoryTag, keys)?;
         tags.write_tag(Tag::ModelPixelScaleTag, &[step, step, 0.][..])?;
-        tags.write_tag(
-            Tag::ModelTiepointTag,
-            &[0f64, 0., 0., 11.85, 60.0078125, 0.][..],
-        )?;
+        tags.write_tag(Tag::ModelTiepointTag, &[0f64, 0., 0., west, north, 0.][..])?;
         tags.finish()?;
     }
     bytes.set_position(0);
@@ -318,5 +332,148 @@ async fn unreadable_tile_in_second_zone_cannot_publish_the_first() -> Result<()>
         assert_eq!(world.latest().await?, before);
         assert_eq!(world.read_at(&before, "height", left).await?, [777.]);
     }
+    Ok(())
+}
+
+fn projected_keys(epsg: u16) -> [u16; 20] {
+    [
+        1, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, epsg, 3076, 0, 1, 9001,
+    ]
+}
+
+fn projected(epsg: u16, origin: [f64; 3]) -> Result<Cursor<Vec<u8>>> {
+    tiled_at([2, 2], origin, &projected_keys(epsg), 1, false)
+}
+
+#[test]
+fn inspect_before_decode_and_reject_unsupported_metadata() -> Result<()> {
+    let origin = [667_200., 6_655_300., 100.];
+    let foreign = projected(25833, origin)?;
+    let info = GeoTiffInfo::read(foreign.clone())?;
+    assert_eq!(info.epsg, 25833);
+    assert_eq!(info.shape, [2, 2]);
+    assert_eq!(info.transform, [100., 0., 667_200., 0., -100., 6_655_300.]);
+    assert_eq!(info.registration, 1);
+    assert_eq!(
+        info.sample_type,
+        Some(tiff::decoder::DecodingSampleType::U8)
+    );
+    assert_eq!(info.compression, 1);
+    assert!(info.nodata.is_none());
+
+    let zstd = tiled_at([2, 2], origin, &projected_keys(32632), 50000, false)?;
+    assert_eq!(GeoTiffInfo::read(zstd.clone())?.compression, 50000);
+    assert!(matches!(
+        GeoTiffReader::new(zstd.clone(), 4),
+        Err(GeoTiffError::UnsupportedCompression(50000))
+    ));
+    assert!(matches!(
+        GeoTiff::read(zstd),
+        Err(GeoTiffError::UnsupportedCompression(50000))
+    ));
+
+    let mut feet = projected_keys(32632);
+    feet[19] = 9002;
+    let mut conflicting = projected_keys(32632).to_vec();
+    conflicting[3] += 1;
+    conflicting.extend([2048, 0, 1, 4258]); // ETRS89 base CRS
+    let mut duplicate = projected_keys(32632).to_vec();
+    duplicate[3] += 1;
+    duplicate.extend([3072, 0, 1, 32633]);
+    for file in [
+        foreign,
+        tiled_at([2, 2], origin, &feet, 1, false)?,
+        tiled_at([2, 2], origin, &conflicting, 1, false)?,
+        tiled_at([2, 2], origin, &duplicate, 1, false)?,
+        projected(32700, origin)?,
+        projected(32732, [667_200., -100., 10.])?,
+        projected(32632, [500_000., 9_400_000., 100.])?,
+    ] {
+        assert!(matches!(
+            GeoTiffReader::new(file.clone(), 4),
+            Err(GeoTiffError::Unsupported(_))
+        ));
+        assert!(matches!(
+            GeoTiff::read(file),
+            Err(GeoTiffError::Unsupported(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn projected_outer_edges_and_internal_ties() -> Result<()> {
+    let file = projected(32632, [667_200., 6_655_300., 100.])?;
+    let mut stream = GeoTiffReader::new(file.clone(), 4)?;
+    let eager = GeoTiff::read(file)?;
+    // Reference points from cs2cs +proj=utm +zone=32 +datum=WGS84
+    // +to +proj=longlat +datum=WGS84 -f %.14f.
+    for (lon, lat, expected) in [
+        (11.99837910707542, 60.00088610416342, Some(0.)), // NW corner
+        (12.00195994534153, 60.00080470313985, None),     // east
+        (11.99821668159932, 59.99909271108314, None),     // south
+        (12.00008826515345, 59.99994872079442, Some(2.)), // 667300, 6655200
+        (11.99923369819411, 60.00041741516804, Some(0.)), // first centre
+        (12., 60., Some(0.)),
+        (f64::NAN, 60., None),
+    ] {
+        assert_eq!(stream.sample(lon, lat)?, expected, "{lon}, {lat}");
+        assert_eq!(eager.sample(lon, lat), expected, "{lon}, {lat}");
+    }
+    Ok(())
+}
+
+#[test]
+fn projected_envelopes_follow_curved_edges_and_wrap_the_date_line() -> Result<()> {
+    let curved = GeoTiff::read(projected(32632, [300_000., 6_600_000., 200_000.])?)?;
+    // At the central meridian the northern edge is over 5 km farther
+    // north than either corner. This point is one metre inside the edge.
+    assert_eq!(curved.sample(9., 59.53834014855997), Some(1.));
+    let [west, _, _, north] = curved.bounds();
+    assert_eq!(curved.sample(west, north), None);
+
+    let wrap = GeoTiff::read(projected(32660, [833_900., 300., 100.])?)?;
+    assert!(wrap.bounds()[2] < wrap.bounds()[0]);
+    assert_eq!(wrap.sample(179.9999, 0.0025), Some(0.));
+    assert_eq!(wrap.sample(-179.9995, 0.0025), Some(1.));
+    assert_eq!(wrap.sample(0., 0.0025), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn projected_partial_tiles_fill_overlap_and_southern_storage() -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    world.create_layer("height", M100, "m").await?;
+    let before = world.latest().await?;
+    let file = projected(32632, [667_200., 6_655_300., 100.])?;
+    let mut reader = GeoTiffReader::new(file, 4)?;
+    let both = world.write_geotiff("height", M100, &mut reader).await?;
+    assert_eq!(
+        world.repository().lookup_snapshot(&both).await?.parent_id,
+        Some(before)
+    );
+    for (zone, col) in [(32, 5672), (33, 2326)] {
+        let window = Window::new(Zone::new(zone)?, M100, 27447, col, 2, 2)?;
+        assert_eq!(
+            world.read_at(&both, "height", window).await?,
+            [0., 1., 1., 2.]
+        );
+    }
+
+    // PROJ gives 317209.828 E, 7759886.902 N in 57S. The same centre in
+    // storage uses the signed northing, with no 10,000,000 m offset.
+    let file = projected(32757, [317_100., 7_760_000., 100.])?;
+    let mut reader = GeoTiffReader::new(file.clone(), 4)?;
+    assert_eq!(reader.info().epsg, 32757);
+    assert_eq!(reader.sample(157.25, -20.25)?, Some(2.));
+    assert_eq!(GeoTiff::read(file)?.sample(157.25, -20.25), Some(2.));
+    let southern = world.write_geotiff("height", M100, &mut reader).await?;
+    let window = Window::new(Zone::new(57)?, M100, 116400, 2171, 2, 2)?;
+    assert_eq!(
+        world.read_at(&southern, "height", window).await?,
+        [0., 1., 1., 2.]
+    );
     Ok(())
 }

@@ -6,14 +6,15 @@ use std::{
     ops::Range,
 };
 
+mod info;
+mod utm;
+
 use crate::{Level, SnapshotId, World};
+pub use info::GeoTiffInfo;
+use utm::Utm;
 
 use thiserror::Error;
-use tiff::{
-    ColorType,
-    decoder::{Decoder, DecodingResult, DecodingSampleType, Limits},
-    tags::Tag,
-};
+use tiff::decoder::{Decoder, DecodingResult, Limits};
 
 /// Errors raised when opening or sampling a GeoTIFF.
 #[derive(Debug, Error)]
@@ -25,6 +26,14 @@ pub enum GeoTiffError {
     /// The file falls outside the supported GeoTIFF subset.
     #[error("unsupported GeoTIFF: {0}")]
     Unsupported(&'static str),
+    /// The TIFF compression code cannot be decoded by this reader.
+    #[error(
+        "unsupported TIFF compression {0}. Repack with gdal_translate -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif"
+    )]
+    UnsupportedCompression(u16),
+    /// The coordinate transformation failed.
+    #[error("could not project GeoTIFF coordinates: {0}")]
+    Projection(#[from] proj4rs::errors::Error),
     /// The cache cannot hold one decoded tile or strip.
     #[error("one GeoTIFF block requires {required} bytes, cache budget is {available}")]
     CacheTooSmall {
@@ -51,7 +60,11 @@ pub enum NoDataPolicy {
     Clear,
 }
 
-/// A single-band, north-up EPSG:4326 GeoTIFF, decoded into memory.
+/// A single-band, north-up WGS 84 GeoTIFF, decoded into memory.
+///
+/// Accepts longitude and latitude in degrees (EPSG:4326) or UTM in metres
+/// (EPSG:32601–32660 and 32701–32760). UTM images must lie in the declared
+/// hemisphere within 80°S to 84°N and 100,000 to 900,000 m easting.
 ///
 /// Enable the `geotiff` feature. Decode outside the async writer so file I/O
 /// never holds an Icechunk session open. The image must have at most 2²⁶
@@ -78,14 +91,25 @@ impl GeoTiff {
     pub fn read(reader: impl Read + Seek) -> Result<Self, GeoTiffError> {
         let mut tiff = Decoder::new(reader)?;
         let raster = Raster::read(&mut tiff)?;
-        if u64::from(raster.cols) * u64::from(raster.rows) > 1 << 26 {
+        if u64::from(raster.info.shape[1]) * u64::from(raster.info.shape[0]) > 1 << 26 {
             return Err(Unsupported("expected 1 to 2²⁶ pixels"));
         }
-        let pixels = Pixels::new(tiff.read_image()?, raster.cols, raster.rows)?;
+        let pixels = Pixels::new(
+            tiff.read_image()?,
+            raster.info.shape[1],
+            raster.info.shape[0],
+        )?;
         Ok(Self { raster, pixels })
     }
 
-    /// Outer pixel edges as `[west, south, east, north]` in degrees.
+    /// The source image header, including its native transform.
+    pub fn info(&self) -> &GeoTiffInfo {
+        &self.raster.info
+    }
+
+    /// Geographic envelope as `[west, south, east, north]` in degrees.
+    /// For UTM inputs this can include points outside the source rectangle.
+    /// East less than west indicates a date-line crossing.
     pub fn bounds(&self) -> [f64; 4] {
         self.raster.bounds
     }
@@ -93,7 +117,7 @@ impl GeoTiff {
     /// Sample the containing pixel. Outside, NaN and GDAL no-data samples
     /// return `None`, preserving existing values during [`crate::World::write_from`].
     pub fn sample(&self, lon: f64, lat: f64) -> Option<f32> {
-        let (col, row) = self.raster.pixel(lon, lat)?;
+        let (col, row) = self.raster.pixel(lon, lat).ok()??;
         self.raster.valid(self.pixels.get(col, row))
     }
 }
@@ -130,24 +154,17 @@ impl<R: Read + Seek> GeoTiffReader<R> {
     /// caller's buffers and Icechunk storage are separate. The TIFF decoder's
     /// default limits on individual blocks and tags still apply.
     pub fn new(reader: R, cache_bytes: usize) -> Result<Self, GeoTiffError> {
-        use DecodingSampleType::{F32, I16, U8, U16};
-
         let mut decoder = Decoder::new(reader)?;
         let raster = Raster::read(&mut decoder)?;
         let (block_width, block_height) = decoder.chunk_dimensions();
-        let blocks_across = raster.cols.div_ceil(block_width);
+        let blocks_across = raster.info.shape[1].div_ceil(block_width);
         blocks_across
-            .checked_mul(raster.rows.div_ceil(block_height))
+            .checked_mul(raster.info.shape[0].div_ceil(block_height))
             .ok_or(Unsupported("too many tiles or strips"))?;
 
         // The first block is always full-sized unless the image itself is
         // smaller. Right and bottom edge blocks omit any padding on decode.
         let layout = decoder.image_chunk_buffer_layout(0)?;
-        if !matches!(layout.sample_type, Some(U8 | U16 | I16 | F32)) {
-            return Err(Unsupported(
-                "expected uint8, uint16, int16 or float32 samples",
-            ));
-        }
         if cache_bytes < layout.len {
             return Err(GeoTiffError::CacheTooSmall {
                 required: layout.len,
@@ -167,14 +184,21 @@ impl<R: Read + Seek> GeoTiffReader<R> {
         })
     }
 
-    /// Outer pixel edges as `[west, south, east, north]` in degrees.
+    /// The source image header, including its native transform.
+    pub fn info(&self) -> &GeoTiffInfo {
+        &self.raster.info
+    }
+
+    /// Geographic envelope as `[west, south, east, north]` in degrees.
+    /// For UTM inputs this can include points outside the source rectangle.
+    /// East less than west indicates a date-line crossing.
     pub fn bounds(&self) -> [f64; 4] {
         self.raster.bounds
     }
 
     /// Source image dimensions as `[rows, columns]`.
     pub fn shape(&self) -> [u32; 2] {
-        [self.raster.rows, self.raster.cols]
+        self.raster.info.shape
     }
 
     /// Sample the containing pixel, skipping outside, NaN and GDAL no-data values.
@@ -188,7 +212,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
         lat: f64,
         policy: NoDataPolicy,
     ) -> Result<Option<f32>, GeoTiffError> {
-        let Some((col, row)) = self.raster.pixel(lon, lat) else {
+        let Some((col, row)) = self.raster.pixel(lon, lat)? else {
             return Ok(None);
         };
         // Only a successfully decoded pixel can clear an old observation.
@@ -211,8 +235,8 @@ impl<R: Read + Seek> GeoTiffReader<R> {
     ) -> Result<(), GeoTiffError> {
         if rows.is_empty()
             || cols.is_empty()
-            || rows.end > self.raster.rows
-            || cols.end > self.raster.cols
+            || rows.end > self.raster.info.shape[0]
+            || cols.end > self.raster.info.shape[1]
             || rows.len().checked_mul(cols.len()) != Some(output.len())
         {
             return Err(GeoTiffError::InvalidWindow);
@@ -310,82 +334,65 @@ impl World {
 
 #[derive(Debug)]
 struct Raster {
+    info: GeoTiffInfo,
     bounds: [f64; 4],
-    step: [f64; 2],
-    cols: u32,
-    rows: u32,
-    nodata: Option<f32>,
+    utm: Option<Utm>,
 }
 
 impl Raster {
     fn read(tiff: &mut Decoder<impl Read + Seek>) -> Result<Self, GeoTiffError> {
-        let (width, height) = tiff.dimensions()?;
-        if width == 0 || height == 0 {
-            return Err(Unsupported("expected a nonempty image"));
-        }
-        if !matches!(tiff.colortype()?, ColorType::Gray(8 | 16 | 32))
-            || tiff.get_tag_u32(Tag::PhotometricInterpretation)? != 1
-        {
-            return Err(Unsupported("expected a single BlackIsZero band"));
-        }
-        if tiff
-            .find_tag_unsigned::<u16>(Tag::Orientation)?
-            .unwrap_or(1)
-            != 1
-            || tiff.find_tag(Tag::ModelTransformationTag)?.is_some()
-        {
-            return Err(Unsupported(
-                "expected north-up pixel scale and tiepoint tags",
-            ));
-        }
-        check_keys(&tiff.get_tag_u16_vec(Tag::GeoKeyDirectoryTag)?)?;
-        let scale = tiff.get_tag_f64_vec(Tag::ModelPixelScaleTag)?;
-        let tie = tiff.get_tag_f64_vec(Tag::ModelTiepointTag)?;
-        let (&[dx, dy, _], &[i, j, _, x, y, _]) = (scale.as_slice(), tie.as_slice()) else {
-            return Err(Unsupported("expected one pixel scale and one tiepoint"));
+        let info = GeoTiffInfo::from_decoder(tiff)?;
+        info.check()?;
+        let [rows, cols] = info.shape;
+        let [dx, _, west, _, dy, north] = info.transform;
+        let east = west + f64::from(cols) * dx;
+        let south = north + f64::from(rows) * dy;
+        let extent = [west, south, east, north];
+        let (utm, bounds) = match info.epsg {
+            4326 => {
+                if west < -180. || east > 180. || south < -90. || north > 90. {
+                    return Err(Unsupported("invalid geographic extent"));
+                }
+                (None, extent)
+            }
+            32601..=32660 | 32701..=32760 => {
+                let (utm, bounds) = Utm::new(info.epsg, extent)?;
+                (Some(utm), bounds)
+            }
+            _ => {
+                return Err(Unsupported(
+                    "expected EPSG:4326 or WGS 84 UTM. Transform the source using gdalwarp -t_srs EPSG:4326 -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif",
+                ));
+            }
         };
-        let west = x - i * dx;
-        let north = y + j * dy;
-        let east = west + f64::from(width) * dx;
-        let south = north - f64::from(height) * dy;
-        if !(west >= -180.0
-            && west < east
-            && east <= 180.0
-            && south >= -90.0
-            && south < north
-            && north <= 90.0)
-        {
-            return Err(Unsupported("invalid geographic extent or pixel scale"));
-        }
-
-        let nodata = tiff
-            .find_tag(Tag::GdalNodata)?
-            .map(|v| v.into_string())
-            .transpose()?
-            .map(|s| s.trim_end_matches('\0').trim().parse::<f32>())
-            .transpose()
-            .map_err(|_| Unsupported("invalid GDAL_NODATA value"))?;
-        Ok(Self {
-            bounds: [west, south, east, north],
-            step: [dx, dy],
-            cols: width,
-            rows: height,
-            nodata,
-        })
+        Ok(Self { info, bounds, utm })
     }
 
-    fn pixel(&self, lon: f64, lat: f64) -> Option<(u32, u32)> {
+    fn pixel(&self, lon: f64, lat: f64) -> Result<Option<(u32, u32)>, GeoTiffError> {
         let [west, south, east, north] = self.bounds;
-        if !(west <= lon && lon < east && south < lat && lat <= north) {
-            return None;
-        }
-        let col = ((lon - west) / self.step[0]) as u32;
-        let row = ((north - lat) / self.step[1]) as u32;
-        (col < self.cols && row < self.rows).then_some((col, row))
+        let [dx, _, x0, _, dy, y0] = self.info.transform;
+        let [rows, cols] = self.info.shape;
+        let (col, row) = if let Some(utm) = &self.utm {
+            if !(south..=north).contains(&lat)
+                || !lon.is_finite()
+                || (lon - west).rem_euclid(360.) > (east - west).rem_euclid(360.)
+            {
+                return Ok(None);
+            }
+            let (x, y) = utm.xy(lon, lat)?;
+            (utm::index(x - x0, dx), utm::index(y - y0, dy))
+        } else {
+            if !(west <= lon && lon < east && south < lat && lat <= north) {
+                return Ok(None);
+            }
+            ((lon - x0) / dx, (lat - y0) / dy)
+        };
+        let inside = (0.0..f64::from(cols)).contains(&col) && (0.0..f64::from(rows)).contains(&row);
+        Ok(inside.then_some((col as u32, row as u32)))
     }
 
     fn valid(&self, value: f32) -> Option<f32> {
-        (!value.is_nan() && self.nodata != Some(value)).then_some(value)
+        (!value.is_nan() && self.info.nodata != Some(value)).then_some(value)
     }
 }
 
@@ -426,36 +433,4 @@ impl Pixels {
             _ => unreachable!("validated sample type"),
         }
     }
-}
-
-// GeoKey directory entries contain [key, storage tag, count, value or offset].
-// Require inline scalar codes for the properties that locate the raster.
-fn check_keys(directory: &[u16]) -> Result<(), GeoTiffError> {
-    let [1, 1, 0 | 1, count, keys @ ..] = directory else {
-        return Err(Unsupported("invalid GeoKey directory header"));
-    };
-    if keys.len() != usize::from(*count) * 4 {
-        return Err(Unsupported("invalid GeoKey directory size"));
-    }
-    let mut geographic = false;
-    let mut area = false;
-    let mut wgs84 = false;
-    for &entry in keys.as_chunks::<4>().0 {
-        match entry {
-            [1024, 0, 1, 2] => geographic = true,
-            [1025, 0, 1, 1] => area = true,
-            [2048, 0, 1, 4326] => wgs84 = true,
-            [2054, 0, 1, 9102] => (), // degrees
-            [1024 | 1025 | 2048 | 2054 | 3072, ..] => {
-                return Err(Unsupported(
-                    "expected geographic EPSG:4326 in degrees with PixelIsArea registration",
-                ));
-            }
-            _ => (),
-        }
-    }
-    if !(geographic && area && wgs84) {
-        return Err(Unsupported("missing geographic CRS or raster registration"));
-    }
-    Ok(())
 }

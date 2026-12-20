@@ -53,4 +53,6 @@ instrument error and registration uncertainty before choosing a threshold.
 A difference can reflect a correction, a change in sampling or actual motion.
 This synthetic example demonstrates the arithmetic only. It uses an
 arbitrary common height reference. The projected output files are ordinary
-GeoTIFFs. Grid62's current GeoTIFF input accepts EPSG:4326.
+GeoTIFFs. The example test [imports](../../README.md#import-a-geotiff)
+`change.tif` into a separate layer and checks all 640 values on the
+original UTM grid, including gaps and cells across the zone boundary.

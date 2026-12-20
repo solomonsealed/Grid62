@@ -250,12 +250,23 @@ for projected mosaics, larger surveys and release preparation.
 
 ## Import a GeoTIFF
 
-Enable the optional `geotiff` feature. The reader accepts north-up EPSG:4326
-files with one BlackIsZero band, PixelIsArea registration, a pixel scale and
-one tiepoint. Both readers use the first image and support uint8, uint16,
-int16 and float32. Reproject other coordinate systems before import and
-match the target layer's units. By default NaN and GDAL no-data pixels
-preserve previous values, which is useful for patching a survey.
+Enable the optional `geotiff` feature. Both readers take the first image
+of a north-up GeoTIFF with one BlackIsZero band, PixelIsArea registration,
+a pixel scale and one tiepoint. Samples may be uint8, uint16, int16 or
+float32 and must already match the layer's units.
+
+| Source CRS | Accepted coordinates |
+| --- | --- |
+| WGS 84, EPSG:4326 | Longitude and latitude in degrees |
+| WGS 84 UTM north, EPSG:32601–32660 | Metres, from the equator to 84°N |
+| WGS 84 UTM south, EPSG:32701–32760 | Metres, from 80°S to the equator, including the 10,000,000 m false northing |
+
+UTM images must stay in their declared hemisphere with eastings between
+100,000 and 900,000 m. A survey can span multiple Grid62 strips. `bounds()`
+returns a geographic envelope in degrees. Within that envelope, each
+destination centre is projected back into the original raster to choose
+the containing pixel. Only pixels in that source rectangle can be cleared.
+NaN and GDAL no-data preserve previous values by default.
 
 For large surveys, give `GeoTiffReader` a cache budget in bytes. This example
 allows 8 MiB of decoded source pixels.
@@ -265,6 +276,7 @@ use grid62::{GeoTiffReader, Level};
 
 let file = std::fs::File::open("elevation.tif")?;
 let mut dem = GeoTiffReader::new(std::io::BufReader::new(file), 8 << 20)?;
+println!("{:?}", dem.info());
 let snapshot = world.write_geotiff("elevation", Level::M1, &mut dem).await?;
 ```
 
@@ -318,8 +330,37 @@ world.write_from("elevation", dem.bounds(), Level::M1,
     |lon, lat| dem.sample(lon, lat)).await?;
 ```
 
-For imports with generated tiled and stripped files, run
-`cargo test --locked --features geotiff --test geotiff`.
+### Inspect and prepare inputs
+
+Call `grid62::GeoTiffInfo::read(file)` to inspect a single-band north-up
+header before decoding pixels. It reports the declared EPSG code, affine
+transform, shape, registration, sample type, compression and GDAL no-data.
+Inspection can report a foreign CRS, PixelIsPoint or unsupported compression.
+Both import paths reject those inputs before opening a write session.
+Rotated transforms and conflicting georeferencing tags fail inspection.
+
+The readers support uncompressed, LZW, Deflate and PackBits data. To
+repack a ZSTD TIFF with GDAL, keep its coordinates and change the codec.
+
+```sh
+gdal_translate -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif
+```
+
+For ETRS89 / UTM zone 33N (EPSG:25833), verify the source CRS and the
+datum operation appropriate to your survey. Use a coordinate transformation
+to WGS 84 / UTM zone 33N (EPSG:32633). Simply changing the EPSG label with
+`-a_srs` would leave all coordinates unchanged.
+
+```sh
+gdalinfo survey.tif
+gdalwarp -t_srs EPSG:32633 -r near -co TILED=YES -co COMPRESS=DEFLATE survey.tif wgs84.tif
+gdalinfo wgs84.tif
+```
+
+Check vertical references separately before interpreting height changes.
+For generated tiled and stripped inputs and a complete round trip of the
+[terrain map](examples/terrain/README.md), run
+`cargo test --locked --features geotiff --test geotiff --example terrain`.
 
 ## Contributing
 
