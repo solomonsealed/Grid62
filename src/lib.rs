@@ -16,12 +16,14 @@ mod chunks;
 mod data_type;
 mod grid;
 mod metadata;
+mod overview;
 mod world;
 mod write_from;
 
 pub use data_type::DataType;
 pub use grid::{GridError, Level, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
+pub use overview::Reduction;
 pub use world::{Patch, World};
 
 use thiserror::Error;
@@ -67,6 +69,12 @@ pub enum Error {
     /// The window exceeds the size limit for a single operation.
     #[error("window too large, split it into smaller windows")]
     TooLarge,
+    /// There is no coarser level on the grid.
+    #[error("{0} is the coarsest level")]
+    NoOverview(Level),
+    /// A reduction would require values outside the supplied window.
+    #[error("the window edges must align to {0} cells")]
+    Unaligned(Level),
     /// Icechunk could not open a session or resolve a snapshot.
     #[error(transparent)]
     Repository(#[from] icechunk::repository::RepositoryError),

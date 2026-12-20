@@ -93,3 +93,15 @@ fails before sampling. All changes share one snapshot.
 
 An empty update returns its base snapshot. Reads pin one snapshot for all
 the chunks in the requested window.
+
+## Computing an overview
+
+The main sequence is 10 cm → 50 cm → 1 m → 5 m → 10 m → 50 m → 100 m →
+500 m → 1 km. Other native sizes join at an integer multiple. The 2 m
+level feeds 10 m, 20 m feeds 100 m, 25 m feeds 50 m, and 200 m feeds 1 km.
+
+`Window::overview` reduces aligned 2 × 2 or 5 × 5 blocks in memory. At least
+2 or 13 valid values respectively are required. Mean ignores NaN and uses
+a double-precision accumulator. Mode ignores NaN and resolves ties by the
+first value to reach the highest count in north-first row order. The result
+covers exactly the original footprint. Stored layers keep their native level.
