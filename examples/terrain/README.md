@@ -26,6 +26,12 @@ echo "$work/site"
 | `comparison.json` | Keep both immutable snapshot IDs, the layer, units, vertical reference, sampling policy and grid. |
 | `icechunk/` | Keep this local repository alongside the JSON file to reopen the original pair after later commits. |
 
+## Inspect changed regions
+
+Open the [region footprints](../regions/README.md) in a GIS to locate
+connected patches of rising and falling ground. The example reads both
+saved snapshots and groups neighbouring cells above a threshold.
+
 ## Check the result
 
 The 32 × 20 grid covers 320 × 200 projected metres. Both surveys measured
@@ -44,6 +50,12 @@ easting both rose by 2 m in row 6. They lie on opposite sides of 12°E.
 Run `cargo test --locked --features geotiff --example terrain` to check
 the snapshot order, coverage, TIFF tags, sample values and exact SVG output.
 New runs use different snapshot IDs and reproduce the same map.
+
+## Measure cut and fill
+
+Pass the saved site to the [cut and fill report](../volume/README.md) to
+integrate height changes over the measured area. The report includes both
+snapshot IDs and accounts separately for each type of gap.
 
 ## Before comparing real surveys
 
