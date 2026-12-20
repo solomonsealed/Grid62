@@ -5,6 +5,31 @@ ID in [the release issue](https://github.com/solomonsealed/Grid62/issues/6).
 The [CI workflow](.github/workflows/ci.yml) checks stable Rust and the
 minimum compiler in `Cargo.toml`. All publication steps are manual.
 
+## Inspect the candidate from CI
+
+Choose a successful [Rust run on main](https://github.com/solomonsealed/Grid62/actions/workflows/ci.yml?query=branch%3Amain)
+and confirm its full commit ID. Each pull request gets the same checks on
+GitHub's proposed merge commit. The outputs are retained for 14 days.
+
+| Download | What to check |
+| --- | --- |
+| `grid62-crate` | The library archive that passed the minimum compiler and external consumer checks, its file list and SHA-256 checksums. |
+| `grid62-site` | Extract the full directory and open `index.html`. Try the two snapshot readings and the QGIS download. See the [preview checks](site/README.md). |
+
+After extracting `grid62-crate`, compare its checksums with the package
+job summary. On Linux, run the following from the extracted directory.
+On macOS use `shasum -a 256 -c SHA256SUMS` for the first command.
+
+```sh
+sha256sum -c SHA256SUMS
+tar -tzf grid62-*.crate | diff - FILES.txt
+tar -xzOf grid62-*.crate "$(grep '/.cargo_vcs_info.json$' FILES.txt)"
+```
+
+Confirm that the embedded commit matches the run. Files in a pull request
+artifact can change before merge. Use the final commit on `main` for
+the release review.
+
 ## Try the CLI artifacts
 
 Open [CLI artifacts](https://github.com/solomonsealed/Grid62/actions/workflows/cli-artifacts.yml)
@@ -29,9 +54,9 @@ in a browser. Each runner creates its own synthetic survey pair with
 `demo-bundle`. Snapshot IDs and ZIP checksums vary between runs.
 Use the [map and totals](cli/demo/README.md) to check the results.
 
-Once the [workflow](.github/workflows/cli-artifacts.yml) is on the default
-branch, maintainers can run `gh workflow run cli-artifacts.yml --ref main`.
-Check the run’s commit before using the artifacts. Builds run only on request.
+Run `gh workflow run cli-artifacts.yml --ref main` to start a new
+[candidate build](.github/workflows/cli-artifacts.yml). Check that this
+run and the Rust run used the same commit before pairing their artifacts.
 
 ## Check the release candidate
 
@@ -47,6 +72,7 @@ version. Check the examples again after the final merges.
 | GeoTIFF import | `cargo test --locked --features geotiff --test geotiff --example terrain` | Tiles and strips respect the cache budget. UTM tests cover both hemispheres and all 640 terrain cells, including gaps. A failed read in the second zone leaves the branch unchanged. |
 | [XYZ tiles](examples/xyz.rs) | `cargo test --locked --test xyz` | Adjacent edges align, columns wrap at the date line and pinned native reads ignore stale overviews. |
 | [Source history](examples/lineage/README.md) | `cargo test --locked --example lineage` | Both zones match fresh imports at all four snapshots. Withdrawing the second flight restores the original 33 m reading and source. |
+| [Publication dates](examples/history/README.md) | `cargo test --locked --example history` | The May 20 query selects the May 18 correction to 3.00 m. The full chart preserves the gap and measured zero. |
 | [Selective tile updates](examples/impact/README.md) | `cargo test --locked --example impact` | Five of seven products need rendering and three change. The updated cache matches a full render byte for byte. |
 | Real elevation | Follow the [Sierra Nevada walkthrough](examples/survey/README.md) and record the source checksum. | For the recorded input, the western control point rises from 2073.248 m to 2073.748 m after a synthetic edit. The eastern one stays at 2057.375 m. |
 | Independent reader | `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target` | A second Rust reader verifies CRS, transform and samples. The [sparse reader](interop/sparse.rs) checks key existence before range reads. Missing chunks yield fill and malformed chunks fail. |
@@ -79,6 +105,12 @@ than 0.5 m in magnitude. Each selected cell contributes its full difference.
 Repeat the comparison [with site boundaries](cli/SITES.md). Expect 137
 centres and +8,600 m³ on the pad. The two corners have 18 measured cells
 and 32 excluded cells. A zero net there applies only to the measured area.
+
+Run the [smaller flight check](cli/FOOTPRINTS.md) with the candidate CLI.
+The later flight observed only 400 m² of an 800 m² site. The masked report
+must show 400 m² of lost coverage. Both calculations give +400 m³, so
+checking volume alone misses a coverage regression. Replay the saved
+footprint and compare the two report directories.
 
 For a real pair, the [Longyearbyen walkthrough](examples/longyearbyen/README.md)
 checks 8,100 height pairs and their signed differences against GDAL to

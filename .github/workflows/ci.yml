@@ -1,6 +1,9 @@
 name: Rust
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -36,7 +39,6 @@ jobs:
           cd "$RUNNER_TEMP/demo/Grid62"
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'pull_request'
         with:
           name: grid62-site
           path: ${{ runner.temp }}/preview/
@@ -62,10 +64,11 @@ jobs:
           version=$(cargo +1.93.0 metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "grid62") | .version')
           package="$PWD/target/package/grid62-$version"
           consumer=$(mktemp -d)
-          test -s "$package/CHANGELOG.md"
-          test -s "$package/SPEC.md"
-          test -s "$package/LICENSE"
-          test -s "$package/NOTICE"
+          awk -v v="$version" '$1=="##" {found=($2==v); exit} END {exit !found}' "$package/CHANGELOG.md"
+          for file in SPEC.md LICENSE NOTICE examples/history/history.svg; do
+            test -s "$package/$file"
+          done
+          jq -e --arg sha "$GITHUB_SHA" '.git.sha1 == $sha and (.git.dirty != true)' "$package/.cargo_vcs_info.json"
           mkdir "$consumer/src"
           cp "$package/examples/seattle.rs" "$consumer/src/main.rs"
           cp "$package/Cargo.lock" "$consumer/Cargo.lock"
@@ -81,3 +84,16 @@ jobs:
           tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
           EOF
           cargo +1.93.0 run --offline --manifest-path "$consumer/Cargo.toml" --target-dir target
+          mkdir "$RUNNER_TEMP/crate"
+          cp "$package.crate" "$RUNNER_TEMP/crate/"
+          cd "$RUNNER_TEMP/crate"
+          tar -tzf "grid62-$version.crate" > FILES.txt
+          sha256sum "grid62-$version.crate" FILES.txt > SHA256SUMS
+          echo "Verified library archive at \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: grid62-crate
+          path: ${{ runner.temp }}/crate/
+          if-no-files-found: error
+          retention-days: 14

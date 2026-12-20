@@ -50,6 +50,10 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
 - [Trace a measurement](examples/lineage/README.md) through a new flight,
   reprocessing and withdrawal. The example commits heights and source
   keys together and uses an embedded source catalog.
+- [Look up a height on a date](examples/history/README.md) or trace one
+  location across publications. A dated manifest points to immutable
+  snapshots. The JSON and SVG preserve gaps. The optional source layer
+  distinguishes a newly acquired survey from a revision of an older one.
 - [Identify affected XYZ products](examples/impact/README.md) from touched
   chunks and compare the resulting tile cache with a full render.
 
@@ -77,9 +81,10 @@ uses a real USGS elevation model and a clearly marked synthetic correction.
   [the sparse readback issue](https://github.com/solomonsealed/Grid62/issues/26).
   A separate test reads the same snapshots directly with the 0.8.0 adapter.
 
-The [one-cell measurement](examples/measure.md) includes chunk counts,
-compressed payload sizes and the conditions of the run. Timings depend on
-the storage backend, input and build profile.
+In the [one-cell measurement](examples/measure.md), refreshing overviews
+wrote two chunks and a full rebuild wrote six. All six encoded payloads
+matched. These counts describe the synthetic three-zone example. Timings
+depend on the storage backend, input and build profile.
 
 ### Companion tools in the repository
 
@@ -99,6 +104,14 @@ independently. A site file can contain up to 256 features in 1 MiB.
 The number of grid cells multiplied by the total vertex count must
 stay within 32 million. The output includes a copy of the input
 properties. Review them before sharing.
+
+Use [flight footprints](https://github.com/solomonsealed/Grid62/blob/main/cli/FOOTPRINTS.md)
+to exclude retained heights that a particular survey did not observe.
+Pass `--before-footprint` and/or `--after-footprint` with WGS 84 GeoJSON.
+Each footprint applies independently of site boundaries. If the masked
+surveys share no observations, the report gives coverage but returns
+null volumes. An omitted footprint accepts every stored height for that
+snapshot. The report copies supplied footprint files for replay.
 
 Run [`grid62 demo-bundle survey.zip`](https://github.com/solomonsealed/Grid62/blob/main/cli/demo/README.md)
 to create a synthetic comparison with a QGIS project, browser preview and
