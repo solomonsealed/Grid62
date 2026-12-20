@@ -133,6 +133,25 @@ UTM (32601–32660 and 32701–32760) and UPS (5041 and 5042). Southern UTM
 outputs use the standard 10,000,000 m false northing. Grid62 converts
 each centre to the primary source zone and preserves missing values.
 
+### Render an XYZ tile
+
+The [offline Rust example](examples/xyz.rs) draws a synthetic island across
+120°W in 100 m elevation bands. It writes a 256 × 256 PPM image.
+
+```sh
+cargo run --example xyz > island.ppm
+```
+
+`XyzTile::new(zoom, x, y)` starts at the northwest corner of the Web
+Mercator square. Zoom runs from 0 to 24. Columns wrap at the date line.
+Rows increase south within `0..2^zoom`, clipping the map at ±85.05112878°.
+
+Pass the same snapshot ID and palette to `world.tile_rgba_at` for every
+tile in a map. It samples the native cell at each pixel centre, so stale
+overviews cannot affect the result. At low zoom this can skip small features
+and read many chunks. NaN becomes transparent black. The palette maps other
+values to RGBA bytes. For raw values pass `&tile.grid()?` to `mosaic_on_at`.
+
 ## Store coarser views
 
 After writing a survey, call `rebuild_overviews` to create the coarser

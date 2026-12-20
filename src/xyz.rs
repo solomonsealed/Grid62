@@ -1,0 +1,92 @@
+//! Web Mercator tiles on the standard north-origin XYZ grid.
+
+use crate::{Error, Level, MosaicGrid, Result, SnapshotId, World};
+
+// A square centred on the origin, with the equatorial circumference as its side.
+const HALF_WORLD: f64 = std::f64::consts::PI * 6_378_137.0;
+
+/// A 256 × 256 Web Mercator tile. At zoom zero one tile covers the world
+/// between latitudes ±85.05112878° (atan(sinh(π))). The poles are clipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct XyzTile {
+    zoom: u8,
+    x: u32,
+    y: u32,
+}
+
+impl XyzTile {
+    /// Width and height in pixels.
+    pub const SIDE: usize = 256;
+    /// Finest supported zoom, about 0.0093 projected metres per pixel.
+    pub const MAX_ZOOM: u8 = 24;
+
+    /// Address a tile by zoom, column and row, starting in the northwest.
+    ///
+    /// Columns increase east and wrap modulo 2^zoom at the date line.
+    /// Rows increase south. Zoom above [`Self::MAX_ZOOM`] or a row outside
+    /// `0..2^zoom` returns [`Error::InvalidTile`].
+    pub fn new(zoom: u8, x: i64, y: i64) -> Result<Self> {
+        if zoom > Self::MAX_ZOOM || !(0..(1_i64 << zoom)).contains(&y) {
+            return Err(Error::InvalidTile { zoom, row: y });
+        }
+        Ok(Self {
+            zoom,
+            x: x.rem_euclid(1_i64 << zoom) as u32,
+            y: y as u32,
+        })
+    }
+
+    /// Outer edges `[west, south, east, north]` in EPSG:3857 metres.
+    pub fn bounds(self) -> [f64; 4] {
+        // Compute shared edges from the same integer index on both tiles.
+        let count = f64::from(1_u32 << self.zoom);
+        let edge = |i: u32| HALF_WORLD * (2.0 * f64::from(i) / count - 1.0);
+        [
+            edge(self.x),
+            -edge(self.y + 1),
+            edge(self.x + 1),
+            -edge(self.y),
+        ]
+    }
+
+    /// The north-up output grid for [`World::mosaic_on_at`]. Pixel centres
+    /// are half a step inside each edge, with no duplicated border samples.
+    pub fn grid(self) -> Result<MosaicGrid> {
+        let [west, _, _, north] = self.bounds();
+        let step = 2.0 * HALF_WORLD / f64::from(1_u32 << self.zoom) / Self::SIDE as f64;
+        MosaicGrid::new(3857, [step, 0., west, 0., -step, north], [Self::SIDE; 2])
+    }
+}
+
+impl World {
+    /// Render a single snapshot as a 256 × 256 tile of packed RGBA8 bytes.
+    ///
+    /// Each pixel centre selects the nearest cell in its primary zone at the
+    /// layer's native level. Other levels return [`Error::NoLevel`]. This
+    /// avoids stale overviews. At low zoom, sampling can skip small features
+    /// and touch many source chunks.
+    ///
+    /// `colour` maps each non-NaN sample to unpremultiplied `[r, g, b, a]`
+    /// in row-major order from the northwest. NaN yields transparent black
+    /// without calling `colour`. For raw samples use [`XyzTile::grid`] with
+    /// [`Self::mosaic_on_at`].
+    pub async fn tile_rgba_at(
+        &self,
+        id: &SnapshotId,
+        layer: &str,
+        native: Level,
+        tile: XyzTile,
+        mut colour: impl FnMut(f32) -> [u8; 4],
+    ) -> Result<Vec<u8>> {
+        let values = self.mosaic_on_at(id, layer, native, &tile.grid()?).await?;
+        let mut rgba = Vec::with_capacity(values.len() * 4);
+        for value in values {
+            rgba.extend(if value.is_nan() {
+                [0; 4]
+            } else {
+                colour(value)
+            });
+        }
+        Ok(rgba)
+    }
+}
