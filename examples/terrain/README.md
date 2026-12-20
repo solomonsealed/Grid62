@@ -26,6 +26,12 @@ echo "$work/site"
 | `comparison.json` | Keep both immutable snapshot IDs, the layer, units, vertical reference, sampling policy and grid. |
 | `icechunk/` | Keep this local repository alongside the JSON file to reopen the original pair after later commits. |
 
+## Inspect changed regions
+
+Open the [region footprints](../regions/README.md) in a GIS to locate
+connected patches of rising and falling ground. The example reads both
+saved snapshots and groups neighbouring cells above a threshold.
+
 ## Check the result
 
 The 32 × 20 grid covers 320 × 200 projected metres. Both surveys measured
