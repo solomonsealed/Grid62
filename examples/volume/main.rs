@@ -5,8 +5,8 @@ mod common;
 
 use std::{env, io::Write, path::Path};
 
-use common::Cell;
-use serde_json::json;
+mod totals;
+use totals::integrate;
 
 const HELP: &str = "volume <survey-dir> [threshold-metres]
 Use the directory created by the terrain example. Count changes whose magnitude
@@ -17,58 +17,6 @@ fn threshold(text: &str) -> Result<f64, &'static str> {
         .ok()
         .filter(|m| m.is_finite() && *m >= 0.)
         .ok_or("expected a finite, non-negative threshold in metres")
-}
-
-#[derive(Default)]
-struct Totals {
-    fill_m3: f64,
-    cut_m3: f64,
-    measured: usize,
-    changed: usize,
-    new: usize,
-    lost: usize,
-    missing: usize,
-}
-
-impl Totals {
-    fn net_m3(&self) -> f64 {
-        self.fill_m3 - self.cut_m3
-    }
-
-    fn excluded(&self) -> usize {
-        self.new + self.lost + self.missing
-    }
-}
-
-// Each input cell represents one projected location, even in a UTM overlap.
-fn integrate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
-    let mut totals = Totals::default();
-    for &cell in cells {
-        match cell {
-            Cell::Measured(dz) => {
-                if !dz.is_finite() {
-                    return Err("expected a finite height difference");
-                }
-                totals.measured += 1;
-                if dz.abs() <= threshold_m {
-                    continue;
-                }
-                totals.changed += 1;
-                if dz > 0. {
-                    totals.fill_m3 += dz * area;
-                } else {
-                    totals.cut_m3 += -dz * area;
-                }
-            }
-            Cell::New => totals.new += 1,
-            Cell::Lost => totals.lost += 1,
-            Cell::Missing => totals.missing += 1,
-        }
-    }
-    if totals.measured == 0 {
-        return Err("the surveys have no shared measurements");
-    }
-    Ok(totals)
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -102,23 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         totals.fill_m3, totals.cut_m3
     );
 
-    let report = json!({
-        "comparison": survey.metadata(),
-        "area_method": "absolute determinant of the projected grid transform",
-        "cell_area_m2": area,
-        "total_area_m2": survey.cells.len() as f64 * area,
-        "measured_area_m2": measured,
-        "excluded_area_m2": excluded,
-        "new_area_m2": totals.new as f64 * area,
-        "lost_area_m2": totals.lost as f64 * area,
-        "missing_both_area_m2": totals.missing as f64 * area,
-        "changed_area_m2": totals.changed as f64 * area,
-        "threshold_m": threshold_m,
-        "rule": "absolute height difference > threshold, fill for rises, cut for drops, net = fill - cut",
-        "fill_m3": totals.fill_m3,
-        "cut_m3": totals.cut_m3,
-        "net_m3": net,
-    });
+    let mut report = totals.report(area, threshold_m);
+    report["comparison"] = survey.metadata();
     let mut out = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &report)?;
     writeln!(out)?;
@@ -127,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell::*, integrate, threshold};
+    use super::{common::Cell::*, integrate, threshold};
 
     #[test]
     fn cut_and_fill_exchange_when_reversing_the_surveys() {
@@ -171,6 +104,19 @@ mod tests {
         assert_eq!(totals.cut_m3, 200.);
         for invalid in ["-1", "NaN", "inf", "five"] {
             assert!(threshold(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn detection_keeps_the_entire_height_above_a_threshold() {
+        let totals = integrate(&[Measured(1.), Measured(0.2), Lost], 100., 0.2).unwrap();
+        let report = totals.report(100., 0.2);
+        assert_eq!(report["fill_m3"], 100.);
+        assert_eq!(report["changed_area_m2"], 100.);
+        assert_eq!(report["measured_area_m2"], 200.);
+        assert_eq!(report["excluded_area_m2"], 100.);
+        for threshold in [f64::NAN, f64::INFINITY, -1.] {
+            assert!(integrate(&[Measured(1.)], 100., threshold).is_err());
         }
     }
 

@@ -1,8 +1,21 @@
-use super::*;
+use super::{Result, common::Cell, export, regions::Point};
 use Cell::{Lost, Measured as M, Missing, New};
+use grid62::MosaicGrid;
+use serde_json::{Value, json};
+use std::io;
 
 fn map(grid: &MosaicGrid, cells: &[Cell], threshold: f64) -> Result<Value> {
-    export(grid, cells, 100., threshold, &mut io::sink())
+    let mut bytes = Vec::new();
+    export(
+        grid,
+        cells,
+        100.,
+        threshold,
+        &mut io::sink(),
+        &mut bytes,
+        &Value::Null,
+    )?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[test]
@@ -94,5 +107,16 @@ fn crossing_the_date_line_splits_only_the_geometry() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn southern_cells_use_standard_false_northing() -> Result<()> {
+    let grid = MosaicGrid::new(32757, [10., 0., 317_200., 0., -10., 7_759_890.], [1, 1])?;
+    let result = map(&grid, &[M(1.)], 0.)?;
+    let [west, south, east, north]: [f64; 4] =
+        serde_json::from_value(result["regions"][0]["bbox"].clone())?;
+    assert!(west < 157.25 && 157.25 < east);
+    assert!(south < -20.25 && -20.25 < north);
     Ok(())
 }

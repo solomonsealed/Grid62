@@ -11,7 +11,10 @@ use tiff::{
     tags::Tag,
 };
 
-use crate::{Cell, Comparison, Result};
+use crate::{
+    Result,
+    common::{Cell, Comparison},
+};
 
 pub fn code(cell: Cell) -> u8 {
     match cell {
@@ -75,6 +78,9 @@ pub fn write(dir: &Path, comparison: &Comparison) -> Result<()> {
             _ => f32::NAN,
         })
         .collect();
+    if dz.iter().any(|v| v.is_infinite()) {
+        return Err("elevation difference exceeds float32 GeoTIFF range".into());
+    }
     let flags: Vec<_> = comparison.cells.iter().copied().map(code).collect();
     change.write_data(&dz)?;
     coverage.write_data(&flags)?;
