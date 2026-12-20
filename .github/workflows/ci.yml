@@ -19,6 +19,7 @@ jobs:
       - run: cargo +stable test --locked --all-features
       - run: cargo +stable test --locked --manifest-path interop/Cargo.toml --target-dir target
       - run: cargo +stable run --locked --example seattle
+      - run: cargo +stable test --locked --all-features --example survey
       - run: cargo +stable doc --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings

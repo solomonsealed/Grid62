@@ -29,6 +29,18 @@ and corrects one cell. It needs no survey files or cloud credentials.
 Zone 10, 228 × 225 cells. Northwest cell changed from 42 m to 42.5 m.
 ```
 
+## Cross a zone boundary with real terrain
+
+The [Sierra Nevada example](examples/survey/README.md) imports a small
+[USGS elevation model](https://www.usgs.gov/3d-elevation-program) into
+a local Icechunk repository. The boundary between zones 10 and 11 runs
+down the centre of this hillshade. Both halves come from one snapshot.
+
+![Shaded relief of the Sierra Nevada spanning UTM zones 10 and 11 at 120°W](docs/sierra.jpg)
+
+The example builds coarser views, raises one 50 m cell by half a metre
+and reads the original height back from the earlier snapshot.
+
 ## Use an Icechunk repository
 
 Grid62 is in development. To try it from another Rust project, add this
