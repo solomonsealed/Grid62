@@ -61,20 +61,21 @@ async fn mean_weights_valid_quadrants_equally_despite_uneven_coverage() -> Resul
     world.create_layer("height", M100, "m").await?;
     let zone = Zone::new(10)?;
     let fine = Window::new(zone, M100, 0, 0, 10, 10)?;
-    let mut cells = [f32::NAN; 100];
+    let mut rows = [[f32::NAN; 10]; 10];
     // Northwest barely qualifies with 13 measured zeros. Northeast is full.
-    cells[..5].fill(0.);
-    cells[10..15].fill(0.);
-    cells[20..23].fill(0.);
-    for row in cells.chunks_exact_mut(10).take(5) {
+    rows[0][..5].fill(0.);
+    rows[1][..5].fill(0.);
+    rows[2][..3].fill(0.);
+    for row in &mut rows[..5] {
         row[5..].fill(10.);
     }
+    let cells = rows.as_flattened();
     let observed = cells.iter().copied().filter(|v| !v.is_nan());
     let count = observed.clone().count();
     assert_eq!(count, 38);
     assert_eq!(observed.sum::<f32>() / count as f32, 250. / 38.);
 
-    world.write("height", fine, &cells).await?;
+    world.write("height", fine, cells).await?;
     let id = world.rebuild_overviews("height", Reduction::Mean).await?;
     let middle = Window::new(zone, M500, 0, 0, 2, 2)?;
     let quadrants = world.read_overview_at(&id, "height", middle).await?;
