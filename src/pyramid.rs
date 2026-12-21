@@ -205,9 +205,17 @@ impl World {
             }
             Err(e) => return Err(e.into()),
         };
-        // Both /layers/{layer} and /{zone}/{layer}/... have the layer name
-        // as their second component. Other layers can change independently.
-        let belongs = |path: &Path| path.buf().as_str().split('/').nth(2) == Some(layer);
+        // Applications may also store groups like /app/height in this repository.
+        // Only /layers/{layer} and /{zone}/{layer} belong to the raster.
+        let mut roots = BTreeSet::from(["layers".to_owned()]);
+        for id in 1..=62 {
+            roots.insert(Zone::new(id)?.to_string());
+        }
+        let belongs = |path: &Path| {
+            let mut parts = path.buf().as_str().split('/').skip(1);
+            let root = parts.next().unwrap_or_default();
+            parts.next() == Some(layer) && roots.contains(root)
+        };
         if !diff.moved_nodes.is_empty()
             || diff
                 .new_groups
