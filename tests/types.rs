@@ -85,6 +85,56 @@ async fn integer_codes_and_fill_round_trip_across_chunks() -> Result<()> {
 }
 
 #[tokio::test]
+async fn sampled_integer_edits_keep_neighbours_and_delete_the_last_value() -> Result<()> {
+    let world = world().await?;
+    let level = Level::M100;
+    world
+        .create_layer_with_type("cover", level, "1", DataType::UInt8)
+        .await?;
+    let pair = Window::new(Zone::new(32)?, level, 27_447, 5672, 1, 2)?;
+    let before = world.write("cover", pair, &[17., 254.]).await?;
+
+    // Only the western centre at (11.999234, 60.000417) is inside.
+    let west = [11.9992, 60.0004, 11.9993, 60.0005];
+    let zero = world
+        .write_from("cover", west, level, |_, _| Some(0.))
+        .await?;
+    assert_eq!(world.read("cover", pair).await?, [0., 254.]);
+    assert_eq!(world.read_at(&before, "cover", pair).await?, [17., 254.]);
+    assert_eq!(
+        world
+            .write_from("cover", west, level, |_, _| Some(0.))
+            .await?,
+        zero
+    );
+    for value in [255., -1., 0.5] {
+        let result = world
+            .write_from("cover", west, level, |_, _| Some(value))
+            .await;
+        assert!(matches!(result, Err(Error::InvalidValue { .. })));
+        assert_eq!(world.latest().await?, zero);
+    }
+
+    let both = [11.99, 59.995, 12.01, 60.005];
+    let cleared = world
+        .write_from("cover", both, level, |_, _| Some(f32::NAN))
+        .await?;
+    assert!(
+        !reader(&world)
+            .await?
+            .exists("32/cover/100m/cover/c/27/5")
+            .await?
+    );
+    assert_eq!(
+        world
+            .write_from("cover", both, level, |_, _| Some(f32::NAN))
+            .await?,
+        cleared
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_codes_abort_the_entire_update() -> Result<()> {
     let world = world().await?;
     let window = Window::new(Zone::new(10)?, Level::M1, 0, 0, 1, 1)?;
