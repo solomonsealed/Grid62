@@ -321,6 +321,26 @@ Edits leave old overviews available until you refresh or rebuild. Check
 `overview.source` for the exact input snapshot. The normal read, mosaic
 and write methods still use the native resolution.
 
+### How gaps affect a mean
+
+Each level gives equal weight to the valid cells in the preceding level.
+At least half of each block must be present. A measured zero counts and
+a missing value (NaN) does not.
+
+Consider a 1 km square divided into 100 m cells. Each 500 m quadrant
+needs at least 13 of its 25 cells to produce a mean.
+
+| Quadrant | Measured heights | 500 m mean |
+| --- | --- | --- |
+| Northwest | 13 at 0 m | 0 m |
+| Northeast | 25 at 10 m | 10 m |
+| Southwest and southeast | None | Missing in both |
+
+Two of four quadrants qualify, so the 1 km mean is **(0 + 10) / 2 = 5 m**.
+Only 38 of the 100 native cells were measured. Their mean is
+**250 / 38 ≈ 6.58 m**. Use native heights and survey coverage masks for
+area and volume totals.
+
 ## Measure a small update
 
 Run `cargo run --locked --example measure` to compare one-zone and overlapping
