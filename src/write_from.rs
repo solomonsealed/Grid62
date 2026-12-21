@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
@@ -11,7 +12,38 @@ use crate::{
     world::commit,
 };
 
+/// A single geographic import pinned to a writable Icechunk session.
+///
+/// Compare [`Self::base`] with the snapshot you inspected before writing.
+/// Dropping the import publishes nothing. A changed import commits against
+/// that base and propagates conflicts. A no-op returns the original base.
+pub struct Import {
+    store: Store,
+    base: SnapshotId,
+}
+
 impl World {
+    /// Open a writer on `main` so the caller can check its base before sampling.
+    ///
+    /// This does not lock the branch. Keep local filesystem writes serialized.
+    ///
+    /// ```no_run
+    /// # use grid62::{Level, SnapshotId, World};
+    /// # async fn survey(world: &World, expected: &SnapshotId) -> Result<(), Box<dyn std::error::Error>> {
+    /// let import = world.begin_import().await?;
+    /// if import.base() != expected {
+    ///     return Err("survey has changed, inspect it again".into());
+    /// }
+    /// let bounds = [11.99, 59.995, 12.01, 60.005];
+    /// import.write_from("height", bounds, Level::M100, |_, _| Some(42.)).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn begin_import(&self) -> Result<Import> {
+        let store = self.writer().await?;
+        let base = store.session().read().await.snapshot_id().clone();
+        Ok(Import { store, base })
+    }
+
     /// Write a WGS 84 source to every zone it touches, including the 5 km overlaps.
     ///
     /// Bounds are `[west, south, east, north]` in degrees. An east longitude
@@ -28,6 +60,27 @@ impl World {
         layer: &str,
         bounds: [f64; 4],
         level: Level,
+        sample: impl FnMut(f64, f64) -> Option<f32>,
+    ) -> Result<SnapshotId> {
+        self.begin_import()
+            .await?
+            .write_from(layer, bounds, level, sample)
+            .await
+    }
+}
+
+impl Import {
+    /// The snapshot this writer opened, even if `main` has since advanced.
+    pub fn base(&self) -> &SnapshotId {
+        &self.base
+    }
+
+    /// Perform [`World::write_from`] on the session opened by [`World::begin_import`].
+    pub async fn write_from(
+        self,
+        layer: &str,
+        bounds: [f64; 4],
+        level: Level,
         mut sample: impl FnMut(f64, f64) -> Option<f32>,
     ) -> Result<SnapshotId> {
         self.write_sampled(layer, bounds, level, Some(1 << 28), |lon, lat| {
@@ -39,7 +92,7 @@ impl World {
     // The eager callback has a total work limit. A streaming source opts into
     // walking larger extents with exactly the same chunk-sized destination tiles.
     pub(crate) async fn write_sampled(
-        &self,
+        self,
         layer: &str,
         bounds: [f64; 4],
         level: Level,
@@ -63,7 +116,7 @@ impl World {
             }
         }
 
-        let store = self.writer().await?;
+        let store = self.store;
         let geographic =
             Proj::from_proj_string("+proj=longlat +datum=WGS84").map_err(GridError::from)?;
         for w in windows {

@@ -9,7 +9,7 @@ use std::{
 mod info;
 mod utm;
 
-use crate::{Level, SnapshotId, World};
+use crate::{Import, Level, SnapshotId, World};
 pub use info::GeoTiffInfo;
 use utm::Utm;
 
@@ -320,6 +320,23 @@ impl World {
     /// ```
     pub async fn write_geotiff_with_policy(
         &self,
+        layer: &str,
+        level: Level,
+        source: &mut GeoTiffReader<impl Read + Seek>,
+        policy: NoDataPolicy,
+    ) -> crate::Result<SnapshotId> {
+        self.begin_import()
+            .await?
+            .write_geotiff_with_policy(layer, level, source, policy)
+            .await
+    }
+}
+
+impl Import {
+    /// Perform [`World::write_geotiff_with_policy`] on the session opened by
+    /// [`World::begin_import`]. The missing pixel policy and cache limits are unchanged.
+    pub async fn write_geotiff_with_policy(
+        self,
         layer: &str,
         level: Level,
         source: &mut GeoTiffReader<impl Read + Seek>,

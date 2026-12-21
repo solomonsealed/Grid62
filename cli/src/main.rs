@@ -24,7 +24,7 @@ use std::{
 };
 
 use grid62::{
-    GeoTiff, GeoTiffReader, Level, NoDataPolicy, SnapshotId, World,
+    GeoTiff, GeoTiffReader, Import, Level, NoDataPolicy, SnapshotId, World,
     icechunk::{self, Repository, format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
@@ -125,6 +125,24 @@ async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Leve
     Ok((size, units.to_owned()))
 }
 
+fn check_expected(expected: &SnapshotId, actual: &SnapshotId) -> Result<()> {
+    if actual != expected {
+        return Err(
+            format!("main is at {actual}, run grid62 inspect before retrying this import").into(),
+        );
+    }
+    Ok(())
+}
+
+// Preparing a GeoTIFF can take time. Check the actual session before staging
+// pixels and report its base even when the survey leaves the layer unchanged.
+async fn checked_import(world: &World, expected: &SnapshotId) -> Result<(Import, SnapshotId)> {
+    let writer = world.begin_import().await?;
+    check_expected(expected, writer.base())?;
+    let previous = writer.base().clone();
+    Ok((writer, previous))
+}
+
 #[derive(Serialize)]
 struct Raster<'a> {
     snapshot: String,
@@ -222,25 +240,22 @@ async fn run(args: &[&str]) -> Result<Value> {
             options @ ..,
         ] => {
             let world = open(dir).await?;
-            let before = world.latest().await?;
-            if id(expected)? != before {
-                return Err(format!(
-                    "main is at {before}, run grid62 inspect before retrying this import"
-                )
-                .into());
-            }
-            let (size, _) = layer(&world, &before, name).await?;
+            let expected = id(expected)?;
+            check_expected(&expected, &world.latest().await?)?;
+            let (size, _) = layer(&world, &expected, name).await?;
             let file = File::open(input).map_err(|e| format!("cannot open {input:?} ({e})"))?;
             let reader = BufReader::new(file);
-            let snapshot = match options {
+            let (previous, snapshot) = match options {
                 [] => {
                     let raster = GeoTiff::read(reader)
                         .map_err(|e| format!("cannot import {input:?} ({e})"))?;
-                    world
+                    let (writer, previous) = checked_import(&world, &expected).await?;
+                    let snapshot = writer
                         .write_from(name, raster.bounds(), size, |lon, lat| {
                             raster.sample(lon, lat)
                         })
-                        .await?
+                        .await?;
+                    (previous, snapshot)
                 }
                 ["--stream", bytes, policy @ ..] => {
                     let policy = match policy {
@@ -250,14 +265,16 @@ async fn run(args: &[&str]) -> Result<Value> {
                     };
                     let mut raster = GeoTiffReader::new(reader, bytes.parse()?)
                         .map_err(|e| format!("cannot import {input:?} ({e})"))?;
-                    world
+                    let (writer, previous) = checked_import(&world, &expected).await?;
+                    let snapshot = writer
                         .write_geotiff_with_policy(name, size, &mut raster, policy)
-                        .await?
+                        .await?;
+                    (previous, snapshot)
                 }
                 _ => return Err(USAGE.into()),
             };
             Ok(
-                json!({"snapshot": snapshot.to_string(), "previous": before.to_string(), "layer": name}),
+                json!({"snapshot": snapshot.to_string(), "previous": previous.to_string(), "layer": name}),
             )
         }
         [
@@ -321,5 +338,28 @@ async fn main() -> ExitCode {
             eprintln!("grid62 failed with {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn import_rechecks_the_writer_after_main_moves() -> Result<()> {
+        let store = icechunk::new_in_memory_storage().await?;
+        let repo = Repository::create(None, store, Default::default(), None, true).await?;
+        let world = World::create(repo).await?;
+        let expected = world.create_layer("height", Level::M10, "m").await?;
+        check_expected(&expected, &world.latest().await?)?;
+
+        // Simulate another commit while the CLI prepares its input.
+        let newer = world.create_layer("depth", Level::M10, "m").await?;
+        let Err(error) = checked_import(&world, &expected).await else {
+            panic!("accepted an import based on an unexpected snapshot");
+        };
+        assert!(error.to_string().contains(&format!("main is at {newer}")));
+        assert_eq!(world.latest().await?, newer);
+        Ok(())
     }
 }
