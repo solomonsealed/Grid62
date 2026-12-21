@@ -43,8 +43,8 @@ The [fixture](../../shared/comparison/fixture.rs) samples each zone
 independently, including overlap. It explicitly clears lost observations
 with NaN. A patch that skips a missing sample would leave a previous height
 in place. The CLI and the [example reader](common.rs) use the same
-[sampler](../../shared/comparison/sample.rs). It calls `mosaic_on_at`
-twice on the same EPSG:32632 grid, whose northwest corner is
+[sampler](../../shared/comparison/sample.rs). It builds one `MosaicPlan`
+for both snapshots on an EPSG:32632 grid whose northwest corner is
 (833820, 300) m. Each output centre takes its nearest native value in the
 primary zone. For example, two adjacent centres at 833975 and 833985 m
 easting both rose by 2 m in row 6. They lie on opposite sides of 12°E.
@@ -52,6 +52,35 @@ easting both rose by 2 m in row 6. They lie on opposite sides of 12°E.
 Run `cargo test --locked --features geotiff --example terrain` to check
 the snapshot order, coverage, TIFF tags, sample values and exact SVG output.
 New runs use different snapshot IDs and reproduce the same map.
+
+## How much projection work is shared?
+
+The comparison projects each centre once and reuses its source address for
+both snapshots. Footprints and sites use the same geographic coordinates.
+Region export caches corners only when the grid has at most 65,536 cells
+and the selected cells would visit more corners than the grid has vertices.
+
+For a larger check, we compared two 256 × 256 surveys on a 1 m EPSG:32632
+grid starting at (500000, 256) m. The first survey measured zero everywhere.
+The second raised the main diagonal by 1 m (sparse) or raised every cell by
+1 m (dense). The masked case applied a western half footprint to the dense
+second survey. All three output directories matched the original byte for
+byte using the same snapshot IDs.
+
+| Case | Setup and sampling (ms) | Corner projections | Region export (ms) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse | 329 → 188 | 1,024 → 1,024 | 12 → 12 | 26,544 → 27,460 |
+| Masked | 378 → 220 | 131,072 → 33,153 | 875 → 846 | 29,100 → 27,392 |
+| Dense | 332 → 191 | 262,144 → 66,049 | 1,750 → 1,687 | 28,272 → 27,164 |
+
+Each pair shows the original implementation (`142d26c`) and the shared
+plan in one local run per case with Rust 1.93.1, optimisations off, one
+worker and a filesystem store. We timed setup from mask parsing through
+cell classification, and timed region export including GeoJSON encoding.
+We counted calls inside the corner projection and measured process peak
+RSS with `/usr/bin/time`. Timings and memory vary across runs. For dense
+changes, writing the individual cell geometries still takes most of the
+time.
 
 ## Measure cut and fill
 

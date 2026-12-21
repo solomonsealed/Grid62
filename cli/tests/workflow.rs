@@ -387,6 +387,17 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
 
 // Two rows of 10 m PixelIsArea cells at (500000, 100) in EPSG:32632.
 fn flat_survey(cli: &Scratch, name: &str, cols: u32, height: f32) -> Result<()> {
+    flat_survey_at(cli, name, cols, height, 32632, [500000., 100.])
+}
+
+fn flat_survey_at(
+    cli: &Scratch,
+    name: &str,
+    cols: u32,
+    height: f32,
+    epsg: u16,
+    [west, north]: [f64; 2],
+) -> Result<()> {
     use tiff::{
         encoder::{TiffEncoder, colortype::Gray32Float},
         tags::Tag,
@@ -394,17 +405,91 @@ fn flat_survey(cli: &Scratch, name: &str, cols: u32, height: f32) -> Result<()> 
     let mut encoder = TiffEncoder::new(fs::File::create(cli.0.join(name))?)?;
     let mut image = encoder.new_image::<Gray32Float>(cols, 2)?;
     let keys = [
-        1_u16, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32632, 3076, 0, 1, 9001,
+        1_u16, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, epsg, 3076, 0, 1, 9001,
     ];
     let tags = image.encoder();
     tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
     tags.write_tag(Tag::ModelPixelScaleTag, &[10_f64, 10., 0.][..])?;
-    tags.write_tag(
-        Tag::ModelTiepointTag,
-        &[0_f64, 0., 0., 500000., 100., 0.][..],
-    )?;
+    tags.write_tag(Tag::ModelTiepointTag, &[0_f64, 0., 0., west, north, 0.][..])?;
     image.write_data(&vec![height; 2 * cols as usize])?;
     Ok(())
+}
+
+#[test]
+fn southern_date_line_footprint_and_site_share_the_same_centres() -> Result<()> {
+    use tiff::decoder::{Decoder, DecodingResult};
+
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |height, previous: &Value| -> Result<Value> {
+        flat_survey_at(&cli, "flight.tif", 4, height, 32760, [833_960., 9_999_910.])?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            "flight.tif",
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let before = import(0., &layer)?;
+    let after = import(1., &before)?;
+    let grid = json!({"epsg":32760, "west":833960, "north":9999910,
+        "cell_size_m":10, "rows":2, "cols":4});
+    fs::write(cli.0.join("grid.json"), grid.to_string())?;
+
+    // Only the middle two centres in the first row lie inside. One falls
+    // in zone 60 and one in zone 1, 95 m south of the equator.
+    fs::write(
+        cli.0.join("strip.geojson"),
+        br#"{"type":"FeatureCollection","features":[{"type":"Feature","id":"strip","properties":null,
+        "geometry":{"type":"Polygon","coordinates":[[
+        [179.99992,-0.0009],[-179.99992,-0.0009],[-179.99992,-0.0008],
+        [179.99992,-0.0008],[179.99992,-0.0009]]]}}]}"#,
+    )?;
+    let compare = |input: &str, footprint: &str, sites: &str, output: &str| {
+        cli.success(&[
+            "compare",
+            "repo",
+            "height",
+            before["snapshot"].as_str().unwrap(),
+            after["snapshot"].as_str().unwrap(),
+            input,
+            output,
+            "--after-footprint",
+            footprint,
+            "--sites",
+            sites,
+        ])
+    };
+    let report = compare("grid.json", "strip.geojson", "strip.geojson", "out")?;
+    assert_eq!(report["measured_area_m2"], 200.);
+    assert_eq!(report["net_m3"], 200.);
+    let sites = cli.raster("out/sites.json")?;
+    assert_eq!(sites["sites"][0]["inside_cells"], 2);
+    assert_eq!(sites["sites"][0]["volumes"]["net_m3"], report["net_m3"]);
+    let mut decoder = Decoder::new(fs::File::open(cli.0.join("out/coverage.tif"))?)?;
+    let DecodingResult::U8(codes) = decoder.read_image()? else {
+        panic!()
+    };
+    assert_eq!(codes, [2, 0, 0, 2, 2, 2, 2, 2]);
+    let regions = cli.raster("out/regions.geojson")?;
+    assert_eq!(regions["regions"][0]["area_m2"], 200.);
+    // The western cell straddles 180°. Its two polygons count only once.
+    let features = regions["features"].as_array().unwrap();
+    assert_eq!(features.len(), 2);
+    assert_eq!(features[0]["id"], 1);
+    let polygons = features[0]["geometry"]["coordinates"].as_array().unwrap();
+    assert_eq!(polygons.len(), 2);
+    assert_eq!(features[1]["id"], 2);
+    compare(
+        "out/request.json",
+        "out/after-footprint.geojson",
+        "out/sites.geojson",
+        "replay",
+    )?;
+    cli.check_replay("out", "replay")
 }
 
 #[test]
