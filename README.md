@@ -31,11 +31,11 @@ you can reopen the exact elevations it used, even after the next survey.
 With Rust 1.93 or later, add Grid62 to your project.
 
 ```sh
-cargo add grid62@0.1.0
+cargo add grid62@0.1.1
 ```
 
 For GeoTIFF imports, add `--features geotiff`. See the
-[Rust API documentation](https://docs.rs/grid62/0.1.0/grid62/).
+[Rust API documentation](https://docs.rs/grid62/0.1.1/grid62/).
 
 From a checkout of this repository, run the [Seattle example](examples/seattle.rs).
 
@@ -155,9 +155,9 @@ or Geography Art repositories.
 
 ## Draw a road across a zone boundary
 
-In a source checkout, build one projector from the window's zone. This road
-crosses 12°E into zone 33. Both vertices stay in zone 32 coordinates so the
-line follows the raster through the overlap.
+Build one projector from the window's zone. This road crosses 12°E into
+zone 33. Both vertices stay in zone 32 coordinates so the line follows
+the raster through the overlap.
 
 ```rust
 use grid62::Window;
