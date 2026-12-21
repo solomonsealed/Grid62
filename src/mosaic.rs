@@ -272,20 +272,40 @@ fn source_cell(
     level: Level,
     lon: f64,
     lat: f64,
-) -> Result<(Zone, usize, usize)> {
+) -> std::result::Result<(Zone, usize, usize), GridError> {
     let zone = Zone::at(lon, lat)?;
     let projection = match projections.entry(zone) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => entry.insert(zone.projection()?),
     };
-    let (x, y) = transform_xy(geographic, projection, lon.to_radians(), lat.to_radians())
-        .map_err(GridError::from)?;
+    let (x, y) = transform_xy(geographic, projection, lon.to_radians(), lat.to_radians())?;
     let [size, _, west, _, _, north] = zone.transform(level);
     let row = ((north - y) / size).floor();
     let col = ((x - west) / size).floor();
     let [rows, cols] = zone.shape(level);
     if !(0.0..rows as f64).contains(&row) || !(0.0..cols as f64).contains(&col) {
-        return Err(GridError::InvalidPoint.into());
+        return Err(GridError::InvalidPoint);
     }
     Ok((zone, row as usize, col as usize))
+}
+
+impl crate::Window {
+    /// Select the single native cell containing a WGS 84 point in degrees.
+    ///
+    /// As in [`World::mosaic_on_at`], longitude wraps at the date line and the
+    /// primary zone owns an overlap. Reuse this window for snapshots and
+    /// layers at the same resolution.
+    ///
+    /// ```
+    /// # use grid62::{Level, Window};
+    /// let cell = Window::at_point(9.00005, 0.0005, Level::M10)?;
+    /// assert_eq!((cell.row(), cell.col()), (939_994, 40_000));
+    /// # Ok::<(), grid62::GridError>(())
+    /// ```
+    pub fn at_point(lon: f64, lat: f64, level: Level) -> std::result::Result<Self, GridError> {
+        let geographic = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
+        let (zone, row, col) =
+            source_cell(&geographic, &mut HashMap::new(), level, wrap(lon), lat)?;
+        Self::new(zone, level, row, col, 1, 1)
+    }
 }

@@ -6,8 +6,22 @@ async fn trace_pinned_publications() -> Result<()> {
     let repo = Repository::create(None, storage, Default::default(), None, true).await?;
     let world = World::create(repo).await?;
     let mut input = seed(&world).await?;
+    input["sources"][1]["notes"] = json!("x".repeat(16_384));
     let report = trace(&world, &input, &DEMO).await?;
-    let rows = report["samples"].as_array().unwrap();
+    // Both appearances of survey B borrow the same complete manifest record.
+    for i in [1, 4] {
+        assert!(std::ptr::eq(
+            report.samples[i].source.unwrap(),
+            &input["sources"][1]
+        ));
+    }
+    // The old JSON writer sorted object keys. Preserve that order on disk.
+    let value = serde_json::to_value(&report)?;
+    assert_eq!(
+        serde_json::to_vec_pretty(&report)?,
+        serde_json::to_vec_pretty(&value)?
+    );
+    let rows = value["samples"].as_array().unwrap();
     assert_eq!(rows.len(), 8);
     assert_eq!(rows[0]["height_m"], 0.);
     assert_eq!(rows[0]["source_key"], 0);
@@ -16,6 +30,7 @@ async fn trace_pinned_publications() -> Result<()> {
     assert_eq!(rows[3]["source"]["revision"], 2);
     assert_eq!(rows[3]["source"]["acquired"], rows[2]["source"]["acquired"]);
     assert_eq!(rows[4]["source"], rows[1]["source"]);
+    assert_eq!(rows[4]["source"], input["sources"][1]);
     assert_eq!(rows[5]["change"], "coverage_lost");
     assert!(rows[5]["source"].is_null() && rows[5]["height_m"].is_null());
     assert_eq!(rows[6]["change"], "coverage_gained");
@@ -34,15 +49,24 @@ async fn trace_pinned_publications() -> Result<()> {
         ..DEMO
     };
     let single = trace(&world, &input, &day).await?;
-    assert_eq!(single["samples"].as_array().unwrap().len(), 1);
-    assert_eq!(single["samples"][0]["published"], "2024-05-18");
-    assert!(single["samples"][0]["delta_m"].is_null());
+    assert_eq!(single.samples.len(), 1);
+    assert_eq!(single.samples[0].published, "2024-05-18");
+    assert!(single.samples[0].delta_m.is_none());
     assert!(!chart::render(&single).contains("NaN"));
     let outside = Query { lon: 9.1, ..day };
     let empty = trace(&world, &input, &outside).await?;
-    assert_eq!(empty["samples"][0]["change"], "missing");
+    assert_eq!(empty.samples[0].change, "missing");
     assert!(!chart::render(&empty).contains("<circle"));
 
+    input["sources"][3]["acquired"] = json!("2024-06-01");
+    assert!(
+        trace(&world, &input, &day)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("acquired after publication")
+    );
+    input["sources"][3]["acquired"] = json!("2024-05-02");
     input["snapshots"][7]["snapshot"] = json!(later.to_string());
     assert!(
         trace(&world, &input, &DEMO)
@@ -63,10 +87,43 @@ async fn trace_pinned_publications() -> Result<()> {
     assert!(manifest::load(&input, &day).is_err());
     input.as_object_mut().unwrap().remove("source_layer");
     let plain = trace(&world, &input, &day).await?;
-    assert_eq!(plain["samples"][0]["height_m"], 3.);
-    assert!(plain["samples"][0]["source"].is_null());
+    assert_eq!(plain.samples[0].height_m, Some(3.));
+    assert!(plain.samples[0].source.is_none());
 
     input["snapshots"].as_array_mut().unwrap().swap(0, 1);
     assert!(manifest::load(&input, &day).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn height_only_history_at_caps_and_the_date_line() -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    world.create_layer("height", Level::Km1, "m").await?;
+    // Projected controls from tests/projector.rs and tests/mosaic.rs.
+    for (zone, row, col, value) in [
+        (61, 2537, 2116, 1.),
+        (62, 1493, 1446, 2.),
+        (1, 9399, 66, 0.),
+    ] {
+        let cell = Window::new(Zone::new(zone)?, Level::Km1, row, col, 1, 1)?;
+        world.write("height", cell, &[value]).await?;
+    }
+    let input = json!({
+        "layer": "height", "vertical_reference": "Synthetic",
+        "snapshots": [{"published": "2024-01-01", "event": "survey", "snapshot": world.latest().await?.to_string()}]
+    });
+    for (lon, lat, zone, value) in [
+        (12.25, 85.05, "upsn", 1.),
+        (-47.5, -83.25, "upss", 2.),
+        (180., 0.0005, "01", 0.),
+    ] {
+        let query = Query { lon, lat, ..DEMO };
+        let report = trace(&world, &input, &query).await?;
+        assert_eq!(report.zone, zone);
+        assert_eq!(report.samples[0].height_m, Some(value));
+        assert!(report.samples[0].source.is_none());
+    }
     Ok(())
 }

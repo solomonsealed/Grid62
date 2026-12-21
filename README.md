@@ -193,6 +193,9 @@ cargo run --locked --example history -- demo my-history
 
 Open `my-history/history.svg` in a browser. The JSON beside it records the
 source, revision, acquisition date and snapshot for each observation.
+In Rust, `Window::at_point(lon, lat, level)?` selects one cell in the
+point's primary zone. Reuse it with `World::read_at` across snapshots at
+the same native resolution.
 
 ## Map a survey correction
 

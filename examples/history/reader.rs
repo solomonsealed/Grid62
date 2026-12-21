@@ -8,10 +8,16 @@ mod manifest;
 #[path = "tests.rs"]
 mod tests;
 
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+    sync::Arc,
+};
 
-use grid62::{DataType, Level, MosaicGrid, Patch, SnapshotId, Window, World, Zone, icechunk};
+use grid62::{DataType, Level, Patch, SnapshotId, Window, World, Zone, icechunk};
 use icechunk::{Repository, Store, repository::VersionInfo};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -22,6 +28,34 @@ struct Query<'a> {
     lat: f64,
     from: &'a str,
     to: &'a str,
+}
+
+// Keep the original JSON field order for byte-for-byte replay. Borrow source
+// records so a survey chosen many times is stored once in the manifest.
+#[derive(Debug, PartialEq, Serialize)]
+struct Report<'a> {
+    from: &'a str,
+    latitude: f64,
+    layer: &'a str,
+    longitude: f64,
+    native: String,
+    samples: Vec<Sample<'a>>,
+    source_layer: Option<&'a str>,
+    to: &'a str,
+    vertical_reference: &'a str,
+    zone: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Sample<'a> {
+    change: &'static str,
+    delta_m: Option<f64>,
+    event: &'a str,
+    height_m: Option<f64>,
+    published: &'a str,
+    snapshot: String,
+    source: Option<&'a Value>,
+    source_key: Option<u8>,
 }
 
 const DEMO: Query<'static> = Query {
@@ -81,8 +115,13 @@ async fn seed(world: &World) -> Result<Value> {
     }))
 }
 
-// Resolve both catalog entries in the same pinned session.
-async fn native(world: &World, id: &SnapshotId, layer: &str, keys: Option<&str>) -> Result<Level> {
+// Pin each publication once for both catalog entries and both value reads.
+async fn publication(
+    world: &World,
+    id: &SnapshotId,
+    layer: &str,
+    keys: Option<&str>,
+) -> Result<(Store, Level)> {
     let version = VersionInfo::SnapshotId(id.clone());
     let session = world.repository().readonly_session(&version).await?;
     let store = Store::from_session(Arc::new(RwLock::new(session))).await;
@@ -101,30 +140,24 @@ async fn native(world: &World, id: &SnapshotId, layer: &str, keys: Option<&str>)
             );
         }
     }
-    Ok(elevation.native)
+    Ok((store, elevation.native))
 }
 
-async fn trace(world: &World, input: &Value, q: &Query<'_>) -> Result<Value> {
+async fn trace<'a>(world: &World, input: &'a Value, q: &Query<'a>) -> Result<Report<'a>> {
     let catalog = manifest::load(input, q)?;
     let zone = Zone::at(q.lon, q.lat)?;
-    // Only the centre is sampled. A tiny symmetric affine keeps the extent
-    // within geographic bounds even at a pole (at f64 precision).
-    let half = f64::EPSILON;
-    let grid = MosaicGrid::new(
-        4326,
-        [2. * half, 0., q.lon - half, 0., -2. * half, q.lat + half],
-        [1, 1],
-    )?;
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(catalog.entries.len());
     let mut previous = None;
-    let mut level = None;
+    let mut address: Option<Window> = None;
     for entry in &catalog.entries {
         let id = &entry.id;
-        let native = native(world, id, catalog.layer, catalog.keys).await?;
-        if level.replace(native).is_some_and(|old| old != native) {
-            return Err(format!("native resolution changed at {id}").into());
-        }
-        let value = world.mosaic_on_at(id, catalog.layer, native, &grid).await?[0];
+        let (store, native) = publication(world, id, catalog.layer, catalog.keys).await?;
+        let cell = match address {
+            None => *address.insert(Window::at_point(q.lon, q.lat, native)?),
+            Some(cell) if cell.level() == native => cell,
+            Some(_) => return Err(format!("native resolution changed at {id}").into()),
+        };
+        let value = World::read_in(&store, catalog.layer, cell).await?[0];
         if value.is_infinite() {
             return Err(format!("infinite elevation at {id}").into());
         }
@@ -132,7 +165,7 @@ async fn trace(world: &World, input: &Value, q: &Query<'_>) -> Result<Value> {
         let mut key = None;
         let mut source = None;
         if let Some(name) = catalog.keys {
-            let code = world.mosaic_on_at(id, name, native, &grid).await?[0];
+            let code = World::read_in(&store, name, cell).await?[0];
             if code.is_nan() != value.is_nan() {
                 return Err(format!("height and source coverage differ at {id}").into());
             }
@@ -158,17 +191,30 @@ async fn trace(world: &World, input: &Value, q: &Query<'_>) -> Result<Value> {
             (Some(a), Some(b)) if b < a => "lower",
             _ => "unchanged",
         };
-        rows.push(json!({
-            "snapshot":id.to_string(), "published":entry.published, "event":entry.event,
-            "height_m":height, "delta_m":delta, "change":change, "source_key":key, "source":source
-        }));
+        rows.push(Sample {
+            snapshot: id.to_string(),
+            published: entry.published,
+            event: entry.event,
+            height_m: height,
+            delta_m: delta,
+            change,
+            source_key: key,
+            source,
+        });
         previous = height;
     }
-    Ok(json!({
-        "longitude":q.lon, "latitude":q.lat, "zone":zone.to_string(),
-        "from":q.from, "to":q.to, "layer":catalog.layer, "source_layer":catalog.keys,
-        "vertical_reference":catalog.reference, "native":level.unwrap().to_string(), "samples":rows
-    }))
+    Ok(Report {
+        longitude: q.lon,
+        latitude: q.lat,
+        zone: zone.to_string(),
+        from: q.from,
+        to: q.to,
+        layer: catalog.layer,
+        source_layer: catalog.keys,
+        vertical_reference: catalog.reference,
+        native: address.unwrap().level().to_string(),
+        samples: rows,
+    })
 }
 
 fn create_output(dir: &str) -> Result<&Path> {
@@ -178,13 +224,14 @@ fn create_output(dir: &str) -> Result<&Path> {
 }
 
 pub(crate) async fn run<'a>(args: &[&'a str]) -> Result<(&'a Path, Value)> {
+    let input;
     let (output, report) = match args {
         ["demo", dir] => {
             let root = create_output(dir)?;
             let storage = icechunk::new_local_filesystem_storage(&root.join("icechunk")).await?;
             let repo = Repository::create(None, storage, Default::default(), None, true).await?;
             let world = World::create(repo).await?;
-            let input = seed(&world).await?;
+            input = seed(&world).await?;
             fs::write(
                 root.join("manifest.json"),
                 serde_json::to_vec_pretty(&input)?,
@@ -202,7 +249,7 @@ pub(crate) async fn run<'a>(args: &[&'a str]) -> Result<(&'a Path, Value)> {
                 from,
                 to,
             };
-            let input = serde_json::from_slice(&fs::read(file)?)?;
+            input = serde_json::from_slice(&fs::read(file)?)?;
             let storage = icechunk::new_local_filesystem_storage(path).await?;
             let world =
                 World::open(Repository::open(None, storage, Default::default()).await?).await?;
@@ -215,10 +262,15 @@ pub(crate) async fn run<'a>(args: &[&'a str]) -> Result<(&'a Path, Value)> {
             );
         }
     };
-    fs::write(
-        output.join("history.json"),
-        serde_json::to_vec_pretty(&report)?,
-    )?;
+    let mut json = BufWriter::new(fs::File::create(output.join("history.json"))?);
+    serde_json::to_writer_pretty(&mut json, &report)?;
+    json.flush()?;
     fs::write(output.join("history.svg"), chart::render(&report))?;
-    Ok((output, report))
+    let last = report.samples.last().ok_or("empty history")?;
+    let summary = json!({
+        "output": output, "sample_count": report.samples.len(),
+        "snapshot": last.snapshot, "published": last.published,
+        "height_m": last.height_m, "source_key": last.source_key
+    });
+    Ok((output, summary))
 }

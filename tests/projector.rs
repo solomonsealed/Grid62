@@ -1,6 +1,32 @@
 //! Project WGS 84 vertices in the coordinates of one selected window.
 
-use grid62::{GridError, Projector, Window, Zone};
+use grid62::{GridError, Level, Projector, Window, Zone};
+
+#[test]
+fn point_windows_follow_primary_zone_boundaries() -> Result<(), GridError> {
+    let level = Level::Km1;
+    // Exactly 12°E belongs to zone 33, even though zone 32 covers the point.
+    assert_eq!(
+        Window::at_point(12., 60., level)?,
+        Window::new(Zone::new(33)?, level, 2744, 232, 1, 1)?
+    );
+    for lon in [-180., 180., 540.] {
+        assert_eq!(
+            Window::at_point(lon, 0.0005, level)?,
+            Window::new(Zone::new(1)?, level, 9399, 66, 1, 1)?
+        );
+    }
+    for (lat, zone) in [(90., 61), (84., 61), (-80., 31), (-90., 62)] {
+        assert_eq!(Window::at_point(0., lat, level)?.zone().id(), zone);
+    }
+    for (lon, lat) in [(0., 90.01), (f64::NAN, 0.), (0., f64::INFINITY)] {
+        assert!(matches!(
+            Window::at_point(lon, lat, level),
+            Err(GridError::InvalidPoint)
+        ));
+    }
+    Ok(())
+}
 
 #[test]
 fn polyline_stays_in_the_selected_zone_across_the_overlap() -> Result<(), GridError> {

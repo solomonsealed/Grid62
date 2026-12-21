@@ -167,16 +167,8 @@ async fn run(args: &[&str]) -> Result<Value> {
     match args {
         ["demo-bundle", output] => bundle::run(Path::new(output)).await,
         ["history", options @ ..] => {
-            let (output, report) = history::run(options).await?;
-            let samples = report["samples"]
-                .as_array()
-                .ok_or("missing history samples")?;
-            let last = samples.last().ok_or("empty history")?;
-            Ok(json!({
-                "output": output, "sample_count": samples.len(),
-                "snapshot": last["snapshot"], "published": last["published"],
-                "height_m": last["height_m"], "source_key": last["source_key"]
-            }))
+            let (_, summary) = history::run(options).await?;
+            Ok(summary)
         }
         ["init", dir] => {
             fs::create_dir(dir)

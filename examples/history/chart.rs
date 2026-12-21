@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::Value;
+use super::Report;
 
 fn metres(value: f64) -> String {
     if value != 0. && !(0.01..10_000.).contains(&value.abs()) {
@@ -18,9 +18,9 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-pub(super) fn render(report: &Value) -> String {
-    let rows = report["samples"].as_array().unwrap();
-    let heights = rows.iter().filter_map(|r| r["height_m"].as_f64());
+pub(super) fn render(report: &Report<'_>) -> String {
+    let rows = &report.samples;
+    let heights = rows.iter().filter_map(|r| r.height_m);
     let low = heights.clone().reduce(f64::min).unwrap_or(0.);
     let high = heights.reduce(f64::max).unwrap_or(1.);
     let (low, high) = if high == low {
@@ -29,10 +29,10 @@ pub(super) fn render(report: &Value) -> String {
     } else {
         (low, high)
     };
-    let lon = report["longitude"].as_f64().unwrap();
-    let lat = report["latitude"].as_f64().unwrap();
-    let level = report["native"].as_str().unwrap();
-    let reference = report["vertical_reference"].as_str().unwrap();
+    let lon = report.longitude;
+    let lat = report.latitude;
+    let level = &report.native;
+    let reference = report.vertical_reference;
     let reference = if reference.chars().count() > 30 || reference.chars().any(char::is_control) {
         "Datum in history.json".to_owned()
     } else {
@@ -76,12 +76,15 @@ text {{ font: 15px system-ui, sans-serif; fill: #acc0d6 }}
     let mut last = None;
     for (i, row) in rows.iter().enumerate() {
         let x = 126. + (i as f64 + 0.5) * step;
-        let event = row["event"].as_str().unwrap();
-        let published = row["published"].as_str().unwrap();
-        let acquired = row["source"]["acquired"].as_str().unwrap_or("—");
-        let source = if let Some(key) = row["source_key"].as_u64() {
-            let name = row["source"]["survey"].as_str().unwrap();
-            let revision = &row["source"]["revision"];
+        let event = row.event;
+        let published = row.published;
+        let acquired = row
+            .source
+            .and_then(|s| s["acquired"].as_str())
+            .unwrap_or("—");
+        let source = if let Some((key, survey)) = row.source_key.zip(row.source) {
+            let name = survey["survey"].as_str().unwrap();
+            let revision = &survey["revision"];
             if name.len() <= 6
                 && !name.chars().any(char::is_control)
                 && revision.as_u64().unwrap() < 1000
@@ -94,7 +97,7 @@ text {{ font: 15px system-ui, sans-serif; fill: #acc0d6 }}
             "—".to_owned()
         };
         let label = i.is_multiple_of(every);
-        let height = row["height_m"].as_f64();
+        let height = row.height_m;
         let value = height.map(metres).unwrap_or_else(|| "No data".into());
         writeln!(out, r#"<g text-anchor="middle"><title>{published} · {event} · {value} · {source} · acquired {acquired}</title>"#).unwrap();
         if label {
