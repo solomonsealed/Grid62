@@ -125,17 +125,26 @@ impl Zone {
     /// Longitude wraps at the date line, which belongs to zone 1. Strips
     /// have uniform width even in Norway and Svalbard.
     pub fn at(lon: f64, lat: f64) -> Result<Self, GridError> {
-        if !lon.is_finite() || !(-90.0..=90.0).contains(&lat) {
-            return Err(GridError::InvalidPoint);
-        }
+        let (lon, lat) = geographic_point(lon, lat)?;
         let id = if lat >= NORTH {
             61
         } else if lat < SOUTH {
             62
         } else {
-            (31.0 + (wrap(lon) / 6.0).floor()) as u8
+            (31.0 + (lon / 6.0).floor()) as u8
         };
         Self::new(id)
+    }
+
+    /// Build a reusable WGS 84 point converter for this zone.
+    ///
+    /// Use `window.zone().projector()?` to keep all vertices in the same
+    /// coordinate system, including those in a neighbouring zone's overlap.
+    pub fn projector(self) -> Result<Projector, GridError> {
+        Ok(Projector {
+            geographic: Proj::from_proj_string("+proj=longlat +datum=WGS84")?,
+            projected: self.projection()?,
+        })
     }
 
     /// Numeric zone ID in 1..=62.
@@ -264,6 +273,67 @@ impl fmt::Display for Zone {
     }
 }
 
+/// Convert between WGS 84 degrees and projected metres in one fixed zone.
+///
+/// Construct once with [`Zone::projector`] and reuse for all points. A
+/// successful projection can fall outside the zone's array or a [`Window`].
+///
+/// ```
+/// use grid62::Zone;
+///
+/// let projector = Zone::new(32)?.projector()?;
+/// let (west, _) = projector.project(11.99, 60.0)?;
+/// let (east, north) = projector.project(12.01, 60.0)?;
+/// assert!((east - west - 1114.79).abs() < 0.01);
+/// let (lon, lat) = projector.unproject(east, north)?;
+/// assert!((lon - 12.01).abs() < 1e-8 && (lat - 60.0).abs() < 1e-8);
+/// # Ok::<(), grid62::GridError>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct Projector {
+    geographic: Proj,
+    projected: Proj,
+}
+
+impl Projector {
+    /// Project longitude and latitude in degrees to (easting, northing) in metres.
+    ///
+    /// Longitude wraps at the date line. UTM northings are negative south
+    /// of the equator. Both inputs must be finite and latitude within ±90°.
+    pub fn project(&self, lon: f64, lat: f64) -> Result<(f64, f64), GridError> {
+        let (lon, lat) = geographic_point(lon, lat)?;
+        let (x, y) = transform_xy(
+            &self.geographic,
+            &self.projected,
+            lon.to_radians(),
+            lat.to_radians(),
+        )?;
+        projected_point(x, y)
+    }
+
+    /// Convert finite easting and northing in metres to (longitude, latitude)
+    /// in degrees. Longitude is wrapped into `[-180, 180)`.
+    pub fn unproject(&self, easting: f64, northing: f64) -> Result<(f64, f64), GridError> {
+        let (x, y) = projected_point(easting, northing)?;
+        let (lon, lat) = transform_xy(&self.projected, &self.geographic, x, y)?;
+        geographic_point(lon.to_degrees(), lat.to_degrees())
+    }
+}
+
+fn geographic_point(lon: f64, lat: f64) -> Result<(f64, f64), GridError> {
+    if !lon.is_finite() || !(-90.0..=90.0).contains(&lat) {
+        return Err(GridError::InvalidPoint);
+    }
+    Ok((wrap(lon), lat))
+}
+
+fn projected_point(x: f64, y: f64) -> Result<(f64, f64), GridError> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err(GridError::InvalidPoint);
+    }
+    Ok((x, y))
+}
+
 pub(crate) fn longitude_span([west, south, east, north]: [f64; 4]) -> Result<f64, GridError> {
     let span = if east < west {
         east + 360.0 - west
@@ -355,8 +425,7 @@ impl Window {
         [west, south, east, north]: [f64; 4],
     ) -> Result<Self, GridError> {
         let span = east - west;
-        let source = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
-        let target = zone.projection()?;
+        let projector = zone.projector()?;
         let [size, _, left, _, _, top] = zone.transform(level);
         let mut x0 = f64::INFINITY;
         let mut y0 = f64::INFINITY;
@@ -373,9 +442,7 @@ impl Window {
             let mut previous: Option<(f64, f64)> = None;
             for i in 0..=128 {
                 let t = f64::from(i) / 128.0;
-                let lon = wrap(x + t * dx).to_radians();
-                let lat = (y + t * dy).to_radians();
-                let (e, n) = transform_xy(&source, &target, lon, lat)?;
+                let (e, n) = projector.project(x + t * dx, y + t * dy)?;
                 if let Some((last_e, last_n)) = previous {
                     chord = chord.max((e - last_e).hypot(n - last_n));
                 }

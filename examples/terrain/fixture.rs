@@ -1,8 +1,7 @@
 //! Two synthetic surveys near 12°E. Sample both zone copies from the same
 //! terrain, expressed on a local UTM 32N grid.
 
-use grid62::{Level, MosaicGrid, SnapshotId, World};
-use proj4rs::{Proj, adaptors::transform_xy};
+use grid62::{Level, MosaicGrid, SnapshotId, World, Zone};
 
 use crate::Result;
 
@@ -52,15 +51,15 @@ pub async fn surveys(
     grid: &MosaicGrid,
 ) -> Result<(SnapshotId, SnapshotId)> {
     world.create_layer(layer, level, "m").await?;
-    let geographic = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
-    let projected = Proj::from_proj_string("+proj=utm +zone=32 +datum=WGS84")?;
+    let projector = Zone::new(32)?.projector()?;
     let [dx, _, west, _, dy, north] = grid.transform();
     // Pad the analysis area so the nearest source centre is always inside.
     let bounds = [11.998, 0.0005, 12.002, 0.0035];
     let sample = |later| {
-        let project = (&geographic, &projected);
+        let projector = &projector;
         move |lon: f64, lat: f64| {
-            let (x, y) = transform_xy(project.0, project.1, lon.to_radians(), lat.to_radians())
+            let (x, y) = projector
+                .project(lon, lat)
                 .expect("fixture lies within the UTM 32N projection");
             let col = ((x - west) / dx).floor() as i32;
             let row = ((y - north) / dy).floor() as i32;
