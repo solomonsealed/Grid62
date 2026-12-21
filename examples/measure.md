@@ -129,3 +129,23 @@ dense and rotated grids sample the same ramp in zone 32. The empty
 global tile and 1 × 1,024 date-line strip use a 1 km layer. The refresh
 changes one of four 500 m values and checks both the new mean and the
 source snapshot. See [the workload](../src/measure.rs) for exact inputs.
+
+### Consecutive patch edits
+
+The writer groups adjacent entries in the patch slice only when every
+window fits in the same layer, zone, level and chunk. It keeps one native
+buffer (at most 4,000,000 bytes for float32), applies replacements in
+order and flushes before changing keys. A patch spanning several chunks
+runs alone. Separate calls to `World::stage` flush independently.
+
+| Eight one-cell patches | Loads | Decodes | Encodes | Metadata reads | Keys |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One populated chunk, before grouping | 8 | 8 | 8 | 17 | 1 |
+| One populated chunk, grouped | 1 | 1 | 1 | 3 | 1 |
+| Alternating between two populated chunks, grouped writer | 8 | 8 | 8 | 17 | 2 |
+
+Three runs of the same in-memory workload on the grouped writer agreed.
+The three metadata reads cover the root, layer and array. Peak resident
+memory for the full test binary ranged from 41,288 to 41,788 KiB using
+the same unoptimized profile. Alternating edits deliberately preserve
+input order and keep no second pending buffer.
