@@ -3,11 +3,33 @@
 use crate::common::Cell;
 use grid62::{MosaicGrid, MosaicPlan};
 use proj4rs::{Proj, adaptors::transform_xy};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::io::Write;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub type Point = [f64; 2];
+
+// Keep fields in the key order of the original serde_json maps so that
+// exporting the same surveys reproduces the original bytes.
+#[derive(Serialize)]
+struct Properties<'a> {
+    delta_m: f64,
+    direction: &'static str,
+    region: &'a str,
+}
+
+#[derive(Serialize)]
+struct Summary {
+    area_m2: f64,
+    bbox: [f64; 4],
+    cells: usize,
+    direction: &'static str,
+    id: String,
+    max_m: f64,
+    mean_m: f64,
+    min_m: f64,
+}
 
 // Each component starts at its first row-major cell. Flood only through
 // shared sides, never across a gap or a change of sign.
@@ -85,6 +107,76 @@ fn polygons(corners: [Point; 4]) -> Vec<[Vec<Point>; 1]> {
     parts
 }
 
+// The flood visits diagonals at strides of one grid width. A prime limit
+// avoids repeatedly evicting the same slots on power-of-two grids.
+const MAX_ENCODED_POINTS: usize = 4093;
+
+// Neighbouring rings reuse vertices, and the first point closes each ring.
+// Check the full vertex index on every hit so collisions only cost time.
+#[derive(Clone, Default)]
+struct EncodedPoint {
+    vertex: Option<usize>,
+    bytes: Vec<u8>,
+}
+
+fn write_coordinates(
+    out: &mut impl Write,
+    vertices: [usize; 4],
+    mut corners: [Point; 4],
+    cache: &mut [EncodedPoint],
+) -> Result<()> {
+    if corners.iter().all(|p| p[0] > 180.) {
+        for point in &mut corners {
+            point[0] -= 360.;
+        }
+    } else if corners.iter().any(|p| p[0] >= 180.) {
+        // Keep exact ties and intersections on the clipping path.
+        serde_json::to_writer(out, &polygons(corners))?;
+        return Ok(());
+    }
+
+    // One polygon with one exterior ring in the MultiPolygon.
+    if cache.is_empty() {
+        let [a, b, c, d] = corners;
+        serde_json::to_writer(out, &[[[a, b, c, d, a]]])?;
+        return Ok(());
+    }
+    out.write_all(b"[[[")?;
+    for (n, i) in [0, 1, 2, 3, 0].into_iter().enumerate() {
+        if n != 0 {
+            out.write_all(b",")?;
+        }
+        let vertex = vertices[i];
+        let slot = &mut cache[vertex % cache.len()];
+        if slot.vertex != Some(vertex) {
+            slot.bytes.clear();
+            serde_json::to_writer(&mut slot.bytes, &corners[i])?;
+            slot.vertex = Some(vertex);
+        }
+        out.write_all(&slot.bytes)?;
+    }
+    out.write_all(b"]]]")?;
+    Ok(())
+}
+
+fn write_feature(
+    out: &mut impl Write,
+    index: usize,
+    properties: Properties<'_>,
+    vertices: [usize; 4],
+    corners: [Point; 4],
+    cache: &mut [EncodedPoint],
+) -> Result<()> {
+    out.write_all(br#"{"geometry":{"coordinates":"#)?;
+    write_coordinates(out, vertices, corners, cache)?;
+    out.write_all(br#","type":"MultiPolygon"},"id":"#)?;
+    serde_json::to_writer(&mut *out, &index)?;
+    out.write_all(br#","properties":"#)?;
+    serde_json::to_writer(&mut *out, &properties)?;
+    out.write_all(br#","type":"Feature"}"#)?;
+    Ok(())
+}
+
 pub fn utm(epsg: u32) -> Result<Proj> {
     let south = match epsg {
         32601..=32660 => "",
@@ -127,11 +219,14 @@ pub fn export(
     } else {
         Vec::new()
     };
-    let mut corner = |row: usize, col: usize| -> Result<Point> {
-        let slot = corners.get_mut(row * (cols + 1) + col);
+    let mut encoded = vec![EncodedPoint::default(); corners.len().min(MAX_ENCODED_POINTS)];
+    let stride = cols + 1;
+    let mut corner = |vertex: usize| -> Result<Point> {
+        let slot = corners.get_mut(vertex);
         if let Some(Some(point)) = &slot {
             return Ok(*point);
         }
+        let (row, col) = (vertex / stride, vertex % stride);
         let x = x0 + dx * col as f64;
         let y = y0 + dy * row as f64;
         let (lon, lat) = transform_xy(&utm, &geographic, x, y)?;
@@ -148,10 +243,9 @@ pub fn export(
         Ok(point)
     };
 
-    // Stream the potentially large cell geometries. Retain only the much
-    // smaller, already encoded summaries until the feature array closes.
+    // Stream the geometries and retain one summary per connected region.
     let mut first_feature = true;
-    let mut regions = Vec::new();
+    let mut regions = Vec::with_capacity(patches.len());
     out.write_all(br#"{"type":"FeatureCollection","comparison":"#)?;
     serde_json::to_writer(&mut *out, metadata)?;
     write!(
@@ -170,13 +264,11 @@ pub fn export(
         let (mut low, mut high, mut sum) = (first, first, 0.);
         let (mut west, mut south, mut east, mut north) = (360_f64, 90_f64, -180_f64, -90_f64);
         for &(index, dz) in &patch {
-            let (r, c) = (index / cols, index % cols);
-            let corners = [
-                corner(r, c)?,
-                corner(r + 1, c)?,
-                corner(r + 1, c + 1)?,
-                corner(r, c + 1)?,
-            ];
+            // Vertex rows have one more column than cell rows.
+            let nw = index + index / cols;
+            let vertices = [nw, nw + stride, nw + stride + 1, nw + 1];
+            let [a, b, c, d] = vertices.map(&mut corner);
+            let corners = [a?, b?, c?, d?];
             for [lon, lat] in corners {
                 west = west.min(lon);
                 east = east.max(lon);
@@ -190,15 +282,12 @@ pub fn export(
                 out.write_all(b",")?;
             }
             first_feature = false;
-            serde_json::to_writer(
-                &mut *out,
-                &json!({
-                    "type": "Feature",
-                    "id": index,
-                    "properties": {"region": id, "direction": direction, "delta_m": dz},
-                    "geometry": {"type": "MultiPolygon", "coordinates": polygons(corners)}
-                }),
-            )?;
+            let properties = Properties {
+                delta_m: dz,
+                direction,
+                region: &id,
+            };
+            write_feature(out, index, properties, vertices, corners, &mut encoded)?;
         }
         if west >= 180. {
             west -= 360.;
@@ -209,23 +298,45 @@ pub fn export(
         let count = patch.len();
         let area = cell_area * count as f64;
         let mean = sum / count as f64;
-        if !regions.is_empty() {
-            regions.push(b',');
-        }
-        serde_json::to_writer(
-            &mut regions,
-            &json!({
-                "id": id, "direction": direction, "bbox": [west, south, east, north],
-                "cells": count, "area_m2": area, "min_m": low, "mean_m": mean, "max_m": high
-            }),
-        )?;
         writeln!(
             table,
             "{id:<16} {count:>5} {area:>9.0} {low:>+8.3} {mean:>+8.3} {high:>+8.3}   {west:.7} {south:.7} {east:.7} {north:.7}"
         )?;
+        regions.push(Summary {
+            area_m2: area,
+            bbox: [west, south, east, north],
+            cells: count,
+            direction,
+            id,
+            max_m: high,
+            mean_m: mean,
+            min_m: low,
+        });
     }
-    out.write_all(br#"],"regions":["#)?;
-    out.write_all(&regions)?;
-    out.write_all(b"]}\n")?;
+    out.write_all(br#"],"regions":"#)?;
+    serde_json::to_writer(&mut *out, &regions)?;
+    out.write_all(b"}\n")?;
+    Ok(())
+}
+
+#[test]
+fn encoded_rings_match_clipping_even_when_vertices_collide() -> Result<()> {
+    for (west, east) in [
+        (-0., 1.),
+        (181., 182.),
+        (179., 181.),
+        (179., 180.),
+        (180., 181.),
+    ] {
+        let corners = [[west, 1.], [west, 0.], [east, 0.], [east, 1.]];
+        let expected = serde_json::to_vec(&polygons(corners))?;
+        // No cache, every vertex colliding, and all four vertices retained.
+        for size in [0, 1, 4] {
+            let mut cache = vec![EncodedPoint::default(); size];
+            let mut bytes = Vec::new();
+            write_coordinates(&mut bytes, [0, 2, 3, 1], corners, &mut cache)?;
+            assert_eq!(bytes, expected);
+        }
+    }
     Ok(())
 }
