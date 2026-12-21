@@ -54,16 +54,17 @@ impl Comparison {
         before: SnapshotId,
         after: SnapshotId,
         grid: MosaicGrid,
-        mut filter: impl FnMut(usize, f32, f32) -> (f32, f32),
+        mut filter: impl FnMut((f64, f64), f32, f32) -> (f32, f32),
     ) -> Result<Self> {
-        let a = world.mosaic_on_at(&before, layer, level, &grid).await?;
-        let b = world.mosaic_on_at(&after, layer, level, &grid).await?;
-        let cells = a
-            .into_iter()
-            .zip(b)
-            .enumerate()
-            .map(|(i, (a, b))| {
-                let (a, b) = filter(i, a, b);
+        let plan = grid.plan(level)?;
+        let a = world.mosaic_from_plan_at(&before, layer, &plan).await?;
+        let b = world.mosaic_from_plan_at(&after, layer, &plan).await?;
+        let cells = plan
+            .centres()
+            .iter()
+            .zip(a.into_iter().zip(b))
+            .map(|(&point, (a, b))| {
+                let (a, b) = filter(point, a, b);
                 Cell::difference(a, b)
             })
             .collect::<Result<_>>()?;

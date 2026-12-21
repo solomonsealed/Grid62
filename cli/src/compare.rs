@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use grid62::{MosaicGrid, SnapshotId};
+use grid62::{MosaicGrid, MosaicPlan, SnapshotId};
 use proj4rs::{Proj, adaptors::transform_xy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -89,7 +89,7 @@ impl Request {
         if self
             .rows
             .checked_mul(self.cols)
-            .is_none_or(|n| n == 0 || n > 65_536)
+            .is_none_or(|n| n == 0 || n > MosaicPlan::MAX_CELLS)
         {
             return Err("choose a comparison grid with 1 to 65536 cells".into());
         }
@@ -263,14 +263,11 @@ pub async fn run(
         return Err("both snapshots need the same native cell size and units m".into());
     }
 
-    let survey = if masks.has_footprints() {
-        Comparison::sample_with(&world, name, level, before, after, grid, |i, a, b| {
-            masks.filter(i, a, b)
+    let survey =
+        Comparison::sample_with(&world, name, level, before, after, grid, |point, a, b| {
+            masks.filter(point, a, b)
         })
-        .await?
-    } else {
-        Comparison::sample(&world, name, level, before, after, grid).await?
-    };
+        .await?;
     let mut volumes = request.volume_rows(&survey, masks.has_footprints())?;
     let mut manifest = request.manifest(&survey, name, level);
     eprintln!("{}", manifest["warning"].as_str().unwrap());

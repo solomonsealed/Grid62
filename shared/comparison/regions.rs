@@ -1,7 +1,7 @@
 //! Four-connected regions and WGS 84 footprints on north-up UTM grids.
 
 use crate::common::Cell;
-use grid62::MosaicGrid;
+use grid62::{MosaicGrid, MosaicPlan};
 use proj4rs::{Proj, adaptors::transform_xy};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -116,7 +116,22 @@ pub fn export(
     let zone = grid.epsg() % 100;
     let utm = utm(grid.epsg())?;
     let geographic = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
-    let corner = |row: usize, col: usize| -> Result<Point> {
+    let patches = components(grid.shape(), cells, threshold);
+    let [rows, cols] = grid.shape();
+    // Only allocate a cache when there are more visits than grid vertices.
+    // Sparse reports project selected corners directly.
+    let vertices = (rows + 1) * (cols + 1);
+    let selected: usize = patches.iter().map(Vec::len).sum();
+    let mut corners = if rows * cols <= MosaicPlan::MAX_CELLS && 4 * selected > vertices {
+        vec![None; vertices]
+    } else {
+        Vec::new()
+    };
+    let mut corner = |row: usize, col: usize| -> Result<Point> {
+        let slot = corners.get_mut(row * (cols + 1) + col);
+        if let Some(Some(point)) = &slot {
+            return Ok(*point);
+        }
         let x = x0 + dx * col as f64;
         let y = y0 + dy * row as f64;
         let (lon, lat) = transform_xy(&utm, &geographic, x, y)?;
@@ -126,10 +141,13 @@ pub fn export(
         if !(16..=45).contains(&zone) {
             lon = lon.rem_euclid(360.);
         }
-        Ok([lon, lat.to_degrees()])
+        let point = [lon, lat.to_degrees()];
+        if let Some(entry) = slot {
+            *entry = Some(point);
+        }
+        Ok(point)
     };
 
-    let [_, cols] = grid.shape();
     // Stream the potentially large cell geometries. Retain only the much
     // smaller, already encoded summaries until the feature array closes.
     let mut first_feature = true;
@@ -145,7 +163,7 @@ pub fn export(
         table,
         "Region           Cells   Area m²    Min m   Mean m    Max m   West South East North (degrees)"
     )?;
-    for patch in components(grid.shape(), cells, threshold) {
+    for patch in patches {
         let (seed, first) = patch[0];
         let direction = if first > 0. { "gain" } else { "loss" };
         let id = format!("{direction}-r{}-c{}", seed / cols, seed % cols);

@@ -279,6 +279,23 @@ UTM (32601–32660 and 32701–32760) and UPS (5041 and 5042). Southern UTM
 outputs use the standard 10,000,000 m false northing. Grid62 converts
 each centre to the primary source zone and preserves missing values.
 
+### Compare snapshots on the same grid
+
+For repeated reads of up to 65,536 output cells, project the centres once.
+The plan records each centre's primary zone and source cell at the chosen
+native level. Each read checks the selected snapshot independently.
+
+```rust
+let plan = grid.plan(Level::M50)?;
+let a = world.mosaic_from_plan_at(&before, "elevation", &plan).await?;
+let b = world.mosaic_from_plan_at(&after, "elevation", &plan).await?;
+```
+
+`plan.centres()` gives the longitude and latitude of each output cell in
+the same row-major order as both arrays. The CLI uses those coordinates
+for survey footprints and site boundaries. For larger grids, use
+`mosaic_on_at` to compute addresses one tile at a time.
+
 ### Render an XYZ tile
 
 The [offline Rust example](examples/xyz.rs) draws a synthetic island across

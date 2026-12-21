@@ -44,7 +44,7 @@ pub use diff::CellChange;
 pub use grid::{GridError, Level, Projector, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
 pub use metadata::LayerInfo;
-pub use mosaic::MosaicGrid;
+pub use mosaic::{MosaicGrid, MosaicPlan};
 pub use overview::Reduction;
 pub use pyramid::Overview;
 pub use world::{Patch, World};

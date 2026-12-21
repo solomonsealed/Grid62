@@ -137,3 +137,75 @@ fn invalid_targets_fail_before_reading() {
         ));
     }
 }
+
+#[tokio::test]
+async fn planned_reads_share_addresses_but_validate_each_snapshot() -> Result<()> {
+    use icechunk::{Store, format::ByteRange};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    // Two different primary zones despite each point lying in the overlap.
+    let world = survey(&[(32, 2744, 565, 0.), (33, 2744, 234, 7.)]).await?;
+    let before = world.latest().await?;
+    let grid = MosaicGrid::new(3857, [6000., 0., 1329834., 0., -6000., 8402738.], [1, 2])?;
+    let plan = grid.plan(Km1)?;
+    assert_eq!(plan.centres().len(), 2);
+    assert!(plan.centres()[0].0 < 12. && plan.centres()[1].0 > 12.);
+    let east = Window::new(Zone::new(33)?, Km1, 2744, 234, 1, 1)?;
+    let after = world.write("height", east, &[f32::NAN]).await?;
+    let latest = world.mosaic_from_plan_at(&after, "height", &plan).await?;
+    assert_eq!(latest[0], 0.);
+    assert!(latest[1].is_nan());
+    let past = world.mosaic_from_plan_at(&before, "height", &plan).await?;
+    assert_eq!(past, [0., 7.]);
+    assert_eq!(
+        past,
+        world.mosaic_on_at(&before, "height", Km1, &grid).await?
+    );
+
+    let session = world.repository().writable_session("main").await?;
+    let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+    let key = "33/height/1km/height/zarr.json";
+    let mut node: serde_json::Value =
+        serde_json::from_slice(&store.get(key, &ByteRange::ALL).await?)?;
+    node["attributes"]["units"] = "cm".into();
+    store.set(key, node.to_string().into()).await?;
+    let broken = store
+        .session()
+        .write()
+        .await
+        .commit("Invalid units")
+        .execute()
+        .await?;
+    assert!(matches!(
+        world.mosaic_from_plan_at(&broken, "height", &plan).await,
+        Err(Error::Incompatible(path)) if path == key
+    ));
+    assert_eq!(
+        world.mosaic_from_plan_at(&before, "height", &plan).await?,
+        past
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plans_support_narrow_grids_up_to_the_limit() -> Result<()> {
+    use grid62::MosaicPlan;
+    let world = survey(&[(56, 13150, 401, -2.)]).await?;
+    let id = world.latest().await?;
+    let north_up = [0.001, 0., 501_000., 0., -1., 6_250_000.];
+    let grid = MosaicGrid::new(32756, north_up, [1, MosaicPlan::MAX_CELLS])?;
+    let plan = grid.plan(Km1)?;
+    assert_eq!(plan.centres().len(), MosaicPlan::MAX_CELLS);
+    assert!(plan.centres().iter().all(|&(_, lat)| lat < 0.));
+    let values = world.mosaic_from_plan_at(&id, "height", &plan).await?;
+    assert_eq!(values, world.mosaic_on_at(&id, "height", Km1, &grid).await?);
+    assert!(values.iter().all(|&v| v == -2.));
+    let larger = MosaicGrid::new(32756, north_up, [1, MosaicPlan::MAX_CELLS + 1])?;
+    assert!(matches!(larger.plan(Km1), Err(Error::TooLarge)));
+    assert_eq!(
+        world.mosaic_on_at(&id, "height", Km1, &larger).await?.len(),
+        MosaicPlan::MAX_CELLS + 1
+    );
+    Ok(())
+}

@@ -12,13 +12,12 @@ use std::{
 };
 
 use grid62::MosaicGrid;
-use proj4rs::{Proj, adaptors::transform_xy};
 use serde_json::{Value, json};
 
 use crate::{
     Result,
     common::{Cell, Comparison},
-    regions, totals,
+    totals,
 };
 
 const MAX_BYTES: u64 = 1 << 20;
@@ -93,24 +92,6 @@ impl Boundaries {
     }
 }
 
-// Share one projection per centre across both footprints and every site.
-fn centres(grid: &MosaicGrid) -> Result<Vec<(f64, f64)>> {
-    let projected = regions::utm(grid.epsg())?;
-    let geographic = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
-    let [dx, _, west, _, dy, north] = grid.transform();
-    let [rows, cols] = grid.shape();
-    let mut points = Vec::with_capacity(rows * cols);
-    for row in 0..rows {
-        for col in 0..cols {
-            let x = west + (col as f64 + 0.5) * dx;
-            let y = north + (row as f64 + 0.5) * dy;
-            let (lon, lat) = transform_xy(&projected, &geographic, x, y)?;
-            points.push((lon.to_degrees(), lat.to_degrees()));
-        }
-    }
-    Ok(points)
-}
-
 fn summarize(cells: &[Cell], area: f64, threshold: f64) -> Result<Value> {
     let totals = totals::accumulate(cells, area, threshold)?;
     let mut row = totals.coverage(area);
@@ -174,7 +155,7 @@ mod tests {
     #[test]
     fn centres_on_both_sides_of_the_date_line_share_one_site() -> Result<()> {
         let grid = MosaicGrid::new(32660, [10., 0., 833960., 0., -10., 100.], [1, 4])?;
-        let points = centres(&grid)?;
+        let plan = grid.plan(grid62::Level::M10)?;
         let sites = geometry::parse(
             br#"{"type":"FeatureCollection","features":[
             {"type":"Feature","id":"dock","properties":null,
@@ -184,9 +165,9 @@ mod tests {
             geometry::Kind::Sites,
         )?;
         assert_eq!(
-            points
-                .into_iter()
-                .map(|(lon, lat)| sites[0].contains(lon, lat))
+            plan.centres()
+                .iter()
+                .map(|&(lon, lat)| sites[0].contains(lon, lat))
                 .collect::<Vec<_>>(),
             [false, true, true, false]
         );

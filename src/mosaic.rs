@@ -1,7 +1,11 @@
 //! Sample a geographic or projected output grid across zone boundaries.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+};
 
+use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
@@ -12,6 +16,33 @@ use crate::{
 
 // Group samples within one output tile so scratch space stays independent of image size.
 const TILE: usize = 256;
+
+type ChunkKey = (Zone, usize, usize);
+// Source row, source column and flat output index, grouped by source chunk.
+type Groups = HashMap<ChunkKey, Vec<(usize, usize, usize)>>;
+
+/// Reusable coordinates for one output grid and one native resolution.
+///
+/// Build once with [`MosaicGrid::plan`]. A plan stores cell addresses and
+/// geographic centres only. Each [`World::mosaic_from_plan_at`] call opens
+/// its own snapshot and validates the layer and arrays there.
+#[derive(Debug)]
+pub struct MosaicPlan {
+    level: Level,
+    centres: Vec<(f64, f64)>,
+    groups: Groups,
+}
+
+impl MosaicPlan {
+    /// Maximum number of output centres retained by a single plan.
+    pub const MAX_CELLS: usize = 65_536;
+
+    /// Output centres in row-major order as (longitude, latitude) in degrees.
+    /// Longitudes wrap into `[-180, 180)`.
+    pub fn centres(&self) -> &[(f64, f64)] {
+        &self.centres
+    }
+}
 
 /// The shape, coordinate system and affine transform of a mosaic.
 ///
@@ -97,6 +128,25 @@ impl MosaicGrid {
     /// Output dimensions in `[rows, columns]` order.
     pub fn shape(&self) -> [usize; 2] {
         self.shape
+    }
+
+    /// Project the output centres once for repeated reads at `level`.
+    ///
+    /// Plans are limited to 65,536 cells to bound retained coordinates.
+    /// For larger grids, [`World::mosaic_on_at`] streams the addressing work
+    /// one tile at a time.
+    pub fn plan(&self, level: Level) -> Result<MosaicPlan> {
+        let [rows, cols] = self.shape;
+        if rows * cols > MosaicPlan::MAX_CELLS {
+            return Err(Error::TooLarge);
+        }
+        let mut centres = Vec::with_capacity(rows * cols);
+        let groups = Mapping::new(self, level)?.groups(0..rows, 0..cols, |p| centres.push(p))?;
+        Ok(MosaicPlan {
+            level,
+            centres,
+            groups,
+        })
     }
 
     fn xy(&self, col: f64, row: f64) -> (f64, f64) {
@@ -215,53 +265,150 @@ impl World {
         grid: &MosaicGrid,
     ) -> Result<Vec<f32>> {
         let [rows, cols] = grid.shape();
-        let count = rows * cols;
         let store = self.reader(id).await?;
-        let geographic =
-            Proj::from_proj_string("+proj=longlat +datum=WGS84").map_err(GridError::from)?;
-        let mut projections = HashMap::new();
-        let mut paths = HashMap::new();
-        let mut output = Vec::new();
-        let mut reader = chunks::PointReader::new(&store);
-        let mut last = None;
-
+        let mut mapping = Mapping::new(grid, level)?;
+        let mut read = MosaicRead::new(&store, layer, level, rows * cols);
         for top in (0..rows).step_by(TILE) {
             for left in (0..cols).step_by(TILE) {
-                let mut groups = HashMap::new();
-                for row in top..rows.min(top + TILE) {
-                    for col in left..cols.min(left + TILE) {
-                        let (lon, lat) = grid.centre(&geographic, row, col)?;
-                        let (zone, r, c) =
-                            source_cell(&geographic, &mut projections, level, lon, lat)?;
-                        let key = (zone, r / chunks::SIDE, c / chunks::SIDE);
-                        groups
-                            .entry(key)
-                            .or_insert_with(Vec::new)
-                            .push((r, c, row * cols + col));
-                    }
-                }
-
-                // Use the previous tile's last chunk before any other group can
-                // evict it. The reader checks the full array and chunk key.
-                let first = last.and_then(|key| groups.remove(&key).map(|points| (key, points)));
-                for (key @ (zone, row, col), points) in first.into_iter().chain(groups) {
-                    let path = match paths.entry(zone) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            let window = pyramid::tile(zone, level, row, col)?;
-                            entry.insert(metadata::array_path(&store, layer, window).await?)
-                        }
-                    };
-                    // Delay the large allocation until the layer and level are valid.
-                    if output.is_empty() {
-                        output.resize(count, f32::NAN);
-                    }
-                    reader.gather(path, row, col, &points, &mut output).await?;
-                    last = Some(key);
-                }
+                let groups = mapping.groups(
+                    top..rows.min(top + TILE),
+                    left..cols.min(left + TILE),
+                    |_| {},
+                )?;
+                read.gather(&groups).await?;
             }
         }
-        Ok(output)
+        Ok(read.output)
+    }
+
+    /// Sample one snapshot at the addresses in a [`MosaicPlan`].
+    ///
+    /// The layer must have the resolution used when building the plan.
+    /// Results follow [`MosaicPlan::centres`] in row-major order. Missing
+    /// values are NaN. No decoded data are shared between calls.
+    ///
+    /// ```no_run
+    /// # use grid62::{Level, MosaicGrid, SnapshotId, World};
+    /// # async fn compare(world: &World, before: &SnapshotId, after: &SnapshotId) -> Result<(), grid62::Error> {
+    /// let grid = MosaicGrid::new(32632, [10., 0., 500000., 0., -10., 100.], [10, 10])?;
+    /// let plan = grid.plan(Level::M10)?;
+    /// let a = world.mosaic_from_plan_at(before, "height", &plan).await?;
+    /// let b = world.mosaic_from_plan_at(after, "height", &plan).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn mosaic_from_plan_at(
+        &self,
+        id: &SnapshotId,
+        layer: &str,
+        plan: &MosaicPlan,
+    ) -> Result<Vec<f32>> {
+        let store = self.reader(id).await?;
+        let mut read = MosaicRead::new(&store, layer, plan.level, plan.centres.len());
+        read.gather(&plan.groups).await?;
+        Ok(read.output)
+    }
+}
+
+// Share projection setup across the tiles of a normal read. A small reusable
+// plan runs this same loop once for its entire extent.
+struct Mapping<'a> {
+    grid: &'a MosaicGrid,
+    level: Level,
+    geographic: Proj,
+    projections: HashMap<Zone, Proj>,
+}
+
+impl<'a> Mapping<'a> {
+    fn new(grid: &'a MosaicGrid, level: Level) -> Result<Self> {
+        Ok(Self {
+            grid,
+            level,
+            geographic: Proj::from_proj_string("+proj=longlat +datum=WGS84")
+                .map_err(GridError::from)?,
+            projections: HashMap::new(),
+        })
+    }
+
+    fn groups(
+        &mut self,
+        rows: Range<usize>,
+        cols: Range<usize>,
+        mut centre: impl FnMut((f64, f64)),
+    ) -> Result<Groups> {
+        let mut groups = Groups::new();
+        let width = self.grid.shape()[1];
+        for row in rows {
+            for col in cols.clone() {
+                let (lon, lat) = self.grid.centre(&self.geographic, row, col)?;
+                let (zone, r, c) = source_cell(
+                    &self.geographic,
+                    &mut self.projections,
+                    self.level,
+                    lon,
+                    lat,
+                )?;
+                centre((lon, lat));
+                let key = (zone, r / chunks::SIDE, c / chunks::SIDE);
+                groups
+                    .entry(key)
+                    .or_default()
+                    .push((r, c, row * width + col));
+            }
+        }
+        Ok(groups)
+    }
+}
+
+// Array checks and the one-chunk reader belong to this snapshot alone.
+struct MosaicRead<'a> {
+    store: &'a Store,
+    layer: &'a str,
+    level: Level,
+    count: usize,
+    paths: HashMap<Zone, metadata::ArrayPath>,
+    reader: chunks::PointReader<'a>,
+    last: Option<ChunkKey>,
+    output: Vec<f32>,
+}
+
+impl<'a> MosaicRead<'a> {
+    fn new(store: &'a Store, layer: &'a str, level: Level, count: usize) -> Self {
+        Self {
+            store,
+            layer,
+            level,
+            count,
+            paths: HashMap::new(),
+            reader: chunks::PointReader::new(store),
+            last: None,
+            output: Vec::new(),
+        }
+    }
+
+    async fn gather(&mut self, groups: &Groups) -> Result<()> {
+        // Visit a cached chunk first, without consuming a reusable plan.
+        let last = self.last;
+        let first = last.and_then(|key| groups.get_key_value(&key));
+        let rest = groups.iter().filter(|(key, _)| Some(**key) != last);
+        for (&key, points) in first.into_iter().chain(rest) {
+            let (zone, row, col) = key;
+            let path = match self.paths.entry(zone) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let window = pyramid::tile(zone, self.level, row, col)?;
+                    entry.insert(metadata::array_path(self.store, self.layer, window).await?)
+                }
+            };
+            // Delay the large allocation until the layer and level are valid.
+            if self.output.is_empty() {
+                self.output.resize(self.count, f32::NAN);
+            }
+            self.reader
+                .gather(path, row, col, points, &mut self.output)
+                .await?;
+            self.last = Some(key);
+        }
+        Ok(())
     }
 }
 

@@ -6,7 +6,7 @@ use std::{fs::File, io::Write, path::Path};
 use grid62::MosaicGrid;
 use serde_json::{Value, json};
 
-use super::{Boundaries, centres, geometry::Kind};
+use super::{Boundaries, geometry::Kind};
 use crate::{Result, common::Comparison};
 
 #[derive(Default)]
@@ -35,9 +35,6 @@ impl Masks {
             Boundaries::read(path, grid, kind)
                 .map_err(|error| format!("{flag} {path}: {error}"))?,
         );
-        if self.points.is_empty() {
-            self.points = centres(grid)?;
-        }
         Ok(())
     }
 
@@ -45,8 +42,14 @@ impl Masks {
         self.before.footprint.is_some() || self.after.footprint.is_some()
     }
 
-    pub fn filter(&mut self, index: usize, before: f32, after: f32) -> (f32, f32) {
-        let point = self.points[index];
+    pub fn filter(&mut self, point: (f64, f64), before: f32, after: f32) -> (f32, f32) {
+        // Only site summaries need the centres after the sampling pass.
+        if self.sites.is_some() {
+            self.points.push(point);
+        }
+        if !self.has_footprints() {
+            return (before, after);
+        }
         (
             self.before.filter(before, point),
             self.after.filter(after, point),
