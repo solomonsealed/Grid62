@@ -22,6 +22,34 @@ fn cell(zone: u8, row: usize, col: usize) -> Result<Window> {
 const SEAM: [f64; 4] = [11.99, 59.995, 12.01, 60.005];
 
 #[tokio::test]
+async fn pinned_import_cannot_overwrite_an_intervening_commit() -> Result<()> {
+    use icechunk::session::SessionErrorKind;
+
+    let world = world().await?;
+    let base = world.latest().await?;
+    let import = world.begin_import().await?;
+    let no_op = world.begin_import().await?;
+    assert_eq!(import.base(), &base);
+
+    let target = cell(32, 27_447, 5672)?;
+    let newer = world.write("height", target, &[42.]).await?;
+    let result = import
+        .write_from("height", SEAM, M100, |_, _| Some(7.))
+        .await;
+    assert!(matches!(result, Err(Error::Session(error))
+        if matches!(error.kind, SessionErrorKind::Conflict { .. })));
+
+    // Skipping every cell returns the original base without moving the branch.
+    assert_eq!(
+        no_op.write_from("height", SEAM, M100, |_, _| None).await?,
+        base
+    );
+    assert_eq!(world.latest().await?, newer);
+    assert_eq!(world.read("height", target).await?, [42.]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn one_commit_samples_both_grids_and_stops_at_five_kilometres() -> Result<()> {
     let world = world().await?;
     let base = world.latest().await?;

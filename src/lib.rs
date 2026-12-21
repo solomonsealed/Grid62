@@ -35,6 +35,7 @@ pub use mosaic::MosaicGrid;
 pub use overview::Reduction;
 pub use pyramid::Overview;
 pub use world::{Patch, World};
+pub use write_from::Import;
 pub use xyz::XyzTile;
 
 #[cfg(feature = "geotiff")]

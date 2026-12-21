@@ -86,13 +86,15 @@ Use UTF-8 arguments and **one writer at a time**.
   and a `layers` object keyed by name. Each entry gives the stored
   [layer description](../SPEC.md#layout), including `native` and
   `variables[0].units`.
-- `import DIR NAME INPUT.tif --expect ID` checks the current tip of
-  `main` against the ID you inspected. The check runs before decoding
-  and provides no lock against concurrent writers. Review the current
-  snapshot before retrying a stale import. Valid pixels replace samples
-  in the named layer, including overlap copies. No-data pixels and NaN
-  preserve prior measurements. Import reports `previous` and `snapshot`,
-  which are equal for an unchanged survey.
+- `import DIR NAME INPUT.tif --expect ID` checks the tip of `main` against
+  the ID you inspected before opening the input. After preparing the
+  GeoTIFF, both import modes check the write session's base against that
+  same ID before staging pixels. If either check fails, inspect `main`
+  before retrying. These checks do not lock the branch. Valid pixels
+  replace samples in the named layer, including overlap copies. No-data
+  pixels and NaN preserve prior measurements by default. Import reports
+  the session's base as `previous` and the result as `snapshot`. The two
+  IDs are equal for an unchanged survey.
 - `export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]`
   samples the native layer into a new file. Inspect and export default to
   the latest snapshot on `main`. Record the reported ID to repeat the read.
