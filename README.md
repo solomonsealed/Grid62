@@ -14,6 +14,18 @@ covers latitudes south of 80°S. The [Rust map generator](examples/zone_map/main
 shows primary zones and omits their 5 km overlap. Within each zone, Grid62
 stores data in [chunks of 1,000 × 1,000 cells](SPEC.md#cell-values).
 
+## Why Grid62?
+
+On a grid spaced in degrees, a cell at 60°N is about half as wide on the
+ground as one at the equator. Grid62 uses local projections so you can
+choose the same spacing in metres at both sites. When a survey crosses a
+zone boundary, you can import both sides in one commit and read them back
+as a single mosaic.
+
+Suppose a road crew resurveys one kilometre of a mountain pass. You can
+update just the affected chunks. Save the snapshot ID with each map and
+you can reopen the exact elevations it used, even after the next survey.
+
 ## Try it
 
 With Rust 1.93 or later, add Grid62 to your project.
