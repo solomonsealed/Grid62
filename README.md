@@ -126,6 +126,30 @@ The [storage specification](SPEC.md) describes what a Zarr reader sees.
 Grid62 uses its own format marker and does not open existing `icechunk-utm`
 or Geography Art repositories.
 
+## Draw a road across a zone boundary
+
+In a source checkout, build one projector from the window's zone. This road
+crosses 12°E into zone 33. Both vertices stay in zone 32 coordinates so the
+line follows the raster through the overlap.
+
+```rust
+use grid62::Window;
+
+let window = Window::around([11.98, 59.99, 12.01, 60.01])?;
+let projector = window.zone().projector()?;
+let [dx, _, west, _, dy, north] = window.transform();
+for (lon, lat) in [(11.99, 60.0), (12.01, 60.0)] {
+    let (x, y) = projector.project(lon, lat)?;
+    let (col, row) = ((x - west) / dx, (y - north) / dy);
+    println!("Vertex at column {col}, row {row}");
+}
+```
+
+These fractional coordinates start at the window's northwest corner.
+For map picking, `projector.unproject(x, y)?` converts metres back to
+longitude and latitude in degrees. UTM northings are negative south of the
+equator. Polar windows use UPS.
+
 ## Trace a point through time
 
 Which height would a reviewer have seen on May 20? The [history example](examples/history/README.md)
