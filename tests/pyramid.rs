@@ -56,6 +56,40 @@ async fn rebuild_propagates_edits_and_deleted_chunks_without_changing_history() 
 }
 
 #[tokio::test]
+async fn mean_weights_valid_quadrants_equally_despite_uneven_coverage() -> Result<()> {
+    let world = world().await?;
+    world.create_layer("height", M100, "m").await?;
+    let zone = Zone::new(10)?;
+    let fine = Window::new(zone, M100, 0, 0, 10, 10)?;
+    let mut rows = [[f32::NAN; 10]; 10];
+    // Northwest barely qualifies with 13 measured zeros. Northeast is full.
+    rows[0][..5].fill(0.);
+    rows[1][..5].fill(0.);
+    rows[2][..3].fill(0.);
+    for row in &mut rows[..5] {
+        row[5..].fill(10.);
+    }
+    let cells = rows.as_flattened();
+    let observed = cells.iter().copied().filter(|v| !v.is_nan());
+    let count = observed.clone().count();
+    assert_eq!(count, 38);
+    assert_eq!(observed.sum::<f32>() / count as f32, 250. / 38.);
+
+    world.write("height", fine, cells).await?;
+    let id = world.rebuild_overviews("height", Reduction::Mean).await?;
+    let middle = Window::new(zone, M500, 0, 0, 2, 2)?;
+    let quadrants = world.read_overview_at(&id, "height", middle).await?;
+    assert_eq!(quadrants.values[..2], [0., 10.]);
+    assert!(quadrants.values[2..].iter().all(|v| v.is_nan()));
+    let coarse = Window::new(zone, Km1, 0, 0, 1, 1)?;
+    assert_eq!(
+        world.read_overview_at(&id, "height", coarse).await?.values,
+        [5.]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn mode_respects_integer_fill_and_native_access_stays_separate() -> Result<()> {
     let world = world().await?;
     world
