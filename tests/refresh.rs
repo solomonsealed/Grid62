@@ -93,9 +93,25 @@ async fn unrelated_commits_are_noops_but_external_overview_edits_trigger_rebuild
     world.rebuild_overviews("height", Mean).await?;
     let other = world.create_layer("cover", M500, "1").await?;
     assert_eq!(world.refresh_overviews("height", Mean).await?, other);
+
+    // A caller-owned group can share the layer's name outside Grid62.
+    let session = world.repository().writable_session("main").await?;
+    let store = icechunk::Store::from_session(Arc::new(RwLock::new(session))).await;
+    let group = r#"{"zarr_format":3,"node_type":"group","attributes":{}}"#;
+    store.set("app/zarr.json", group.into()).await?;
+    store.set("app/height/zarr.json", group.into()).await?;
+    let record = store
+        .session()
+        .write()
+        .await
+        .commit("Add application record")
+        .execute()
+        .await?;
+    assert_eq!(world.refresh_overviews("height", Mean).await?, record);
+    assert_eq!(world.latest().await?, record);
     assert_eq!(
         world
-            .read_overview_at(&other, "height", coarse)
+            .read_overview_at(&record, "height", coarse)
             .await?
             .source,
         source
