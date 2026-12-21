@@ -240,7 +240,7 @@ surveys, pins their snapshot IDs and exports signed elevation differences
 and coverage as GeoTIFFs. The raised pad crosses 12°E. Cells missing in
 either survey stay separate from measured zero change.
 
-![A raised pad across zones 32 and 33 and an excavation southwest of it](examples/terrain/change.svg)
+![A raised pad across zones 32 and 33 and an excavation southwest of it](shared/comparison/change.svg)
 
 Use [`grid62 compare`](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md#compare-two-surveys) on your own local
 snapshots to get the rasters, [cut and fill](examples/volume/README.md)

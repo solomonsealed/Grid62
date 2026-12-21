@@ -1,8 +1,5 @@
 //! Assemble only the public synthetic pair. There is no input path to scan.
 
-#[path = "../../examples/terrain/fixture.rs"]
-mod fixture;
-
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -19,7 +16,7 @@ use crate::{
     Result,
     common::Comparison,
     compare::{Request, qgis},
-    raster, regions,
+    fixture, raster, regions,
 };
 
 const GRID: &str = include_str!("../demo/grid.json");
@@ -83,10 +80,7 @@ pub async fn run(output: &Path) -> Result<Value> {
         ("manifest.json", serde_json::to_vec_pretty(&manifest)?),
         ("volume.json", serde_json::to_vec_pretty(&volumes)?),
         ("grid.json", GRID.as_bytes().to_vec()),
-        (
-            "change.svg",
-            include_bytes!("../../examples/terrain/change.svg").to_vec(),
-        ),
+        ("change.svg", crate::comparison::PREVIEW.to_vec()),
         ("change.qml", CHANGE.as_bytes().to_vec()),
         ("coverage.qml", qgis::COVERAGE.as_bytes().to_vec()),
         ("Grid62.qgs", qgis::demo(&request, CHANGE)?.into_bytes()),

@@ -1,18 +1,14 @@
 //! Local Grid62 commands. Each successful operation prints one JSON object.
 
 mod bundle;
-#[path = "../../examples/terrain/sample.rs"]
-mod common;
 mod compare;
+#[path = "../../shared/comparison/mod.rs"]
+mod comparison;
 #[path = "../../examples/history/reader.rs"]
 mod history;
-#[path = "../../examples/terrain/raster.rs"]
-mod raster;
-#[path = "../../examples/regions/regions.rs"]
-mod regions;
 mod sites;
-#[path = "../../examples/volume/totals.rs"]
-mod totals;
+
+use comparison::{fixture, raster, regions, sample as common, totals};
 
 use std::{
     collections::BTreeMap,
