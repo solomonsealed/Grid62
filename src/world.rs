@@ -1,8 +1,14 @@
-//! One Icechunk session per operation keeps reads consistent and updates atomic.
+//! Raster operations on pinned snapshots and caller-owned Icechunk sessions.
 
 use std::sync::Arc;
 
-use icechunk::{Repository, Store, format::Path, repository::VersionInfo, session::Session};
+use icechunk::{
+    Repository, Store,
+    format::Path,
+    repository::VersionInfo,
+    session::Session,
+    store::{StoreError, StoreErrorKind},
+};
 use tokio::sync::RwLock;
 
 use crate::{DataType, Error, Level, Result, SnapshotId, Window, chunks, metadata};
@@ -90,8 +96,19 @@ impl World {
     /// Read a fixed snapshot. Each read is limited to 2²⁸ cells (1 GiB of float32).
     pub async fn read_at(&self, id: &SnapshotId, layer: &str, window: Window) -> Result<Vec<f32>> {
         let store = self.reader(id).await?;
-        let path = metadata::array_path(&store, layer, window).await?;
-        chunks::read(&store, &path, window).await
+        read_window(&store, layer, window).await
+    }
+
+    /// Read a native window from the caller's Icechunk session, including
+    /// any changes made by [`Self::stage`]. Accepts read-only and writable stores.
+    ///
+    /// The store selects the repository and snapshot. Grid62 validates its
+    /// root, layer and array and applies the same limits as [`Self::read_at`].
+    /// Release session locks before calling and avoid concurrent edits to
+    /// the same session while the read spans multiple chunks.
+    pub async fn read_in(store: &Store, layer: &str, window: Window) -> Result<Vec<f32>> {
+        metadata::check_root(store).await?;
+        read_window(store, layer, window).await
     }
 
     /// Replace one window in one commit. NaN clears a cell.
@@ -108,13 +125,38 @@ impl World {
     ///
     /// Overlapping edits apply in slice order. Callers supply projected values
     /// for each zone, including any overlap. Conflicting commits return an error.
+    /// Use [`Self::stage`] to include other Zarr data in the same commit.
     pub async fn update(&self, patches: &[Patch<'_>]) -> Result<SnapshotId> {
         let store = self.writer().await?;
-        for patch in patches {
-            let path = metadata::array_path(&store, patch.layer, patch.window).await?;
-            chunks::write(&store, &path, patch.window, patch.values).await?;
-        }
+        stage_patches(&store, patches).await?;
         commit(&store, "Update Grid62 raster data").await
+    }
+
+    /// Apply patches in order to the caller's writable Icechunk store without
+    /// committing. Use [`Self::read_in`] to inspect the edits before publication.
+    ///
+    /// The store selects the repository and branch. Serialize edits to the
+    /// session and release any session lock before calling Grid62. Commit only
+    /// after all raster and application writes succeed.
+    ///
+    /// # Errors
+    ///
+    /// A failed or cancelled call may leave earlier changes in the session.
+    /// Drop all handles without committing, or call
+    /// `store.session().write().await.discard_changes()?` to discard **all**
+    /// pending changes, including application data.
+    ///
+    /// # Example
+    ///
+    /// ```
+    #[doc = include_str!("../examples/session.rs")]
+    /// ```
+    pub async fn stage(store: &Store, patches: &[Patch<'_>]) -> Result<()> {
+        metadata::check_root(store).await?;
+        if store.read_only().await {
+            return Err(StoreError::capture(StoreErrorKind::ReadOnly).into());
+        }
+        stage_patches(store, patches).await
     }
 
     pub(crate) async fn reader(&self, id: &SnapshotId) -> Result<Store> {
@@ -122,17 +164,36 @@ impl World {
             .0
             .readonly_session(&VersionInfo::SnapshotId(id.clone()))
             .await?;
-        metadata::checked(store(session).await).await
+        checked_store(session).await
     }
 
     pub(crate) async fn writer(&self) -> Result<Store> {
         let session = self.0.writable_session("main").await?;
-        metadata::checked(store(session).await).await
+        checked_store(session).await
     }
 }
 
 async fn store(session: Session) -> Store {
     Store::from_session(Arc::new(RwLock::new(session))).await
+}
+
+async fn checked_store(session: Session) -> Result<Store> {
+    let store = store(session).await;
+    metadata::check_root(&store).await?;
+    Ok(store)
+}
+
+async fn read_window(store: &Store, layer: &str, window: Window) -> Result<Vec<f32>> {
+    let path = metadata::array_path(store, layer, window).await?;
+    chunks::read(store, &path, window).await
+}
+
+async fn stage_patches(store: &Store, patches: &[Patch<'_>]) -> Result<()> {
+    for patch in patches {
+        let path = metadata::array_path(store, patch.layer, patch.window).await?;
+        chunks::write(store, &path, patch.window, patch.values).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn commit(store: &Store, message: impl Into<String>) -> Result<SnapshotId> {

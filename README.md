@@ -88,6 +88,21 @@ Try the [private S3 and R2 example](https://github.com/solomonsealed/Grid62/blob
 reopen it and verify an edit. It also runs locally against a disposable
 Moto server with dummy credentials.
 
+### Publish rasters and application data together
+
+From a source checkout, run `cargo run --locked --example session`. The
+[session example](examples/session.rs) publishes height, land cover and a
+survey record in one Icechunk snapshot. It uses `World::stage(&store, &patches)`
+and writes the record to `survey/zarr.json` in the same store. Before
+commit, `World::read_in(&store, "height", window)` sees the staged heights
+while readers of `main` still see the previous survey.
+
+Use one writer and commit only after all operations succeed. If a write
+fails, earlier patches may still be staged. Drop all handles to the session
+without committing, or call `store.session().write().await.discard_changes()?`
+to clear all pending changes, including your application data. For a batch
+of raster edits alone, `World::update` handles the commit for you.
+
 ## What works today
 
 - **Mosaics.** `World::mosaic(layer, bounds, level, [rows, columns])` reads a
