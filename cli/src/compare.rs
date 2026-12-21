@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 
 use crate::{Result, common::Comparison, layer, open, raster, regions, sites::Masks, totals};
 
-#[derive(Deserialize, Serialize)]
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const REQUEST_FILE: &str = "request.json";
+
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Threshold {
     metres: f64,
@@ -31,7 +34,7 @@ impl Default for Threshold {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
     epsg: u32,
@@ -51,13 +54,35 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    fn load(path: &str) -> Result<Self> {
+    fn load(path: &str) -> Result<(Self, Vec<u8>)> {
         let mut bytes = Vec::new();
-        File::open(path)?.take(65_537).read_to_end(&mut bytes)?;
-        if bytes.len() > 65_536 {
+        File::open(path)?
+            .take(MAX_REQUEST_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_REQUEST_BYTES {
             return Err("comparison request exceeds 64 KiB".into());
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok((serde_json::from_slice(&bytes)?, bytes))
+    }
+
+    fn save_replay(&self, dir: &Path, input: &[u8], manifest: &mut Value) -> Result<()> {
+        // Keep equivalent requests stable across formatting changes. Explicit
+        // defaults may exceed the byte limit, and numbers must round-trip.
+        let compact = serde_json::to_vec(self)?;
+        let replay = if compact.len() <= MAX_REQUEST_BYTES
+            && serde_json::from_slice::<Self>(&compact).is_ok_and(|copy| copy == *self)
+        {
+            compact.as_slice()
+        } else {
+            input
+        };
+        File::create_new(dir.join(REQUEST_FILE))?.write_all(replay)?;
+        manifest["request_file"] = json!(REQUEST_FILE);
+        manifest["files"]
+            .as_array_mut()
+            .ok_or("missing comparison file inventory")?
+            .push(json!(REQUEST_FILE));
+        Ok(())
     }
 
     pub(crate) fn grid(&self) -> Result<MosaicGrid> {
@@ -225,7 +250,7 @@ pub async fn run(
     output: &Path,
     options: &[&str],
 ) -> Result<Value> {
-    let request = Request::load(request)?;
+    let (request, input) = Request::load(request)?;
     let grid = request.grid()?;
     if output.try_exists()? {
         return Err("choose a new output directory".into());
@@ -252,6 +277,7 @@ pub async fn run(
     // Atomically reserve a new directory even if another writer raced us.
     // Leave any incomplete files for diagnosis. The manifest is written last.
     fs::create_dir(output)?;
+    request.save_replay(output, &input, &mut manifest)?;
     raster::write(output, &survey)?;
     if with_qgis {
         qgis::write(output, &request, &survey.cells, &mut manifest)?;

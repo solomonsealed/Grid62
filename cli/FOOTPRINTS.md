@@ -94,7 +94,7 @@ and request with the recorded snapshot IDs, even after a later import.
 Swap the footprints along with the IDs for a reverse comparison.
 
 ```sh
-jq '.request' "$work/observed/manifest.json" > "$work/replay.json"
-"$bin" compare "$repo" elevation "$before" "$after" "$work/replay.json" "$work/replay" \
+"$bin" compare "$repo" elevation "$before" "$after" "$work/observed/request.json" "$work/replay" \
     --after-footprint "$work/observed/after-footprint.geojson"
+diff -qr "$work/observed" "$work/replay"
 ```

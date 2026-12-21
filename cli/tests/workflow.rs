@@ -53,6 +53,25 @@ impl Scratch {
     fn raster(&self, name: &str) -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(self.0.join(name))?)?)
     }
+
+    fn check_replay(&self, original: &str, replay: &str) -> Result<()> {
+        let manifest = self.raster(&format!("{original}/manifest.json"))?;
+        assert_eq!(manifest["request_file"], "request.json");
+        let files = manifest["files"].as_array().unwrap();
+        assert!(files.contains(&json!("request.json")));
+        for name in files
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .chain(["manifest.json"])
+        {
+            assert!(
+                fs::read(self.0.join(original).join(name))?
+                    == fs::read(self.0.join(replay).join(name))?,
+                "{name} changed on replay"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Scratch {
@@ -357,21 +376,13 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     )?;
     site_run("areas/sites.geojson", "replayed")?;
     assert_eq!(by_site, cli.raster("replayed/sites.json")?);
+    // Existing users may still extract and pretty-print the manifest request.
+    fs::write(
+        cli.0.join("site.json"),
+        serde_json::to_vec_pretty(&manifest["request"])?,
+    )?;
     compare(before, after, "repeat")?;
-    for name in [
-        "change.tif",
-        "coverage.tif",
-        "manifest.json",
-        "volume.json",
-        "regions.geojson",
-    ] {
-        assert_eq!(
-            fs::read(cli.0.join("out").join(name))?,
-            fs::read(cli.0.join("repeat").join(name))?,
-            "{name}"
-        );
-    }
-    Ok(())
+    cli.check_replay("out", "repeat")
 }
 
 // Two rows of 10 m PixelIsArea cells at (500000, 100) in EPSG:32632.
@@ -393,6 +404,71 @@ fn flat_survey(cli: &Scratch, name: &str, cols: u32, height: f32) -> Result<()> 
         &[0_f64, 0., 0., 500000., 100., 0.][..],
     )?;
     image.write_data(&vec![height; 2 * cols as usize])?;
+    Ok(())
+}
+
+#[test]
+fn replay_comparisons_at_the_request_byte_limit() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |height, previous: &Value| -> Result<Value> {
+        flat_survey(&cli, "survey.tif", 1, height)?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            "survey.tif",
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let first = import(10., &layer)?;
+    let second = import(11., &first)?;
+    let before = first["snapshot"].as_str().unwrap();
+    let after = second["snapshot"].as_str().unwrap();
+
+    // Omit optional fields so adding defaults expands even compact JSON.
+    let mut grid = json!({
+        "epsg":32632, "west":500000, "north":100, "cell_size_m":10,
+        "rows":2, "cols":1, "alignment":"réseau"
+    });
+    let base_bytes = grid.to_string().len();
+    for len in [65_535, 65_536, 65_537] {
+        grid["alignment"] = json!(format!("réseau{}", "x".repeat(len - base_bytes)));
+        let input = grid.to_string();
+        assert_eq!(input.len(), len);
+        fs::write(cli.0.join("grid.json"), &input)?;
+        let dir = format!("report-{len}");
+        let args = [
+            "compare",
+            "repo",
+            "height",
+            before,
+            after,
+            "grid.json",
+            &dir,
+            "--qgis",
+        ];
+        if len > 65_536 {
+            cli.failure(&args, "64 KiB")?;
+            assert!(!cli.0.join(&dir).exists());
+            continue;
+        }
+        let summary = cli.success(&args)?;
+        assert_eq!(summary["net_m3"], 200.);
+        let manifest = cli.raster(&format!("{dir}/manifest.json"))?;
+        assert_eq!(manifest["request"]["threshold"]["metres"], 0.);
+        assert!(manifest["request"].to_string().len() > 65_536);
+        let saved = format!("{dir}/request.json");
+        assert_eq!(fs::read(cli.0.join(&saved))?, input.as_bytes());
+        let replay = format!("replay-{len}");
+        let repeated = cli.success(&[
+            "compare", "repo", "height", before, after, &saved, &replay, "--qgis",
+        ])?;
+        assert_eq!(repeated["net_m3"], summary["net_m3"]);
+        cli.check_replay(&dir, &replay)?;
+    }
     Ok(())
 }
 
@@ -558,24 +634,18 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
 
     assert_eq!(cli.success(&["inspect", "repo"])?["snapshot"], after);
     assert_ne!(import("first.tif", after)?["snapshot"], after);
-    compare(
+    cli.success(&[
+        "compare",
+        "repo",
+        "height",
+        before,
+        after,
+        "paired/request.json",
         "replay",
-        &["--after-footprint", "paired/after-footprint.geojson"],
-    )?;
-    for name in manifest["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .chain(["manifest.json"])
-    {
-        assert_eq!(
-            fs::read(cli.0.join("replay").join(name))?,
-            fs::read(cli.0.join("paired").join(name))?,
-            "{name}"
-        );
-    }
-    Ok(())
+        "--after-footprint",
+        "paired/after-footprint.geojson",
+    ])?;
+    cli.check_replay("paired", "replay")
 }
 
 #[test]

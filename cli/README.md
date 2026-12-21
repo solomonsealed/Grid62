@@ -194,12 +194,25 @@ With footprints, a grid lacking paired observations yields coverage and
 | `coverage.tif` | Byte codes 0 measured, 1 new, 2 lost, 3 missing in both |
 | `regions.geojson` | Selected cells in WGS 84 longitude and latitude, grouped by sign and shared sides into [regions](../examples/regions/README.md) |
 | `volume.json` | Raw, selected and sensitivity results with measured, excluded and detected areas and signed net volume |
-| `manifest.json` | Snapshot IDs, layer, grid, sampling, units, warnings and normalized request for replay |
+| `request.json` | Ready-to-use comparison request within the 64 KiB input limit |
+| `manifest.json` | Snapshot IDs, layer, grid, sampling, units, warnings and normalized request with defaults |
 
 The manifest is written last. Only use a successful run. A failed write may
-leave partial files, and rerunning always requires a new directory. Reuse
-the request via `jq .request "$work/report/manifest.json" > "$work/replay.json"`.
-An additional commit on `main` does not change the pinned result.
+leave partial files, and rerunning always requires a new directory. To
+replay the example after a later edit on `main`, use the same snapshot IDs
+and pass the saved request directly.
+
+```sh
+target/debug/grid62 compare "$work/site/icechunk" elevation "$before" "$after" \
+    "$work/report/request.json" "$work/replay"
+diff -qr "$work/report" "$work/replay"
+```
+
+Repeat any optional flags with the saved site and footprint files. The
+manifest's `request_file` names the replay input. Its `request` object
+includes defaults, so extracting it with `jq` can exceed 64 KiB. Grid62
+saves compact JSON when it fits and preserves every setting. Otherwise
+it copies the original request bytes.
 
 ### Verify the totals
 
