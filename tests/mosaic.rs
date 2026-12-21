@@ -1,6 +1,9 @@
 //! Sample known cell addresses across UTM and UPS boundaries.
 
-use grid62::{Error, GridError, Level::Km1, Patch, SnapshotId, Window, World, Zone, icechunk};
+use grid62::{
+    DataType, Error, GridError, Level::Km1, MosaicGrid, Patch, SnapshotId, Window, World, Zone,
+    icechunk,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -82,6 +85,68 @@ async fn date_line_wraps_and_rows_cross_the_equator() -> Result<()> {
         .mosaic("depth", [179.8, -0.1, -179.8, 0.1], Km1, [2, 4])
         .await?;
     assert_eq!(image, [1., 2., 3., 4., 5., 6., 7., 8.]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn adjacent_tiles_distinguish_zones_missing_chunks_and_snapshots() -> Result<()> {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let world = survey().await?;
+    // Two tiles on each side of 180°. Both zones use chunk (9, 0).
+    let bounds = [179.9999, 0., -179.9999, 0.001];
+    let shape = [1, 1024];
+    let before = seed(&world, &[(60, 9399, 733, 0.), (1, 9399, 66, 7.)]).await?;
+    seed(&world, &[(1, 9399, 66, f32::NAN)]).await?;
+    let latest = world.mosaic("depth", bounds, Km1, shape).await?;
+    assert_eq!(latest[..512], [0.; 512]);
+    assert!(latest[512..].iter().all(|x| x.is_nan()));
+
+    let session = world.repository().writable_session("main").await?;
+    let store = icechunk::Store::from_session(Arc::new(RwLock::new(session))).await;
+    let key = "01/depth/1km/depth/c/9/0";
+    store
+        .set(key, zstd::bulk::compress(&[0; 4], 1)?.into())
+        .await?;
+    store
+        .session()
+        .write()
+        .await
+        .commit("Truncate eastern chunk")
+        .execute()
+        .await?;
+    assert!(matches!(
+        world.mosaic("depth", bounds, Km1, shape).await,
+        Err(Error::Incompatible(path)) if path == key
+    ));
+    let past = world
+        .mosaic_at(&before, "depth", bounds, Km1, shape)
+        .await?;
+    assert_eq!(past[..512], [0.; 512]);
+    assert_eq!(past[512..], [7.; 512]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rotated_tiles_read_different_cells_in_one_integer_chunk() -> Result<()> {
+    let world = survey().await?;
+    world
+        .create_layer_with_type("cover", Km1, "1", DataType::Int16)
+        .await?;
+    let cells = Window::new(Zone::new(56)?, Km1, 13150, 400, 2, 2)?;
+    world
+        .write("cover", cells, &[0., -100., f32::NAN, 32767.])
+        .await?;
+
+    // One tile per source row. Columns advance south and rows advance west.
+    let transform = [0., -1000., 502000., -1000. / 256., 0., 6250000.];
+    let grid = MosaicGrid::new(32756, transform, [2, 512])?;
+    let values = world.mosaic_on("cover", Km1, &grid).await?;
+    assert_eq!(values[..256], [-100.; 256]);
+    assert_eq!(values[256..512], [32767.; 256]);
+    assert_eq!(values[512..768], [0.; 256]);
+    assert!(values[768..].iter().all(|x| x.is_nan()));
     Ok(())
 }
 
