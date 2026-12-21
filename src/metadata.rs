@@ -24,6 +24,7 @@ async fn group(store: &Store, path: &str, attrs: Value) -> Result<()> {
         format!("{path}/zarr.json")
     };
     let group = json!({"zarr_format": 3, "node_type": "group", "attributes": attrs});
+    count!(metadata_writes);
     store.set(&key, group.to_string().into()).await?;
     Ok(())
 }
@@ -44,6 +45,7 @@ pub(crate) async fn initialize(store: &Store) -> Result<()> {
 }
 
 async fn metadata(store: &Store, key: &str) -> Result<Value> {
+    count!(metadata_reads);
     Ok(serde_json::from_slice(
         &store.get(key, &ByteRange::ALL).await?,
     )?)
@@ -112,6 +114,7 @@ pub(crate) async fn create_layer(
         group(store, &path, json!({})).await?;
         group(store, &level_path, json!({})).await?;
         let array = array_metadata(zone, level, units, data_type);
+        count!(metadata_writes);
         store.set(&key, array.to_string().into()).await?;
     }
     Ok(())
@@ -247,6 +250,7 @@ impl Layer<'_> {
         group(store, &group_path, overview_attributes(source, reduction)).await?;
         if !exists {
             let array = array_metadata(zone, level, &self.units, path.data_type);
+            count!(metadata_writes);
             store.set(&key, array.to_string().into()).await?;
         }
         Ok(path)

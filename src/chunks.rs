@@ -51,6 +51,7 @@ impl Chunk {
     }
 
     async fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
+        count!(loads);
         let encoded = match store.get(&self.key, &ByteRange::ALL).await {
             Ok(bytes) => bytes,
             Err(e)
@@ -64,6 +65,7 @@ impl Chunk {
             Err(e) => return Err(e.into()),
         };
         let bytes = CELLS * self.cell_bytes;
+        count!(decodes);
         let raw = zstd::bulk::decompress(&encoded, bytes)?;
         if raw.len() != bytes {
             return Err(Error::Incompatible(self.key.clone()));
@@ -129,11 +131,13 @@ pub(crate) async fn write(
             .all(|data| data_type.decode(data).is_nan())
         {
             if !missing {
+                count!(deletes);
                 store.delete(&chunk.key).await?;
             }
         } else {
             let mut codec = zstd::bulk::Compressor::new(5)?;
             codec.include_checksum(true)?;
+            count!(encodes);
             store.set(&chunk.key, codec.compress(&raw)?.into()).await?;
         }
     }

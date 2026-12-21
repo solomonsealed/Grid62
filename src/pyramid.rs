@@ -147,6 +147,7 @@ impl World {
                     }
                 }
                 for (r, c) in obsolete {
+                    count!(deletes);
                     store.delete(&format!("{}/c/{r}/{c}", coarse.key)).await?;
                 }
                 fine = coarse;
