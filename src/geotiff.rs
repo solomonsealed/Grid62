@@ -145,6 +145,15 @@ pub struct GeoTiffReader<R: Read + Seek> {
     cache: VecDeque<(u32, Pixels)>,
 }
 
+// Pair each intersecting block's origin with the requested part of that block.
+fn block_spans(range: &Range<u32>, size: u32) -> impl Iterator<Item = (u32, Range<u32>)> {
+    (range.start / size..range.end.div_ceil(size)).map(move |index| {
+        let origin = index * size;
+        let end = range.end.min(origin.saturating_add(size));
+        (origin, range.start.max(origin)..end)
+    })
+}
+
 impl<R: Read + Seek> GeoTiffReader<R> {
     /// Open the first image and validate its layout without decoding pixel data.
     ///
@@ -216,7 +225,10 @@ impl<R: Read + Seek> GeoTiffReader<R> {
             return Ok(None);
         };
         // Only a successfully decoded pixel can clear an old observation.
-        let value = self.read_pixel(col, row)?;
+        let x = col % self.block_width;
+        let y = row % self.block_height;
+        let (raster, pixels) = self.block(col, row)?;
+        let value = raster.valid(pixels.get(x, y));
         Ok(match policy {
             NoDataPolicy::Preserve => value,
             NoDataPolicy::Clear => Some(value.unwrap_or(f32::NAN)),
@@ -241,15 +253,27 @@ impl<R: Read + Seek> GeoTiffReader<R> {
         {
             return Err(GeoTiffError::InvalidWindow);
         }
-        for (line, row) in output.chunks_exact_mut(cols.len()).zip(rows) {
-            for (cell, col) in line.iter_mut().zip(cols.clone()) {
-                *cell = self.read_pixel(col, row)?.unwrap_or(f32::NAN);
+        // Finish each tile or strip before loading another, even if the
+        // cache holds just one block and the window spans many columns.
+        for (top, block_rows) in block_spans(&rows, self.block_height) {
+            for (left, block_cols) in block_spans(&cols, self.block_width) {
+                let (raster, pixels) = self.block(left, top)?;
+                let offset = (block_cols.start - cols.start) as usize;
+                for row in block_rows.clone() {
+                    let start = (row - rows.start) as usize * cols.len() + offset;
+                    let line = &mut output[start..start + block_cols.len()];
+                    for (cell, col) in line.iter_mut().zip(block_cols.clone()) {
+                        let value = pixels.get(col - left, row - top);
+                        *cell = raster.valid(value).unwrap_or(f32::NAN);
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    fn read_pixel(&mut self, col: u32, row: u32) -> Result<Option<f32>, GeoTiffError> {
+    // Both sampling paths need the raster's no-data value and the block's pixels.
+    fn block(&mut self, col: u32, row: u32) -> Result<(&Raster, &Pixels), GeoTiffError> {
         let index = row / self.block_height * self.blocks_across + col / self.block_width;
         match self.cache.iter().position(|&(id, _)| id == index) {
             Some(0) => {}
@@ -268,10 +292,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                     .push_front((index, Pixels::new(data, width, height)?));
             }
         }
-        let value = self.cache[0]
-            .1
-            .get(col % self.block_width, row % self.block_height);
-        Ok(self.raster.valid(value))
+        Ok((&self.raster, &self.cache[0].1))
     }
 }
 

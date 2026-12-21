@@ -285,6 +285,58 @@ fn tiled_at(
     Ok(bytes)
 }
 
+#[test]
+fn one_tile_cache_reads_each_intersecting_tile_once() -> Result<()> {
+    use std::{
+        cell::Cell,
+        io::{self, Read, Seek, SeekFrom},
+    };
+
+    struct Counted<'a> {
+        file: Cursor<Vec<u8>>,
+        bytes: &'a Cell<usize>,
+    }
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.file.read(buf)?;
+            self.bytes.set(self.bytes.get() + n);
+            Ok(n)
+        }
+    }
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.file.seek(pos)
+        }
+    }
+
+    let bytes = Cell::new(0);
+    let file = Counted {
+        file: tiled(256, 128, STEP, false)?,
+        bytes: &bytes,
+    };
+    let tile_bytes = 128 * 128;
+    let mut reader = GeoTiffReader::new(file, tile_bytes)?;
+    // Ignore header reads. Each uncompressed uint8 tile is exactly 16 KiB.
+    bytes.set(0);
+    let mut output = vec![f32::NAN; 256 * 128];
+    reader.read_window(0..128, 0..256, &mut output)?;
+    assert_eq!(bytes.get(), 2 * tile_bytes);
+    for (i, value) in output.into_iter().enumerate() {
+        assert_eq!(value, (i / 256 + i % 128) as f32);
+    }
+    // A point and a cropped window can reuse the last cached tile.
+    let [west, _, _, north] = reader.bounds();
+    assert_eq!(
+        reader.sample(west + 129.5 * STEP, north - 2.5 * STEP)?,
+        Some(3.)
+    );
+    let mut crop = [0.; 4];
+    reader.read_window(126..128, 254..256, &mut crop)?;
+    assert_eq!(crop, [252., 253., 253., 254.]);
+    assert_eq!(bytes.get(), 2 * tile_bytes);
+    Ok(())
+}
+
 #[tokio::test]
 async fn large_input_and_projected_extent_use_tiled_reads() -> Result<()> {
     let file = tiled(8193, 8193, 1. / 8192., false)?;
