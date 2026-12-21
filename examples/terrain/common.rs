@@ -22,7 +22,7 @@ pub fn grid() -> Result<MosaicGrid> {
     )?)
 }
 
-#[path = "sample.rs"]
+#[path = "../../shared/comparison/sample.rs"]
 mod sample;
 pub use sample::{Cell, Comparison};
 

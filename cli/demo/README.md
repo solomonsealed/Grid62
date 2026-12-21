@@ -20,7 +20,7 @@ unzip -q "$work/survey.zip" -d "$work/review"
 ```
 
 The command creates an in-memory Icechunk repository, writes the
-[terrain fixture](../../examples/terrain/fixture.rs) and samples both
+[terrain fixture](../../shared/comparison/fixture.rs) and samples both
 snapshots with the same code as [`grid62 compare`](../README.md#compare-two-surveys).
 It accepts only a new ZIP path. It does not read an existing repository
 or upload files. The command prints the archive's SHA-256 and the two
