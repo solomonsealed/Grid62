@@ -385,7 +385,11 @@ impl Raster {
             if !(west <= lon && lon < east && south < lat && lat <= north) {
                 return Ok(None);
             }
-            ((lon - x0) / dx, (lat - y0) / dy)
+            let [i, j, x, y] = self.info.tiepoint;
+            (
+                geographic_index(lon, x0, dx, cols, i, x),
+                geographic_index(lat, y0, dy, rows, j, y),
+            )
         };
         let inside = (0.0..f64::from(cols)).contains(&col) && (0.0..f64::from(rows)).contains(&row);
         Ok(inside.then_some((col as u32, row as u32)))
@@ -393,6 +397,25 @@ impl Raster {
 
     fn valid(&self, value: f32) -> Option<f32> {
         (!value.is_nan() && self.info.nodata != Some(value)).then_some(value)
+    }
+}
+
+// Bounds already select the half-open image. Division can round either way
+// at an internal edge, so decide ownership by comparing the original degree
+// coordinate with the nearest edge measured from the TIFF tiepoint.
+fn geographic_index(value: f64, origin: f64, step: f64, count: u32, index: f64, tie: f64) -> f64 {
+    let nearest = ((value - origin) / step).round();
+    if nearest <= 0.0 {
+        return 0.0;
+    }
+    if nearest >= f64::from(count) {
+        return f64::from(count - 1);
+    }
+    let edge = tie + (nearest - index) * step;
+    if (step > 0.0 && value < edge) || (step < 0.0 && value > edge) {
+        nearest - 1.0
+    } else {
+        nearest
     }
 }
 

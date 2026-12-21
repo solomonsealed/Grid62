@@ -35,6 +35,37 @@ fn sample_pixel_centres_and_outer_edges() -> Result<()> {
 }
 
 #[test]
+fn geographic_edges_resolve_exact_ties_and_adjacent_floats() -> Result<()> {
+    // Pixel (1, 1) starts at the TIFF tiepoint. In the last case the
+    // rounded northern edge minus one step does not recover this latitude.
+    for (step, lat) in [(0.1, 60.), (0.01, 60.), (1. / 3600., 60.), (0.5, 0.2)] {
+        let lon = 12_f64;
+        let file = fixture(4326, 1, step, lat, [1., 2., 3., 4.])?;
+        let eager = GeoTiff::read(file.clone())?;
+        let mut stream = GeoTiffReader::new(file, 8)?;
+        let [west, south, east, north] = eager.bounds();
+        for (x, y, expected) in [
+            (lon, lat, Some(4.)),
+            (lon.next_down(), lat, Some(3.)),
+            (lon.next_up(), lat, Some(4.)),
+            (lon, lat.next_up(), Some(2.)),
+            (lon, lat.next_down(), Some(4.)),
+            (lon.next_down(), lat.next_up(), Some(1.)),
+            (west, north, Some(1.)),
+            (west.next_down(), north, None),
+            (west, north.next_up(), None),
+            (east.next_down(), south.next_up(), Some(4.)),
+            (east, lat, None),
+            (lon, south, None),
+        ] {
+            assert_eq!(eager.sample(x, y), expected, "{step} at ({x}, {y})");
+            assert_eq!(stream.sample(x, y)?, expected, "{step} at ({x}, {y})");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn reject_foreign_crs_point_registration_and_invalid_scales() -> Result<()> {
     for (crs, registration, step) in [
         (4269, 1, STEP),
