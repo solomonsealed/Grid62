@@ -19,6 +19,79 @@ fn map(grid: &MosaicGrid, cells: &[Cell], threshold: f64) -> Result<Value> {
 }
 
 #[test]
+fn feature_and_summary_bytes_match_the_json_value_writer() -> Result<()> {
+    use proj4rs::{Proj, adaptors::transform_xy};
+
+    let grid = MosaicGrid::new(32632, [10., 0., 600_000., 0., -10., 6_000_000.], [2, 2])?;
+    let cells = [M(0.5), M(-2.), M(1.5), M(-0.25)];
+    let metadata = json!({"survey":"A \"quoted\" name"});
+    let (mut table, mut out) = (io::sink(), Vec::new());
+    export(&grid, &cells, 100., 0.125, &mut table, &mut out, &metadata)?;
+
+    // Project the nine vertices locally so the byte comparison depends on
+    // the serializer, without assuming platform-specific last digits.
+    let utm = super::regions::utm(32632)?;
+    let geo = Proj::from_proj_string("+proj=longlat +datum=WGS84")?;
+    let mut points = [[0.; 2]; 9];
+    for (i, point) in points.iter_mut().enumerate() {
+        let x = 600_000. + (i % 3) as f64 * 10.;
+        let y = 6_000_000. - (i / 3) as f64 * 10.;
+        let (lon, lat) = transform_xy(&utm, &geo, x, y)?;
+        *point = [lon.to_degrees(), lat.to_degrees()];
+    }
+    // The flood visits the whole gain column before the loss column.
+    let feature = |id: usize, direction: &str, dz: f64| {
+        let nw = id + id / 2;
+        let ring = [0, 3, 4, 1, 0].map(|offset| points[nw + offset]);
+        json!({
+            "type":"Feature", "id":id,
+            "properties":{"region":format!("{direction}-r0-c{}", id % 2), "direction":direction, "delta_m":dz},
+            "geometry":{"type":"MultiPolygon", "coordinates":[[ring]]}
+        })
+    };
+    let features = json!([
+        feature(0, "gain", 0.5),
+        feature(2, "gain", 1.5),
+        feature(1, "loss", -2.),
+        feature(3, "loss", -0.25)
+    ]);
+    // East of the central meridian, west and south are at the lower corners.
+    let bbox = |c: usize| {
+        [
+            points[c + 6][0],
+            points[c + 7][1],
+            points[c + 1][0],
+            points[c][1],
+        ]
+    };
+    let regions = json!([
+        {"id":"gain-r0-c0","direction":"gain","bbox":bbox(0),"cells":2,
+         "area_m2":200.0,"min_m":0.5,"mean_m":1.0,"max_m":1.5},
+        {"id":"loss-r0-c1","direction":"loss","bbox":bbox(1),"cells":2,
+         "area_m2":200.0,"min_m":-2.0,"mean_m":-1.125,"max_m":-0.25}
+    ]);
+    let expected = format!(
+        r#"{{"type":"FeatureCollection","comparison":{metadata},"threshold_m":0.125,"connectivity":4,"features":{features},"regions":{regions}}}"#
+    );
+    assert_eq!(String::from_utf8(out)?, expected + "\n");
+    Ok(())
+}
+
+#[test]
+fn propagate_short_writes_during_a_feature_and_in_the_table() -> Result<()> {
+    let grid = MosaicGrid::new(32632, [10., 0., 500_000., 0., -10., 100.], [1, 1])?;
+    // Enough for the collection header but not the first polygon.
+    let mut short = [0u8; 128];
+    let mut sink = io::sink();
+    let cells = [M(1.)];
+    let mut out = short.as_mut_slice();
+    assert!(export(&grid, &cells, 100., 0., &mut sink, &mut out, &Value::Null).is_err());
+    let mut table = short.as_mut_slice();
+    assert!(export(&grid, &cells, 100., 0., &mut table, &mut sink, &Value::Null).is_err());
+    Ok(())
+}
+
+#[test]
 fn separate_signs_diagonals_and_rows() -> Result<()> {
     let grid = MosaicGrid::new(32632, [10., 0., 500_000., 0., -10., 100.], [2, 4])?;
     // Diagonals cannot join. Nor can the last column wrap to the next row.
@@ -118,5 +191,44 @@ fn southern_cells_use_standard_false_northing() -> Result<()> {
         serde_json::from_value(result["regions"][0]["bbox"].clone())?;
     assert!(west < 157.25 && 157.25 < east);
     assert!(south < -20.25 && -20.25 < north);
+    Ok(())
+}
+
+#[test]
+#[ignore = "manual comparison of region export costs"]
+fn measure_export() -> Result<()> {
+    use std::{env, fs::File, io::Write, path::Path, time::Instant};
+
+    // A fresh directory lets two builds compare every output byte. By
+    // default the workload streams both files to a sink.
+    let dir = env::var_os("GRID62_REGIONS_DIR");
+    let writer = |name: &str| -> io::Result<io::BufWriter<Box<dyn Write>>> {
+        let out: Box<dyn Write> = match &dir {
+            Some(dir) => Box::new(File::create_new(Path::new(dir).join(name))?),
+            None => Box::new(io::sink()),
+        };
+        Ok(io::BufWriter::new(out))
+    };
+    let grid = MosaicGrid::new(32632, [1., 0., 500_000., 0., -1., 256.], [256, 256])?;
+    for case in ["sparse", "masked", "dense", "checker"] {
+        let cells: Vec<_> = (0..256 * 256)
+            .map(|i| {
+                let (row, col) = (i / 256, i % 256);
+                match case {
+                    "sparse" if row != col => M(0.),
+                    "masked" if col >= 128 => Lost,
+                    "checker" if (row + col) % 2 == 1 => M(-1.),
+                    _ => M(1.),
+                }
+            })
+            .collect();
+        let mut table = writer(&format!("{case}.txt"))?;
+        let mut out = writer(&format!("{case}.geojson"))?;
+        let start = Instant::now();
+        export(&grid, &cells, 1., 0., &mut table, &mut out, &Value::Null)?;
+        out.flush()?;
+        table.flush()?;
+        println!("{case}: {:.2?}", start.elapsed());
+    }
     Ok(())
 }

@@ -68,3 +68,40 @@ physical cause.
 
 Run `cargo test --locked --example regions` to check gaps, thresholds,
 region boundaries, the UTM seam and the date line.
+
+## Measure GeoJSON export
+
+The writer streams one feature per selected cell and keeps one summary
+per region. When the [comparison caches projected corners](../terrain/README.md#how-much-projection-work-is-shared),
+the writer also reuses up to 4,093 encoded coordinate pairs. It still
+clips cells touching or crossing 180° individually.
+
+To time the [four synthetic cases](tests.rs) without writing files, run
+
+```sh
+cargo test --locked --example regions measure_export -- --ignored --nocapture
+```
+
+To inspect the GeoJSON and text tables or compare two builds byte for byte,
+set `GRID62_REGIONS_DIR` to an existing empty directory. The four cases
+together write about 76 MiB. Use a fresh directory for each run.
+
+All cases use a 256 × 256 grid of 1 m cells in EPSG:32632. The sparse case
+raises only the main diagonal. The masked case raises the western half
+and loses coverage in the east. Dense raises every cell, while checkerboard
+alternates gains and losses so every cell forms its own region. All gains
+and losses are 1 m in magnitude.
+
+| Case | GeoJSON bytes | Export time (ms) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: |
+| Sparse | 142,899 | 15.3 → 10.3 | 7,924 → 7,944 |
+| Masked | 11,896,009 | 879.8 → 252.6 | 8,444 → 8,756 |
+| Dense | 23,800,664 | 1,730.9 → 509.8 | 8,972 → 9,256 |
+| Checkerboard | 36,685,683 | 3,067.8 → 1,510.8 | 23,928 → 18,660 |
+
+Each pair compares `bf87ff9` with the updated writer. The files matched
+byte for byte. Values are medians of three local runs per case, alternating
+build order with Rust 1.93.1, optimisations off and one low-priority process
+at a time. We timed export through the final flush of both files on tmpfs.
+For peak RSS we ran each case in a separate process under `/usr/bin/time`.
+These measurements exclude survey reads and depend on the build and host.
