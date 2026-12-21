@@ -1,5 +1,45 @@
 # Grid62 release notes
 
+## 0.1.2
+
+### Read and compare surveys
+
+- Use `MosaicGrid::plan` and `World::mosaic_from_plan_at` to project up to
+  65,536 output centres once for several snapshots. Each read validates
+  its own layer and arrays. Larger grids still work with `mosaic_on_at`.
+  See [paired reads](README.md#compare-snapshots-on-the-same-grid).
+- Use `Window::at_point` to find one native cell in its primary zone,
+  including at the date line and polar caps. The [history example](examples/history/README.md)
+  reads height and source from one pinned session per publication.
+- Inspect a layer's resolution, data type and units with
+  `World::layer_info_at` or `World::layer_info_in`.
+
+### Import and edit rasters
+
+- Use `World::begin_import` and check `Import::base` against the snapshot
+  you reviewed before importing. The CLI checks `--expect` on the actual
+  write session.
+- Geographic GeoTIFF sampling uses the original tiepoint at pixel edges.
+  Integer rasters with fractional no-data tags that round to a valid
+  sample code now fail validation. Use an exact code such as `254`.
+- Layer creation protects existing Zarr children. Reading a malformed
+  layer group now returns an error. Unrelated application records no
+  longer trigger an overview rebuild just because they share a layer name.
+- Consecutive patches in the same native chunk share one load and flush
+  in slice order. See [operation counts](examples/measure.md#consecutive-patch-edits).
+
+### Comparison reports
+
+- The companion CLI saves a replayable `request.json` with each survey
+  comparison. Site boundaries and survey footprints use the same centres
+  as both rasters.
+- [GeoJSON export](examples/regions/README.md#measure-geojson-export) reuses
+  encoded vertices and streams features in the original order. Cells
+  crossing the date line still contribute their area once.
+
+The v1 storage layout, Rust 1.93 minimum and optional `geotiff` feature
+are unchanged. Existing Grid62 repositories need no migration.
+
 ## 0.1.1
 
 - Use `Zone::projector()` to project WGS 84 vertices into one UTM or UPS
