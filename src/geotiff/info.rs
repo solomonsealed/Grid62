@@ -34,6 +34,8 @@ pub struct GeoTiffInfo {
     pub compression: u16,
     /// Declared GDAL no-data value, which may itself be NaN.
     pub nodata: Option<f32>,
+    // Reconstructing the tiepoint from the rounded origin can move an edge.
+    pub(super) tiepoint: [f64; 4],
 }
 
 impl GeoTiffInfo {
@@ -91,6 +93,7 @@ impl GeoTiffInfo {
             sample_type: tiff.image_chunk_buffer_layout(0)?.sample_type,
             compression: tiff.find_tag_unsigned(Tag::Compression)?.unwrap_or(1),
             nodata,
+            tiepoint: [i, j, x, y],
         })
     }
 
