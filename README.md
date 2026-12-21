@@ -31,11 +31,11 @@ you can reopen the exact elevations it used, even after the next survey.
 With Rust 1.93 or later, add Grid62 to your project.
 
 ```sh
-cargo add grid62@0.1.1
+cargo add grid62@0.1.2
 ```
 
 For GeoTIFF imports, add `--features geotiff`. See the
-[Rust API documentation](https://docs.rs/grid62/0.1.1/grid62/).
+[Rust API documentation](https://docs.rs/grid62/0.1.2/grid62/).
 
 From a checkout of this repository, run the [Seattle example](examples/seattle.rs).
 
