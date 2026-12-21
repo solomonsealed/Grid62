@@ -5,9 +5,9 @@ use std::collections::{HashMap, hash_map::Entry};
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
-    Error, GridError, Level, Result, SnapshotId, Window, World, Zone, chunks,
+    Error, GridError, Level, Result, SnapshotId, World, Zone, chunks,
     grid::{longitude_span, wrap},
-    metadata,
+    metadata, pyramid,
 };
 
 // Group samples within one output tile so scratch space stays independent of image size.
@@ -222,6 +222,8 @@ impl World {
         let mut projections = HashMap::new();
         let mut paths = HashMap::new();
         let mut output = Vec::new();
+        let mut reader = chunks::PointReader::new(&store);
+        let mut last = None;
 
         for top in (0..rows).step_by(TILE) {
             for left in (0..cols).step_by(TILE) {
@@ -239,25 +241,23 @@ impl World {
                     }
                 }
 
-                // Fetch each touched chunk once per tile, including when thousands
-                // of output centres fall in a single source cell.
-                for ((zone, _, _), points) in groups {
-                    let window = enclosing_window(zone, level, &points)?;
+                // Use the previous tile's last chunk before any other group can
+                // evict it. The reader checks the full array and chunk key.
+                let first = last.and_then(|key| groups.remove(&key).map(|points| (key, points)));
+                for (key @ (zone, row, col), points) in first.into_iter().chain(groups) {
                     let path = match paths.entry(zone) {
                         Entry::Occupied(entry) => entry.into_mut(),
                         Entry::Vacant(entry) => {
+                            let window = pyramid::tile(zone, level, row, col)?;
                             entry.insert(metadata::array_path(&store, layer, window).await?)
                         }
                     };
-                    let data = chunks::read(&store, path, window).await?;
                     // Delay the large allocation until the layer and level are valid.
                     if output.is_empty() {
                         output.resize(count, f32::NAN);
                     }
-                    for (r, c, index) in points {
-                        output[index] =
-                            data[(r - window.row()) * window.cols() + (c - window.col())];
-                    }
+                    reader.gather(path, row, col, &points, &mut output).await?;
+                    last = Some(key);
                 }
             }
         }
@@ -288,24 +288,4 @@ fn source_cell(
         return Err(GridError::InvalidPoint.into());
     }
     Ok((zone, row as usize, col as usize))
-}
-
-// A sparse mosaic may need just one value per chunk.
-fn enclosing_window(zone: Zone, level: Level, points: &[(usize, usize, usize)]) -> Result<Window> {
-    let (mut top, mut left, _) = points[0];
-    let (mut bottom, mut right) = (top, left);
-    for &(row, col, _) in points {
-        top = top.min(row);
-        left = left.min(col);
-        bottom = bottom.max(row);
-        right = right.max(col);
-    }
-    Ok(Window::new(
-        zone,
-        level,
-        top,
-        left,
-        bottom - top + 1,
-        right - left + 1,
-    )?)
 }

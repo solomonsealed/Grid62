@@ -21,20 +21,21 @@ struct Chunk {
 }
 
 fn chunks(array: &ArrayPath, w: Window) -> impl Iterator<Item = Chunk> {
-    let path = &array.key;
     let rows = w.row() / SIDE..(w.row() + w.rows()).div_ceil(SIDE);
     let cols = w.col() / SIDE..(w.col() + w.cols()).div_ceil(SIDE);
-    rows.flat_map(move |r| {
-        cols.clone().map(move |c| Chunk {
-            key: format!("{path}/c/{r}/{c}"),
-            row: r * SIDE,
-            col: c * SIDE,
-            cell_bytes: array.data_type.width(),
-        })
-    })
+    rows.flat_map(move |r| cols.clone().map(move |c| Chunk::new(array, r, c)))
 }
 
 impl Chunk {
+    fn new(array: &ArrayPath, r: usize, c: usize) -> Self {
+        Self {
+            key: format!("{}/c/{r}/{c}", array.key),
+            row: r * SIDE,
+            col: c * SIDE,
+            cell_bytes: array.data_type.width(),
+        }
+    }
+
     // Pair each row's range in window cells with its range in chunk bytes.
     fn rows(&self, w: Window) -> impl Iterator<Item = (Range<usize>, Range<usize>)> {
         let start = self.col.max(w.col());
@@ -71,6 +72,53 @@ impl Chunk {
             return Err(Error::Incompatible(self.key.clone()));
         }
         Ok(Some(raw))
+    }
+}
+
+// A mosaic visits sparse sets of cells. Keep one checked chunk in its native
+// representation for the next tile, including a missing chunk (no bytes).
+pub(crate) struct PointReader<'a> {
+    store: &'a Store,
+    key: String,
+    raw: Option<Vec<u8>>,
+}
+
+impl<'a> PointReader<'a> {
+    pub fn new(store: &'a Store) -> Self {
+        Self {
+            store,
+            key: String::new(),
+            raw: None,
+        }
+    }
+
+    // The output starts as NaN, and each index belongs to exactly one group.
+    pub async fn gather(
+        &mut self,
+        array: &ArrayPath,
+        row: usize,
+        col: usize,
+        points: &[(usize, usize, usize)],
+        output: &mut [f32],
+    ) -> Result<()> {
+        let chunk = Chunk::new(array, row, col);
+        if self.key != chunk.key {
+            // Release the previous buffer before decoding its replacement.
+            self.key.clear();
+            self.raw = None;
+            self.raw = chunk.load(self.store).await?;
+            self.key = chunk.key;
+        }
+        if let Some(raw) = &self.raw {
+            for &(r, c, index) in points {
+                let cell = (r - chunk.row) * SIDE + (c - chunk.col);
+                let start = cell * chunk.cell_bytes;
+                output[index] = array
+                    .data_type
+                    .decode(&raw[start..start + chunk.cell_bytes]);
+            }
+        }
+        Ok(())
     }
 }
 
