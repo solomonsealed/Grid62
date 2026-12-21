@@ -1,8 +1,12 @@
 //! Exercise the public window API against actual Icechunk snapshots.
 
-use grid62::{Error, Level, Patch, Window, World, Zone};
-use icechunk::{Repository, Storage, new_in_memory_storage};
+use grid62::{DataType, Error, Level, Patch, SnapshotId, Window, World, Zone};
+use icechunk::{
+    Repository, Storage, Store, format::ByteRange, new_in_memory_storage, repository::VersionInfo,
+    store::StoreErrorKind,
+};
 use std::sync::Arc;
+use tokio::sync::RwLock;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -10,6 +14,178 @@ async fn new_world() -> Result<(World, Arc<dyn Storage + Send + Sync>)> {
     let storage = new_in_memory_storage().await?;
     let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
     Ok((World::create(repo).await?, storage))
+}
+
+async fn writer(world: &World) -> Result<Store> {
+    let session = world.repository().writable_session("main").await?;
+    Ok(Store::from_session(Arc::new(RwLock::new(session))).await)
+}
+
+async fn reader(world: &World, id: &SnapshotId) -> Result<Store> {
+    let session = world
+        .repository()
+        .readonly_session(&VersionInfo::SnapshotId(id.clone()))
+        .await?;
+    Ok(Store::from_session(Arc::new(RwLock::new(session))).await)
+}
+
+#[tokio::test]
+async fn caller_publishes_two_layers_and_a_record_in_one_snapshot() -> Result<()> {
+    let (world, _) = new_world().await?;
+    world.create_layer("height", Level::M1, "m").await?;
+    world
+        .create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)
+        .await?;
+    let window = Window::new(Zone::new(10)?, Level::M1, 0, 0, 1, 1)?;
+    let mut edits = [
+        Patch {
+            layer: "height",
+            window,
+            values: &[10.],
+        },
+        Patch {
+            layer: "cover",
+            window,
+            values: &[1.],
+        },
+    ];
+    let before = world.update(&edits).await?;
+    let store = writer(&world).await?;
+    edits[0].values = &[12.5];
+    edits[1].values = &[2.];
+    World::stage(&store, &edits).await?;
+    let record = r#"{"zarr_format":3,"node_type":"group","attributes":{"flight":7}}"#;
+    store.set("survey/zarr.json", record.into()).await?;
+
+    assert_eq!(World::read_in(&store, "height", window).await?, [12.5]);
+    assert_eq!(World::read_in(&store, "cover", window).await?, [2.]);
+    assert_eq!(world.latest().await?, before);
+    assert_eq!(world.read("height", window).await?, [10.]);
+    assert_eq!(world.read("cover", window).await?, [1.]);
+    assert!(
+        !reader(&world, &before)
+            .await?
+            .exists("survey/zarr.json")
+            .await?
+    );
+
+    let after = store
+        .session()
+        .write()
+        .await
+        .commit("Flight 7")
+        .execute()
+        .await?;
+    assert_eq!(world.latest().await?, after);
+    assert_eq!(
+        world.repository().lookup_snapshot(&after).await?.parent_id,
+        Some(before.clone())
+    );
+    let published = reader(&world, &after).await?;
+    assert_eq!(World::read_in(&published, "height", window).await?, [12.5]);
+    assert_eq!(World::read_in(&published, "cover", window).await?, [2.]);
+    let bytes = published.get("survey/zarr.json", &ByteRange::ALL).await?;
+    let survey: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(survey["attributes"]["flight"], 7);
+    assert_eq!(world.read_at(&before, "height", window).await?, [10.]);
+    assert_eq!(world.read_at(&before, "cover", window).await?, [1.]);
+    assert!(
+        !reader(&world, &before)
+            .await?
+            .exists("survey/zarr.json")
+            .await?
+    );
+    assert!(matches!(World::stage(&published, &edits).await,
+        Err(Error::Store(e)) if matches!(e.kind, StoreErrorKind::ReadOnly)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn caller_can_abort_or_discard_after_a_later_invalid_patch() -> Result<()> {
+    let (world, _) = new_world().await?;
+    let before = world
+        .create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)
+        .await?;
+    let window = Window::new(Zone::new(10)?, Level::M1, 0, 0, 1, 1)?;
+    let edit = Patch {
+        layer: "cover",
+        window,
+        values: &[2.],
+    };
+    let store = writer(&world).await?;
+    World::stage(&store, &[edit]).await?;
+    assert_eq!(World::read_in(&store, "cover", window).await?, [2.]);
+    drop(store);
+    assert_eq!(world.latest().await?, before);
+    assert!(world.read("cover", window).await?[0].is_nan());
+
+    let store = writer(&world).await?;
+    let invalid = Patch {
+        values: &[255.],
+        ..edit
+    };
+    assert!(matches!(
+        World::stage(&store, &[edit, invalid]).await,
+        Err(Error::InvalidValue {
+            data_type: DataType::UInt8,
+            ..
+        })
+    ));
+    assert_eq!(World::read_in(&store, "cover", window).await?, [2.]);
+    store.session().write().await.discard_changes()?;
+    assert!(World::read_in(&store, "cover", window).await?[0].is_nan());
+    assert_eq!(world.latest().await?, before);
+    assert!(world.read("cover", window).await?[0].is_nan());
+    Ok(())
+}
+
+#[tokio::test]
+async fn caller_store_checks_the_session_root_and_native_window() -> Result<()> {
+    let (world, _) = new_world().await?;
+    let before = world.create_layer("height", Level::M1, "m").await?;
+    let store = writer(&world).await?;
+    let window = Window::new(Zone::new(10)?, Level::M1, 0, 0, 1, 1)?;
+    let edit = Patch {
+        layer: "height",
+        window,
+        values: &[1.],
+    };
+    let coarse = Window::new(window.zone(), Level::M25, 0, 0, 1, 1)?;
+    assert!(matches!(
+        World::read_in(&store, "height", coarse).await,
+        Err(Error::NoLevel(..))
+    ));
+    assert!(matches!(
+        World::stage(
+            &store,
+            &[Patch {
+                window: coarse,
+                ..edit
+            }]
+        )
+        .await,
+        Err(Error::NoLevel(..))
+    ));
+    assert!(matches!(
+        World::stage(
+            &store,
+            &[Patch {
+                values: &[],
+                ..edit
+            }]
+        )
+        .await,
+        Err(Error::Shape { .. })
+    ));
+
+    let foreign = r#"{"zarr_format":3,"node_type":"group","attributes":{}}"#;
+    store.set("zarr.json", foreign.into()).await?;
+    assert!(matches!(World::read_in(&store, "height", window).await,
+        Err(Error::Incompatible(key)) if key == "zarr.json"));
+    assert!(matches!(World::stage(&store, &[edit]).await,
+        Err(Error::Incompatible(key)) if key == "zarr.json"));
+    assert_eq!(world.latest().await?, before);
+    Ok(())
 }
 
 #[tokio::test]

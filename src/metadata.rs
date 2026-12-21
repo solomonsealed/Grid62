@@ -50,8 +50,8 @@ async fn metadata(store: &Store, key: &str) -> Result<Value> {
 }
 
 // Check the pinned session, including when a caller has moved the branch.
-pub(crate) async fn checked(store: Store) -> Result<Store> {
-    let root = metadata(&store, "zarr.json").await?;
+pub(crate) async fn check_root(store: &Store) -> Result<()> {
+    let root = metadata(store, "zarr.json").await?;
     let attrs = &root["attributes"];
     if root["node_type"] != "group"
         || root["zarr_format"] != 3
@@ -60,7 +60,7 @@ pub(crate) async fn checked(store: Store) -> Result<Store> {
     {
         return Err(Error::Incompatible("zarr.json".into()));
     }
-    Ok(store)
+    Ok(())
 }
 
 fn layer_key(name: &str) -> Result<String> {
