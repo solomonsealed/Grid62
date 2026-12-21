@@ -69,3 +69,63 @@ the sample's compression and give no estimate of cloud traffic or latency.
 For the untimed boundary checks, run
 `cargo test --locked --test write_from --test mosaic`. The round trip
 covers 12°E, the equator at the date line, and both UTM/UPS transitions.
+
+## Count work inside a transaction
+
+One committed chunk key can hide many rewrites. Run the operation counters
+in the library test binary, which includes a small deletion check and an
+opt-in workload.
+
+```sh
+cargo test --locked --lib measure:: -- --include-ignored --nocapture --test-threads=1
+```
+
+Only unit test builds contain counters. Each row counts the work done by
+one future on the current Tokio task. Setup, validation reads after the
+operation, snapshot diffs and separately spawned tasks are outside its
+scope. For a successful operation the columns mean the following.
+
+- **Loads** count Grid62 chunk gets, including misses. **Decodes** and
+  **encodes** count Zstd decompression and compression calls. A missing
+  chunk needs no decode. An all-fill chunk can be deleted without encoding.
+- **Deletes** count explicit chunk removals, including obsolete overviews.
+- **Metadata reads** count Zarr documents fetched for validation, including
+  the root, layers, arrays and overview provenance. **Metadata writes**
+  count group and array sets. These exclude existence probes and listings.
+- **Keys** count distinct chunk coordinates in Icechunk's diff from the
+  previous head. A read or unchanged snapshot contributes zero.
+
+The counts describe library operations. Icechunk caching, manifests and
+storage layout determine physical requests. Use elapsed time for local
+comparisons only. No timing threshold is asserted.
+
+### Baseline before chunk reuse
+
+These counts agreed across three runs on commit `38363d8` with the test
+instrumentation added. Each process used Rust 1.93.1, unoptimized code,
+Icechunk 2.2.2 in memory, one test thread and a new repository. Operations
+run in the listed order and can reuse warm Icechunk state. The maximum
+resident set was 41,364–41,692 KiB for the whole test process on Linux
+(GNU `time -f %M` on the built test binary, excluding compilation).
+
+| Operation | Loads | Decodes | Encodes | Deletes | Metadata reads | Metadata writes | Keys |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Store zero in a missing chunk | 1 | 0 | 1 | 0 | 3 | 0 | 1 |
+| Clear its last value | 1 | 1 | 0 | 1 | 3 | 0 | 1 |
+| Change a populated survey | 2 | 2 | 1 | 0 | 3 | 0 | 1 |
+| Repeat the same survey | 1 | 1 | 0 | 0 | 3 | 0 | 0 |
+| Eight adjacent patches | 8 | 8 | 8 | 0 | 17 | 0 | 1 |
+| Eight alternating patches | 8 | 8 | 8 | 0 | 17 | 0 | 2 |
+| Dense 512 × 512 mosaic | 4 | 4 | 0 | 0 | 3 | 0 | 0 |
+| Rotated 512 × 512 mosaic | 4 | 4 | 0 | 0 | 3 | 0 | 0 |
+| Empty XYZ tile at zoom 0 | 1,156 | 0 | 0 | 0 | 125 | 0 | 0 |
+| Mosaic across the date line | 4 | 4 | 0 | 0 | 5 | 0 | 0 |
+| Refresh one 1 km overview | 2 | 2 | 1 | 0 | 189 | 62 | 1 |
+
+The first two rows use a separate repository. The survey covers
+`[9.001, 0.001, 9.002, 0.002]` on a 1 m float32 layer. Eight one-cell
+patches touch either one populated chunk or alternate between two. The
+dense and rotated grids sample the same ramp in zone 32. The empty
+global tile and 1 × 1,024 date-line strip use a 1 km layer. The refresh
+changes one of four 500 m values and checks both the new mean and the
+source snapshot. See [the workload](../src/measure.rs) for exact inputs.

@@ -14,6 +14,18 @@
 #![doc = include_str!("../examples/seattle.rs")]
 //! ```
 
+// The opt-in workload lives in the unit test binary. Production builds
+// expand each counter to an empty statement.
+macro_rules! count {
+    ($field:ident) => {
+        #[cfg(test)]
+        crate::measure::record(|counts| counts.$field += 1);
+    };
+}
+
+#[cfg(test)]
+mod measure;
+
 mod mosaic;
 
 mod chunks;

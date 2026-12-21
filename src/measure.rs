@@ -1,0 +1,188 @@
+//! Count Grid62 operations for one future, independently of committed keys.
+//! Run the workload with the command in examples/measure.md.
+
+use std::{cell::Cell, time::Instant};
+
+use icechunk::{Repository, repository::VersionInfo};
+
+use crate::{
+    Level::{Km1, M1, M500},
+    MosaicGrid, Patch, Reduction, Result, SnapshotId, Window, World, XyzTile, Zone,
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Counts {
+    pub loads: usize,
+    pub decodes: usize,
+    pub encodes: usize,
+    pub deletes: usize,
+    pub metadata_reads: usize,
+    pub metadata_writes: usize,
+}
+
+tokio::task_local! {
+    static CURRENT: Cell<Counts>;
+}
+
+// Only the future inside scope contributes. Other tests can run in parallel.
+pub(super) fn record(update: impl FnOnce(&mut Counts)) {
+    let _ = CURRENT.try_with(|cell| {
+        let mut counts = cell.get();
+        update(&mut counts);
+        cell.set(counts);
+    });
+}
+
+async fn measure<T>(
+    label: &str,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<(T, Counts)> {
+    CURRENT
+        .scope(Cell::default(), async {
+            let start = Instant::now();
+            let value = operation.await?;
+            let counts = CURRENT.with(Cell::get);
+            println!("{label:<20} {:>10.2?} {counts:?}", start.elapsed());
+            Ok((value, counts))
+        })
+        .await
+}
+
+async fn write(
+    world: &World,
+    label: &str,
+    operation: impl Future<Output = Result<SnapshotId>>,
+    expected_keys: usize,
+) -> Result<Counts> {
+    let from = world.latest().await?;
+    let (to, counts) = measure(label, operation).await?;
+    // A no-op has no transaction. Exclude the diff itself from the counters.
+    let keys = if from == to {
+        0
+    } else {
+        let diff = world
+            .repository()
+            .diff(&VersionInfo::SnapshotId(from), &VersionInfo::SnapshotId(to))
+            .await?;
+        diff.updated_chunks
+            .values()
+            .map(|indices| indices.len())
+            .sum()
+    };
+    println!("  changed_chunk_keys={keys}");
+    assert_eq!(keys, expected_keys, "{label}");
+    Ok(counts)
+}
+
+type TestResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+async fn world() -> TestResult<World> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    Ok(World::create(repo).await?)
+}
+
+#[tokio::test]
+async fn distinguish_missing_chunks_and_deletions() -> TestResult<()> {
+    let world = world().await?;
+    world.create_layer("z", M1, "m").await?;
+    let w = Window::new(Zone::new(32)?, M1, 0, 0, 1, 1)?;
+    let first = write(&world, "Fill", world.write("z", w, &[0.]), 1).await?;
+    assert_eq!((first.loads, first.decodes, first.encodes), (1, 0, 1));
+    let clear = write(&world, "Clear", world.write("z", w, &[f32::NAN]), 1).await?;
+    assert_eq!(
+        (clear.loads, clear.decodes, clear.encodes, clear.deletes),
+        (1, 1, 0, 1)
+    );
+    assert_eq!((clear.metadata_reads, clear.metadata_writes), (3, 0));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "opt-in in-memory workload, see examples/measure.md"]
+async fn operation_counts() -> TestResult<()> {
+    let world = world().await?;
+    world.create_layer("z", M1, "m").await?;
+    let bounds = [9.001, 0.001, 9.002, 0.002];
+    let import = |v| world.write_from("z", bounds, M1, move |_, _| Some(v));
+    import(1.).await?;
+    write(&world, "Changed import", import(2.), 1).await?;
+    let before = world.latest().await?;
+    let same = write(&world, "Repeat import", import(2.), 0).await?;
+    assert_eq!(same.encodes, 0);
+    assert_eq!(world.latest().await?, before);
+
+    let zone = Zone::new(32)?;
+    // Populate both chunks before measuring eight distinct one-cell edits.
+    let row = 9_399_800;
+    world
+        .write("z", Window::new(zone, M1, row, 401_150, 1, 1)?, &[2.])
+        .await?;
+    for (label, stride, value, keys) in [
+        ("Adjacent edits", 0, 3., 1),
+        ("Alternating edits", 1000, 4., 2),
+    ] {
+        let mut patches = Vec::new();
+        for i in 0..8 {
+            let col = 400_150 + i + (i % 2) * stride;
+            patches.push(Patch {
+                layer: "z",
+                window: Window::new(zone, M1, row, col, 1, 1)?,
+                values: std::slice::from_ref(&value),
+            });
+        }
+        write(&world, label, world.update(&patches), keys).await?;
+        for p in patches {
+            assert_eq!(world.read("z", p.window).await?, [value]);
+        }
+    }
+
+    // The two projected grids traverse the same 512 × 512 values in different orders.
+    let dense = Window::new(zone, M1, 9_399_488, 400_000, 512, 512)?;
+    let slope: Vec<_> = (0..512 * 512).map(|i| i as f32).collect();
+    let id = world.write("z", dense, &slope).await?;
+    let grid = MosaicGrid::new(32632, dense.transform(), [512; 2])?;
+    let (values, _) = measure("Dense grid", world.mosaic_on_at(&id, "z", M1, &grid)).await?;
+    assert_eq!(values, slope);
+    let rotated = MosaicGrid::new(32632, [0., -1., 500_512., -1., 0., 512.], [512; 2])?;
+    let (values, _) = measure("Rotated grid", world.mosaic_on_at(&id, "z", M1, &rotated)).await?;
+    for (i, v) in values.into_iter().enumerate() {
+        assert_eq!(v, slope[(i % 512) * 512 + 511 - i / 512]);
+    }
+
+    world.create_layer("seam", Km1, "m").await?;
+    let grid = XyzTile::new(0, 0, 0)?.grid()?;
+    let (values, sparse) = measure("Empty XYZ z0", world.mosaic_on("seam", Km1, &grid)).await?;
+    assert!(values.iter().all(|v| v.is_nan()));
+    assert_eq!(sparse.decodes, 0);
+
+    // Two tiles on each side of the date line. Both zones address chunk (9, 0).
+    for (zone, col, value) in [(60, 733, 0.), (1, 66, 7.)] {
+        let cell = Window::new(Zone::new(zone)?, Km1, 9399, col, 1, 1)?;
+        world.write("seam", cell, &[value]).await?;
+    }
+    let bounds = [179.9999, 0., -179.9999, 0.001];
+    let (values, _) = measure("Date line", world.mosaic("seam", bounds, Km1, [1, 1024])).await?;
+    assert_eq!(values[..512], [0.; 512]);
+    assert_eq!(values[512..], [7.; 512]);
+
+    world.create_layer("coast", M500, "m").await?;
+    let block = Window::new(zone, M500, 10, 10, 2, 2)?;
+    world.write("coast", block, &[1., 2., 3., 4.]).await?;
+    world.rebuild_overviews("coast", Reduction::Mean).await?;
+    let edit = world.write("coast", block, &[5., 2., 3., 4.]).await?;
+    write(
+        &world,
+        "Refresh",
+        world.refresh_overviews("coast", Reduction::Mean),
+        1,
+    )
+    .await?;
+    let parent = Window::new(zone, Km1, 5, 5, 1, 1)?;
+    let overview = world
+        .read_overview_at(&world.latest().await?, "coast", parent)
+        .await?;
+    assert_eq!(overview.values, [3.5]);
+    assert_eq!(overview.source, edit);
+    Ok(())
+}
