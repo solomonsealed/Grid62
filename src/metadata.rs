@@ -49,15 +49,15 @@ async fn metadata(store: &Store, key: &str) -> Result<Value> {
     )?)
 }
 
+fn is_v3_group(node: &Value) -> bool {
+    node["zarr_format"] == 3 && node["node_type"] == "group"
+}
+
 // Check the pinned session, including when a caller has moved the branch.
 pub(crate) async fn check_root(store: &Store) -> Result<()> {
     let root = metadata(store, "zarr.json").await?;
     let attrs = &root["attributes"];
-    if root["node_type"] != "group"
-        || root["zarr_format"] != 3
-        || attrs["grid62:version"] != 1
-        || attrs["utm:grid"] != grid()
-    {
+    if !is_v3_group(&root) || attrs["grid62:version"] != 1 || attrs["utm:grid"] != grid() {
         return Err(Error::Incompatible("zarr.json".into()));
     }
     Ok(())
@@ -99,12 +99,18 @@ pub(crate) async fn create_layer(
     for id in 1..=62 {
         let zone = Zone::new(id)?;
         let path = format!("{zone}/{name}");
-        if store.exists(&format!("{path}/zarr.json")).await? {
+        let level_path = format!("{path}/{level}");
+        let key = format!("{level_path}/{name}/zarr.json");
+        // Icechunk allows child nodes without explicit parent groups. Check
+        // each destination before a set can replace a pre-existing document.
+        if store.exists(&format!("{path}/zarr.json")).await?
+            || store.exists(&format!("{level_path}/zarr.json")).await?
+            || store.exists(&key).await?
+        {
             return Err(Error::AlreadyExists(name.into()));
         }
         group(store, &path, json!({})).await?;
-        group(store, &format!("{path}/{level}"), json!({})).await?;
-        let key = format!("{path}/{level}/{name}/zarr.json");
+        group(store, &level_path, json!({})).await?;
         let array = array_metadata(zone, level, units, data_type);
         store.set(&key, array.to_string().into()).await?;
     }
@@ -144,7 +150,7 @@ pub(crate) async fn layer<'a>(store: &Store, name: &'a str) -> Result<Layer<'a>>
     let Some(data_type) = variable["data_type"].as_str().and_then(DataType::from_name) else {
         return Err(Error::Incompatible(key));
     };
-    if info["attributes"] != layer_metadata(name, level, units, data_type) {
+    if !is_v3_group(&info) || info["attributes"] != layer_metadata(name, level, units, data_type) {
         return Err(Error::Incompatible(key));
     }
     Ok(Layer {

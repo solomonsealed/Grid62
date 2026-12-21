@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use grid62::{Error, Level, Window, World, Zone};
+use grid62::{Error, Level, Patch, Window, World, Zone};
 use icechunk::{Repository, Store, format::ByteRange, repository::VersionInfo};
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -29,6 +29,69 @@ async fn reader(world: &World) -> Result<Store> {
 
 const ARRAY: &str = "01/depth/1km/depth/zarr.json";
 const CHUNK: &str = "01/depth/1km/depth/c/18/0";
+
+#[tokio::test]
+async fn create_layer_preserves_nodes_with_implicit_parents() -> Result<()> {
+    let (world, store) = setup().await?;
+    let level_key = "10/height/1m/zarr.json";
+    let array_key = "01/cover/1km/cover/zarr.json";
+    let group = r#"{"zarr_format":3,"node_type":"group","attributes":{"survey":7}}"#;
+    store.set(level_key, group.into()).await?;
+    store
+        .set(array_key, store.get(ARRAY, &ByteRange::ALL).await?)
+        .await?;
+    let head = store
+        .session()
+        .write()
+        .await
+        .commit("Add nested nodes")
+        .execute()
+        .await?;
+    let before = reader(&world).await?;
+
+    for (name, level, key) in [
+        ("height", Level::M1, level_key),
+        ("cover", Level::Km1, array_key),
+    ] {
+        assert!(matches!(
+            world.create_layer(name, level, "m").await,
+            Err(Error::AlreadyExists(existing)) if existing == name
+        ));
+        assert_eq!(world.latest().await?, head);
+        let after = reader(&world).await?;
+        assert!(!after.exists(&format!("layers/{name}/zarr.json")).await?);
+        assert_eq!(
+            before.get(key, &ByteRange::ALL).await?,
+            after.get(key, &ByteRange::ALL).await?
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn layer_attributes_alone_do_not_identify_a_v3_group() -> Result<()> {
+    let (_, store) = setup().await?;
+    let key = "layers/depth/zarr.json";
+    let mut layer: Value = serde_json::from_slice(&store.get(key, &ByteRange::ALL).await?)?;
+    layer["zarr_format"] = 2.into();
+    store.set(key, layer.to_string().into()).await?;
+    let window = Window::new(Zone::new(1)?, Level::Km1, 18_399, 799, 1, 1)?;
+    let patch = Patch {
+        layer: "depth",
+        window,
+        values: &[1.],
+    };
+    assert!(matches!(
+        World::read_in(&store, "depth", window).await,
+        Err(Error::Incompatible(path)) if path == key
+    ));
+    assert!(matches!(
+        World::stage(&store, &[patch]).await,
+        Err(Error::Incompatible(path)) if path == key
+    ));
+    assert!(!store.exists(CHUNK).await?);
+    Ok(())
+}
 
 #[tokio::test]
 async fn edge_chunks_are_padded_and_removed_when_cleared() -> Result<()> {
