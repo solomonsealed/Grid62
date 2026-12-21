@@ -40,7 +40,8 @@ pub struct GeoTiffInfo {
 
 impl GeoTiffInfo {
     /// Inspect a header without reading pixels or opening a write session.
-    /// Invalid or ambiguous georeferencing is an error.
+    /// Invalid or ambiguous georeferencing is an error. For integer rasters
+    /// this also rejects fractional no-data tags that round to a sample code.
     pub fn read(reader: impl Read + Seek) -> Result<Self, GeoTiffError> {
         Self::from_decoder(&mut Decoder::new(reader)?)
     }
@@ -78,19 +79,19 @@ impl GeoTiffInfo {
         if !(west < east && south < north && east.is_finite() && south.is_finite()) {
             return Err(Unsupported("invalid extent or pixel scale"));
         }
+        let sample_type = tiff.image_chunk_buffer_layout(0)?.sample_type;
         let nodata = tiff
             .find_tag(Tag::GdalNodata)?
             .map(|v| v.into_string())
             .transpose()?
-            .map(|s| s.trim_end_matches('\0').trim().parse::<f32>())
-            .transpose()
-            .map_err(|_| Unsupported("invalid GDAL_NODATA value"))?;
+            .map(|s| parse_nodata(&s, sample_type))
+            .transpose()?;
         Ok(Self {
             epsg,
             registration,
             transform: [dx, 0., west, 0., -dy, north],
             shape: [height, width],
-            sample_type: tiff.image_chunk_buffer_layout(0)?.sample_type,
+            sample_type,
             compression: tiff.find_tag_unsigned(Tag::Compression)?.unwrap_or(1),
             nodata,
             tiepoint: [i, j, x, y],
@@ -117,6 +118,46 @@ impl GeoTiffInfo {
         }
         Ok(())
     }
+}
+
+fn parse_nodata(text: &str, sample_type: Option<DecodingSampleType>) -> Result<f32, GeoTiffError> {
+    use DecodingSampleType::{I16, U8, U16};
+
+    let text = text.trim_end_matches('\0').trim();
+    let value: f32 = text
+        .parse()
+        .map_err(|_| Unsupported("invalid GDAL_NODATA value"))?;
+    // Every supported integer code round-trips through f32 exactly.
+    let matches_code = match sample_type {
+        Some(U8) => f32::from(value as u8) == value,
+        Some(U16) => f32::from(value as u16) == value,
+        Some(I16) => f32::from(value as i16) == value,
+        _ => false,
+    };
+    if matches_code && !is_decimal_integer(text) {
+        return Err(Unsupported(
+            "fractional GDAL_NODATA rounds to an integer sample. Specify an exact no-data code",
+        ));
+    }
+    Ok(value)
+}
+
+// Check the original decimal digits since even f64 can round a fraction
+// to a whole number or underflow to zero. Trailing zeros cancel decimal places.
+fn is_decimal_integer(text: &str) -> bool {
+    let unsigned = text.trim_start_matches(['+', '-']);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let zeros = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .rev()
+        .take_while(|&b| b == b'0')
+        .count();
+    zeros == whole.len() + fraction.len()
+        || exponent
+            .parse::<i64>()
+            .is_ok_and(|e| e >= fraction.len() as i64 - zeros as i64)
 }
 
 // A key is [id, storage tag, count, value or offset]. Accept only inline
