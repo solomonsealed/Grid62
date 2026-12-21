@@ -352,6 +352,12 @@ destination centre is projected back into the original raster to choose
 the containing pixel. Only pixels in that source rectangle can be cleared.
 NaN and GDAL no-data preserve previous values by default.
 
+For integer rasters, use an exact no-data code such as `254` or `2.54e2`.
+Both readers reject a fractional `GDAL_NODATA` tag if rounding it to `f32`
+would hide an integer sample. For example, `1e-50` could hide measured zeros.
+NaN and out-of-range integer codes such as `-9999` for uint8 match no
+pixels. Float32 rasters use the tag rounded to Float32.
+
 For large surveys, give `GeoTiffReader` a cache budget in bytes. This example
 allows 8 MiB of decoded source pixels.
 

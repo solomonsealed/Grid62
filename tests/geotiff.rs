@@ -477,3 +477,101 @@ async fn projected_partial_tiles_fill_overlap_and_southern_storage() -> Result<(
     );
     Ok(())
 }
+
+// One 100 m pixel over zone 32, row 27447, column 5672.
+fn tagged_pixel<C: tiff::encoder::colortype::ColorType>(
+    value: C::Inner,
+    nodata: &str,
+) -> Result<Cursor<Vec<u8>>>
+where
+    [C::Inner]: tiff::encoder::TiffValue,
+{
+    let mut file = Cursor::new(Vec::new());
+    {
+        let mut encoder = TiffEncoder::new(&mut file)?;
+        let mut image = encoder.new_image::<C>(1, 1)?;
+        let tags = image.encoder();
+        tags.write_tag(Tag::GeoKeyDirectoryTag, &projected_keys(32632)[..])?;
+        tags.write_tag(Tag::ModelPixelScaleTag, &[100_f64, 100., 0.][..])?;
+        tags.write_tag(
+            Tag::ModelTiepointTag,
+            &[0_f64, 0., 0., 667_200., 6_655_300., 0.][..],
+        )?;
+        tags.write_tag(Tag::GdalNodata, nodata)?;
+        image.write_data(&[value])?;
+    }
+    file.set_position(0);
+    Ok(file)
+}
+
+#[test]
+fn reject_nodata_that_rounds_to_an_integer_sample() -> Result<()> {
+    use tiff::encoder::colortype::{Gray8, Gray16, GrayI16};
+
+    for file in [
+        tagged_pixel::<Gray8>(0, "1e-50")?,
+        tagged_pixel::<Gray8>(254, "254.000001")?,
+        tagged_pixel::<Gray16>(65535, "65535.00000000000000001")?,
+        tagged_pixel::<GrayI16>(-32768, "-32768.000001")?,
+        tagged_pixel::<GrayI16>(0, "-1e-400")?,
+    ] {
+        for error in [
+            GeoTiffInfo::read(file.clone()).unwrap_err(),
+            GeoTiff::read(file.clone()).unwrap_err(),
+            GeoTiffReader::new(file, 4).err().unwrap(),
+        ] {
+            assert!(
+                matches!(error, GeoTiffError::Unsupported(reason) if reason.contains("GDAL_NODATA"))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn preserve_exact_integer_and_float_nodata_semantics() -> Result<()> {
+    use tiff::encoder::colortype::{Gray8, Gray16, Gray32Float, GrayI16};
+
+    for (file, expected) in [
+        (tagged_pixel::<Gray8>(254, "2.54e2")?, None),
+        (tagged_pixel::<Gray8>(0, "-0.0e-400")?, None),
+        (tagged_pixel::<Gray16>(65535, "655350E-1")?, None),
+        (tagged_pixel::<GrayI16>(-32768, "-32768.0")?, None),
+        (tagged_pixel::<Gray8>(0, "-9999")?, Some(0.)),
+        (tagged_pixel::<Gray8>(254, "254.125")?, Some(254.)),
+        (tagged_pixel::<Gray16>(0, "NaN")?, Some(0.)),
+        (tagged_pixel::<Gray32Float>(254., "254.000001")?, None),
+    ] {
+        let eager = GeoTiff::read(file.clone())?;
+        let mut stream = GeoTiffReader::new(file, 4)?;
+        let (lon, lat) = (11.99923369819411, 60.00041741516804);
+        assert_eq!(eager.sample(lon, lat), expected);
+        assert_eq!(stream.sample(lon, lat)?, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_nodata_cannot_clear_an_existing_observation() -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    world.create_layer("height", M100, "m").await?;
+    let cell = Window::new(Zone::new(32)?, M100, 27447, 5672, 1, 1)?;
+    let before = world.write("height", cell, &[42.]).await?;
+    let file = tagged_pixel::<tiff::encoder::colortype::Gray8>(0, "1e-50")?;
+    let result = async {
+        let mut source = GeoTiffReader::new(file, 4)?;
+        world
+            .write_geotiff_with_policy("height", M100, &mut source, NoDataPolicy::Clear)
+            .await
+    }
+    .await;
+    assert!(matches!(
+        result,
+        Err(Error::GeoTiff(GeoTiffError::Unsupported(_)))
+    ));
+    assert_eq!(world.latest().await?, before);
+    assert_eq!(world.read("height", cell).await?, [42.]);
+    Ok(())
+}
