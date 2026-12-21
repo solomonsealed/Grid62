@@ -8,7 +8,7 @@ use icechunk::{
     store::{KeyNotFoundError, StoreErrorKind},
 };
 
-use crate::{Error, Result, Window, metadata::ArrayPath};
+use crate::{DataType, Error, Result, Window, metadata::ArrayPath};
 
 pub(crate) const SIDE: usize = 1000;
 const CELLS: usize = SIDE * SIDE;
@@ -95,6 +95,12 @@ pub(crate) async fn read(store: &Store, array: &ArrayPath, w: Window) -> Result<
     Ok(result)
 }
 
+fn empty_chunk(data_type: DataType) -> Vec<u8> {
+    let mut fill = vec![0; data_type.width()];
+    data_type.encode(f32::NAN, &mut fill);
+    fill.repeat(CELLS)
+}
+
 pub(crate) async fn write(
     store: &Store,
     array: &ArrayPath,
@@ -110,14 +116,8 @@ pub(crate) async fn write(
     }
     let data_type = array.data_type;
     data_type.validate(values)?;
-    for chunk in chunks(array, w) {
-        let existing = chunk.load(store).await?;
-        let missing = existing.is_none();
-        let mut raw = existing.unwrap_or_else(|| {
-            let mut fill = vec![0; chunk.cell_bytes];
-            data_type.encode(f32::NAN, &mut fill);
-            fill.repeat(CELLS)
-        });
+    edit(store, array, w, |chunk, existing| {
+        let mut raw = existing.unwrap_or_else(|| empty_chunk(data_type));
         for (cells, bytes) in chunk.rows(w) {
             for (value, data) in values[cells]
                 .iter()
@@ -126,6 +126,59 @@ pub(crate) async fn write(
                 data_type.encode(*value, data);
             }
         }
+        Ok(Some(raw))
+    })
+    .await
+}
+
+// Sample in tile order directly into native bytes. A missing chunk needs no
+// allocation until the first non-fill sample.
+pub(crate) async fn sample(
+    store: &Store,
+    array: &ArrayPath,
+    tile: Window,
+    mut source: impl FnMut(usize) -> Result<Option<f32>>,
+) -> Result<()> {
+    let data_type = array.data_type;
+    edit(store, array, tile, |chunk, mut raw| {
+        let mut changed = false;
+        for (cells, bytes) in chunk.rows(tile) {
+            for (i, offset) in cells.zip(bytes.step_by(chunk.cell_bytes)) {
+                let Some(value) = source(i)? else { continue };
+                if raw.is_none() && value.is_nan() {
+                    continue;
+                }
+                let buffer = raw.get_or_insert_with(|| empty_chunk(data_type));
+                let data = &mut buffer[offset..offset + chunk.cell_bytes];
+                let old = data_type.decode(data);
+                if value.to_bits() == old.to_bits() || (value.is_nan() && old.is_nan()) {
+                    continue;
+                }
+                data_type.validate(&[value])?;
+                data_type.encode(value, data);
+                changed = true;
+            }
+        }
+        Ok(if changed { raw } else { None })
+    })
+    .await
+}
+
+// The callback owns the loaded buffer. Return it to flush, or None to skip
+// the write. All-fill buffers are removed from storage.
+async fn edit(
+    store: &Store,
+    array: &ArrayPath,
+    w: Window,
+    mut apply: impl FnMut(&Chunk, Option<Vec<u8>>) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    let data_type = array.data_type;
+    for chunk in chunks(array, w) {
+        let existing = chunk.load(store).await?;
+        let missing = existing.is_none();
+        let Some(raw) = apply(&chunk, existing)? else {
+            continue;
+        };
         if raw
             .chunks_exact(chunk.cell_bytes)
             .all(|data| data_type.decode(data).is_nan())

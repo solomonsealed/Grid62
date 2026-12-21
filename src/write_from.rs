@@ -128,9 +128,7 @@ impl Import {
                     let tile =
                         Window::new(zone, level, rows.start, cols.start, rows.len(), cols.len())?;
                     let [size, _, x0, _, _, y0] = tile.transform();
-                    let mut cells = chunks::read(&store, &path, tile).await?;
-                    let mut changed = false;
-                    for (i, cell) in cells.iter_mut().enumerate() {
+                    chunks::sample(&store, &path, tile, |i| {
                         let x = x0 + (i % tile.cols()) as f64 * size + size / 2.0;
                         let y = y0 - (i / tile.cols()) as f64 * size - size / 2.0;
                         let (lon, lat) =
@@ -140,16 +138,13 @@ impl Import {
                         if (south..=north).contains(&lat)
                             && (lon - west).rem_euclid(360.0) <= span
                             && zone.covers(lon, 0.0, lat, lat)
-                            && let Some(value) = sample(lon, lat)?
                         {
-                            changed |= value.to_bits() != cell.to_bits()
-                                && !(value.is_nan() && cell.is_nan());
-                            *cell = value;
+                            sample(lon, lat)
+                        } else {
+                            Ok(None)
                         }
-                    }
-                    if changed {
-                        chunks::write(&store, &path, tile, &cells).await?;
-                    }
+                    })
+                    .await?;
                 }
             }
         }
