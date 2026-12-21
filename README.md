@@ -95,6 +95,9 @@ assert_eq!(saved, values);
 Use `World::open(repo)` to reopen an existing Grid62 repository.
 `World::read` reads the current tip of `main`. For a consistent view of several
 layers, call `World::latest` once and pass that ID to each `read_at`.
+Use `world.layer_info_at(&snapshot, "elevation").await?` to check one layer's
+native cell size, storage type and units at that snapshot. If you already
+have an Icechunk store, use `World::layer_info_in(&store, "elevation").await?`.
 
 Try the [private S3 and R2 example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md) to create a repository,
 reopen it and verify an edit. It also runs locally against a disposable

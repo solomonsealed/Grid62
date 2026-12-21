@@ -31,6 +31,7 @@ pub use data_type::DataType;
 pub use diff::CellChange;
 pub use grid::{GridError, Level, Projector, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
+pub use metadata::LayerInfo;
 pub use mosaic::MosaicGrid;
 pub use overview::Reduction;
 pub use pyramid::Overview;

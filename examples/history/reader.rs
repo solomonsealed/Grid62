@@ -8,11 +8,12 @@ mod manifest;
 #[path = "tests.rs"]
 mod tests;
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::Arc};
 
 use grid62::{DataType, Level, MosaicGrid, Patch, SnapshotId, Window, World, Zone, icechunk};
-use icechunk::{Repository, repository::VersionInfo};
+use icechunk::{Repository, Store, repository::VersionInfo};
 use serde_json::{Value, json};
+use tokio::sync::RwLock;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -80,37 +81,27 @@ async fn seed(world: &World) -> Result<Value> {
     }))
 }
 
-// Resolve native resolution and units on the same snapshot as the sample.
-// Grid62 also checks the complete layer and array metadata when reading.
+// Resolve both catalog entries in the same pinned session.
 async fn native(world: &World, id: &SnapshotId, layer: &str, keys: Option<&str>) -> Result<Level> {
     let version = VersionInfo::SnapshotId(id.clone());
     let session = world.repository().readonly_session(&version).await?;
-    let metadata = async |name: &str| -> Result<Value> {
-        let path = icechunk::format::Path::try_from(format!("/layers/{name}").as_str())?;
-        let group = session.get_group(&path).await?;
-        let node: Value = serde_json::from_slice(&group.user_data)?;
-        Ok(node["attributes"]["utm:layer"].clone())
-    };
-    let elevation = metadata(layer).await?;
-    if elevation["variables"][0]["units"] != "m" {
+    let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+    let elevation = World::layer_info_in(&store, layer).await?;
+    if elevation.units != "m" {
         return Err(format!("{layer} must use metres (m) at {id}").into());
     }
     if let Some(name) = keys {
-        let source = metadata(name).await?;
-        let variable = &source["variables"][0];
-        if source["native"] != elevation["native"]
-            || variable["data_type"] != "uint8"
-            || variable["units"] != "1"
+        let source = World::layer_info_in(&store, name).await?;
+        if source.native != elevation.native
+            || source.data_type != DataType::UInt8
+            || source.units != "1"
         {
             return Err(
                 format!("expected a matching dimensionless uint8 source layer at {id}").into(),
             );
         }
     }
-    Level::ALL
-        .into_iter()
-        .find(|l| elevation["native"] == l.to_string())
-        .ok_or_else(|| format!("unknown native resolution at {id}").into())
+    Ok(elevation.native)
 }
 
 async fn trace(world: &World, input: &Value, q: &Query<'_>) -> Result<Value> {

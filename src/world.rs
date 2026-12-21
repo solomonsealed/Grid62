@@ -11,7 +11,7 @@ use icechunk::{
 };
 use tokio::sync::RwLock;
 
-use crate::{DataType, Error, Level, Result, SnapshotId, Window, chunks, metadata};
+use crate::{DataType, Error, LayerInfo, Level, Result, SnapshotId, Window, chunks, metadata};
 
 /// A versioned grid on the `main` branch of an Icechunk repository.
 #[derive(Debug)]
@@ -86,6 +86,24 @@ impl World {
         let store = self.writer().await?;
         metadata::create_layer(&store, name, level, units, data_type).await?;
         commit(&store, format!("Create layer {name}")).await
+    }
+
+    /// Look up one layer at a fixed snapshot without listing the catalog.
+    ///
+    /// Checks the Grid62 root and the named layer. Each data read still
+    /// validates the arrays it uses.
+    pub async fn layer_info_at(&self, id: &SnapshotId, layer: &str) -> Result<LayerInfo> {
+        let store = self.reader(id).await?;
+        metadata::layer_info(&store, layer).await
+    }
+
+    /// Look up one layer in the caller's read-only or writable Icechunk store.
+    ///
+    /// As with [`Self::read_in`], release session locks first and avoid
+    /// concurrent edits while reading. The store selects the snapshot.
+    pub async fn layer_info_in(store: &Store, layer: &str) -> Result<LayerInfo> {
+        metadata::check_root(store).await?;
+        metadata::layer_info(store, layer).await
     }
 
     /// Read the latest snapshot in row-major order, starting at the northwest corner.
