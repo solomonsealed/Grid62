@@ -1,5 +1,22 @@
 # Grid62 release notes
 
+## 0.1.1
+
+- Use `Zone::projector()` to project WGS 84 vertices into one UTM or UPS
+  zone. Reuse the same projector across a line that crosses a zone boundary.
+  Call `unproject` to convert metres back to longitude and latitude.
+  See the [road example](README.md#draw-a-road-across-a-zone-boundary).
+- Use `World::stage` and `World::read_in` with your own Icechunk store to
+  publish raster edits and application data in one snapshot. Commit only
+  after all writes succeed. If an edit fails, discard the session or all
+  pending changes. Run the [session example](examples/session.rs) with
+  `cargo run --locked --example session`.
+- The [README](README.md#why-grid62) explains how local projections and
+  snapshots help when a survey crosses zones or changes over time.
+
+The v1 storage layout, Rust 1.93 minimum and optional `geotiff` feature
+are unchanged. Existing repositories need no migration.
+
 ## 0.1.0
 
 Grid62 stores a raster in 60 UTM strips and two UPS polar grids. An
