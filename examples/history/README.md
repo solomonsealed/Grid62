@@ -47,8 +47,11 @@ history read REPO MANIFEST LON LAT FROM TO NEW_DIR
 
 Pass a local repository, a JSON manifest, WGS 84 longitude and latitude in
 degrees, two calendar dates and a fresh output directory. Both commands
-refuse an existing output directory. The reader samples the nearest native
-cell in the point's primary zone using `World::mosaic_on_at`.
+refuse an existing output directory. The reader uses `Window::at_point` to
+locate the native cell in the point's primary zone. Each publication opens
+one read-only Icechunk session for its layer descriptions, height and
+optional source key. The reader checks the native resolution at every
+snapshot before reusing the cell address.
 
 - The opening sample is the last publication on or before `FROM`. The reader
   adds all later publications through `TO`. Set the dates equal to inspect
@@ -59,7 +62,9 @@ cell in the point's primary zone using `World::mosaic_on_at`.
   `null` on the first row and whenever either height is missing. A missing
   height is `null`. The `change` field describes coverage or a numeric change.
 - Plot spacing follows publication order. Long series use fewer labels.
-  The JSON retains every sample, including full source names and revisions.
+  The JSON retains every sample and the complete source record. Repeated
+  sources borrow one manifest entry in memory and appear in full at each
+  use on disk.
 
 Start with the demo's `manifest.json`. For a height-only repository, omit
 both `source_layer` and `sources`. For example, replace the placeholder below

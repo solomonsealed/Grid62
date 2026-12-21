@@ -522,6 +522,7 @@ dependencies = [
  "futures-util",
  "icechunk",
  "proj4rs",
+ "serde",
  "serde_json",
  "thiserror",
  "tiff",
