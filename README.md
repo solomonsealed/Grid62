@@ -16,7 +16,16 @@ stores data in [chunks of 1,000 × 1,000 cells](SPEC.md#cell-values).
 
 ## Try it
 
-With Rust 1.93 or later, run the [Seattle example](examples/seattle.rs).
+With Rust 1.93 or later, add Grid62 to your project.
+
+```sh
+cargo add grid62@0.1.0
+```
+
+For GeoTIFF imports, add `--features geotiff`. See the
+[Rust API documentation](https://docs.rs/grid62/0.1.0/grid62/).
+
+From a checkout of this repository, run the [Seattle example](examples/seattle.rs).
 
 ```sh
 cargo run --locked --example seattle
@@ -29,8 +38,10 @@ and corrects one cell. It needs no survey files or cloud credentials.
 Zone 10, 228 × 225 cells. Northwest cell changed from 42 m to 42.5 m.
 ```
 
-For a local repository, the [Rust CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md) can import a GeoTIFF,
-inspect a snapshot and export a georeferenced raster as JSON.
+The separate [Rust CLI](https://github.com/solomonsealed/Grid62/blob/main/cli/README.md)
+can import a GeoTIFF, trace a point through time and export a
+[QGIS project](https://github.com/solomonsealed/Grid62/blob/main/cli/QGIS.md)
+for a pair of saved surveys.
 
 ## Cross a zone boundary with real terrain
 
@@ -50,9 +61,8 @@ check 8,100 pairs of heights against GDAL.
 
 ## Use an Icechunk repository
 
-Grid62 is in development. To try it from another Rust project, add this
-checkout as a path dependency with `cargo add --path /path/to/grid62`.
-The crate re-exports the version of Icechunk it uses.
+Grid62 re-exports the version of Icechunk it uses as `grid62::icechunk`.
+To work with a local checkout, use `cargo add --path /path/to/grid62`.
 
 This example assumes an async function with an empty `icechunk::Repository` called `repo`.
 
