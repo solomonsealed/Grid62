@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use grid62::{Error, Level, Patch, Window, World, Zone};
+use grid62::{DataType, Error, Level, Patch, Window, World, Zone};
 use icechunk::{Repository, Store, format::ByteRange, repository::VersionInfo};
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -69,12 +69,56 @@ async fn create_layer_preserves_nodes_with_implicit_parents() -> Result<()> {
 }
 
 #[tokio::test]
+async fn layer_info_tracks_the_selected_snapshot_and_preserves_array_checks() -> Result<()> {
+    let (world, store) = setup().await?;
+    let before = world.latest().await?;
+    let key = "layers/depth/zarr.json";
+    let mut layer: Value = serde_json::from_slice(&store.get(key, &ByteRange::ALL).await?)?;
+    let variable = &mut layer["attributes"]["utm:layer"]["variables"][0];
+    variable["units"] = "cm".into();
+    variable["data_type"] = "uint16".into();
+    store.set(key, layer.to_string().into()).await?;
+    let staged = World::layer_info_in(&store, "depth").await?;
+    assert_eq!(staged.native, Level::Km1);
+    assert_eq!(staged.data_type, DataType::UInt16);
+    assert_eq!(staged.units, "cm");
+
+    let after = store
+        .session()
+        .write()
+        .await
+        .commit("Update only the catalog")
+        .execute()
+        .await?;
+    let original = world.layer_info_at(&before, "depth").await?;
+    assert_eq!(original.data_type, DataType::Float32);
+    assert_eq!(original.units, "m");
+    assert_eq!(world.layer_info_at(&after, "depth").await?, staged);
+    assert!(matches!(
+        world.layer_info_at(&after, "missing").await,
+        Err(Error::NoLayer(name)) if name == "missing"
+    ));
+
+    // This array still carries the original type and units.
+    let cell = Window::new(Zone::new(1)?, Level::Km1, 0, 0, 1, 1)?;
+    assert!(matches!(
+        world.read_at(&after, "depth", cell).await,
+        Err(Error::Incompatible(path)) if path == ARRAY
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn layer_attributes_alone_do_not_identify_a_v3_group() -> Result<()> {
     let (_, store) = setup().await?;
     let key = "layers/depth/zarr.json";
     let mut layer: Value = serde_json::from_slice(&store.get(key, &ByteRange::ALL).await?)?;
     layer["zarr_format"] = 2.into();
     store.set(key, layer.to_string().into()).await?;
+    assert!(matches!(
+        World::layer_info_in(&store, "depth").await,
+        Err(Error::Incompatible(path)) if path == key
+    ));
     let window = Window::new(Zone::new(1)?, Level::Km1, 18_399, 799, 1, 1)?;
     let patch = Patch {
         layer: "depth",

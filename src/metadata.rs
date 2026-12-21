@@ -122,6 +122,27 @@ pub(crate) struct ArrayPath {
     pub data_type: DataType,
 }
 
+/// Checked catalog entry for a single native raster layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LayerInfo {
+    /// Cell size of the native arrays in each projection.
+    pub native: Level,
+    /// Storage type of the native samples.
+    pub data_type: DataType,
+    /// Units declared by the layer, such as `"m"` or `"1"`.
+    pub units: String,
+}
+
+pub(crate) async fn layer_info(store: &Store, name: &str) -> Result<LayerInfo> {
+    let layer = layer(store, name).await?;
+    Ok(LayerInfo {
+        native: layer.native,
+        data_type: layer.data_type,
+        units: layer.units,
+    })
+}
+
 #[derive(PartialEq)]
 pub(crate) struct Layer<'a> {
     name: &'a str,

@@ -83,8 +83,7 @@ async fn open(dir: &str) -> Result<World> {
     Ok(World::open(repo).await?)
 }
 
-// Read the public Zarr layer descriptions at the selected snapshot. Grid62
-// handles array validation, sampling, projection and writes.
+// Only inspect needs the full catalog, including the raw Zarr descriptions.
 async fn layers(world: &World, snapshot: &SnapshotId) -> Result<BTreeMap<String, Value>> {
     let session = world
         .repository()
@@ -114,15 +113,14 @@ async fn layers(world: &World, snapshot: &SnapshotId) -> Result<BTreeMap<String,
 }
 
 async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Level, String)> {
-    let catalog = layers(world, snapshot).await?;
-    let info = catalog.get(name).ok_or_else(|| {
-        format!("no layer {name:?} at {snapshot}, use grid62 inspect to list available layers")
-    })?;
-    let size = level(info["native"].as_str().ok_or("missing native cell size")?)?;
-    let units = info["variables"][0]["units"]
-        .as_str()
-        .ok_or("missing layer units")?;
-    Ok((size, units.to_owned()))
+    match world.layer_info_at(snapshot, name).await {
+        Ok(info) => Ok((info.native, info.units)),
+        Err(grid62::Error::NoLayer(_)) => Err(format!(
+            "no layer {name:?} at {snapshot}, use grid62 inspect to list available layers"
+        )
+        .into()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn check_expected(expected: &SnapshotId, actual: &SnapshotId) -> Result<()> {
@@ -344,6 +342,35 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn named_lookup_skips_unrelated_malformed_layers() -> Result<()> {
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+
+        let storage = icechunk::new_in_memory_storage().await?;
+        let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+        let world = World::create(repo).await?;
+        world.create_layer("height", Level::M10, "m").await?;
+        let session = world.repository().writable_session("main").await?;
+        let store = icechunk::Store::from_session(Arc::new(RwLock::new(session))).await;
+        let group = r#"{"zarr_format":3,"node_type":"group","attributes":{}}"#;
+        store.set("layers/broken/zarr.json", group.into()).await?;
+        let id = store
+            .session()
+            .write()
+            .await
+            .commit("Add an incomplete layer")
+            .execute()
+            .await?;
+        assert_eq!(
+            layer(&world, &id, "height").await?,
+            (Level::M10, "m".into())
+        );
+        assert!(layer(&world, &id, "broken").await.is_err());
+        assert!(layers(&world, &id).await.is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn import_rechecks_the_writer_after_main_moves() -> Result<()> {
