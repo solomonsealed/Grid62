@@ -8,7 +8,7 @@ use icechunk::{
     store::{KeyNotFoundError, StoreErrorKind},
 };
 
-use crate::{DataType, Error, Result, Window, metadata::ArrayPath};
+use crate::{DataType, Error, Patch, Result, Window, metadata::ArrayPath};
 
 pub(crate) const SIDE: usize = 1000;
 const CELLS: usize = SIDE * SIDE;
@@ -49,6 +49,22 @@ impl Chunk {
                 j * self.cell_bytes..(j + width) * self.cell_bytes,
             )
         })
+    }
+
+    fn replace(&self, raw: &mut Option<Vec<u8>>, data_type: DataType, w: Window, values: &[f32]) {
+        for (cells, bytes) in self.rows(w) {
+            let row = &values[cells];
+            if raw.is_none() && row.iter().all(|v| v.is_nan()) {
+                continue;
+            }
+            let buffer = raw.get_or_insert_with(|| empty_chunk(data_type));
+            for (value, data) in row
+                .iter()
+                .zip(buffer[bytes].chunks_exact_mut(self.cell_bytes))
+            {
+                data_type.encode(*value, data);
+            }
+        }
     }
 
     async fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
@@ -149,12 +165,7 @@ fn empty_chunk(data_type: DataType) -> Vec<u8> {
     fill.repeat(CELLS)
 }
 
-pub(crate) async fn write(
-    store: &Store,
-    array: &ArrayPath,
-    w: Window,
-    values: &[f32],
-) -> Result<()> {
+fn validate(data_type: DataType, w: Window, values: &[f32]) -> Result<()> {
     let expected = w.rows() * w.cols();
     if values.len() != expected {
         return Err(Error::Shape {
@@ -162,21 +173,43 @@ pub(crate) async fn write(
             actual: values.len(),
         });
     }
+    data_type.validate(values)
+}
+
+pub(crate) async fn write(
+    store: &Store,
+    array: &ArrayPath,
+    w: Window,
+    values: &[f32],
+) -> Result<()> {
+    write_run(store, array, w, values, &[]).await
+}
+
+// Only single-chunk patches can share a run. Validate the first patch
+// before touching any of its chunks, even if it spans several.
+pub(crate) async fn write_run(
+    store: &Store,
+    array: &ArrayPath,
+    w: Window,
+    values: &[f32],
+    following: &[Patch<'_>],
+) -> Result<()> {
     let data_type = array.data_type;
-    data_type.validate(values)?;
-    edit(store, array, w, |chunk, existing| {
-        let mut raw = existing.unwrap_or_else(|| empty_chunk(data_type));
-        for (cells, bytes) in chunk.rows(w) {
-            for (value, data) in values[cells]
-                .iter()
-                .zip(raw[bytes].chunks_exact_mut(chunk.cell_bytes))
-            {
-                data_type.encode(*value, data);
-            }
-        }
-        Ok(Some(raw))
+    validate(data_type, w, values)?;
+    let mut result = Ok(());
+    edit(store, array, w, |chunk, mut raw| {
+        chunk.replace(&mut raw, data_type, w, values);
+        // A caller-owned session must retain all earlier valid edits even
+        // when a later patch fails. Flush that prefix before returning.
+        result = following.iter().try_for_each(|patch| {
+            validate(data_type, patch.window, patch.values)?;
+            chunk.replace(&mut raw, data_type, patch.window, patch.values);
+            Ok(())
+        });
+        Ok(raw)
     })
-    .await
+    .await?;
+    result
 }
 
 // Sample in tile order directly into native bytes. A missing chunk needs no
@@ -223,7 +256,6 @@ async fn edit(
     let data_type = array.data_type;
     for chunk in chunks(array, w) {
         let existing = chunk.load(store).await?;
-        let missing = existing.is_none();
         let Some(raw) = apply(&chunk, existing)? else {
             continue;
         };
@@ -231,10 +263,10 @@ async fn edit(
             .chunks_exact(chunk.cell_bytes)
             .all(|data| data_type.decode(data).is_nan())
         {
-            if !missing {
-                count!(deletes);
-                store.delete(&chunk.key).await?;
-            }
+            // A missing chunk acquires a buffer only after a non-fill write.
+            // If a later patch clears it, retain the deletion in the history.
+            count!(deletes);
+            store.delete(&chunk.key).await?;
         } else {
             let mut codec = zstd::bulk::Compressor::new(5)?;
             codec.include_checksum(true)?;

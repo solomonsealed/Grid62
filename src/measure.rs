@@ -131,7 +131,12 @@ async fn operation_counts() -> TestResult<()> {
                 values: std::slice::from_ref(&value),
             });
         }
-        write(&world, label, world.update(&patches), keys).await?;
+        let counts = write(&world, label, world.update(&patches), keys).await?;
+        if stride == 0 {
+            assert_eq!((counts.loads, counts.decodes, counts.encodes), (1, 1, 1));
+            // Root, layer and array, each checked once for the entire run.
+            assert_eq!(counts.metadata_reads, 3);
+        }
         for p in patches {
             assert_eq!(world.read("z", p.window).await?, [value]);
         }

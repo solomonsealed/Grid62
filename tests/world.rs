@@ -334,3 +334,101 @@ async fn edits_to_one_chunk_apply_in_order() -> Result<()> {
     assert_eq!(world.update(&[]).await?, head);
     Ok(())
 }
+
+#[tokio::test]
+async fn staged_runs_flush_at_boundaries_and_before_errors() -> Result<()> {
+    let (world, _) = new_world().await?;
+    let before = world
+        .create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)
+        .await?;
+    let zone = Zone::new(10)?;
+    let area = Window::new(zone, Level::M1, 0, 998, 1, 4)?;
+    let left = Patch {
+        layer: "cover",
+        window: Window::new(zone, Level::M1, 0, 998, 1, 2)?,
+        values: &[1., 2.],
+    };
+    let right = Patch {
+        window: Window::new(zone, Level::M1, 0, 1000, 1, 2)?,
+        values: &[3., 4.],
+        ..left
+    };
+    let crossing = Patch {
+        window: Window::new(zone, Level::M1, 0, 999, 1, 2)?,
+        values: &[5., 6.],
+        ..left
+    };
+    let store = writer(&world).await?;
+    World::stage(&store, &[left, right, left, crossing]).await?;
+    assert_eq!(
+        World::read_in(&store, "cover", area).await?,
+        [1., 5., 6., 4.]
+    );
+
+    let zero = Patch {
+        values: &[0., 7.],
+        ..left
+    };
+    let short = Patch {
+        values: &[9.],
+        ..left
+    };
+    let edits = [left, zero, short, left];
+    assert!(matches!(
+        World::stage(&store, &edits).await,
+        Err(Error::Shape { .. })
+    ));
+    assert_eq!(
+        World::read_in(&store, "cover", area).await?,
+        [0., 7., 6., 4.]
+    );
+    assert!(matches!(
+        world.update(&edits).await,
+        Err(Error::Shape { .. })
+    ));
+    assert_eq!(world.latest().await?, before);
+
+    // A bad code in the second chunk cannot stage half of a crossing patch.
+    let invalid = Patch {
+        values: &[8., 255.],
+        ..crossing
+    };
+    let store = writer(&world).await?;
+    assert!(matches!(
+        World::stage(&store, &[left, invalid]).await,
+        Err(Error::InvalidValue { .. })
+    ));
+    let values = World::read_in(&store, "cover", area).await?;
+    assert_eq!(values[..2], [1., 2.]);
+    assert!(values[2..].iter().all(|v| v.is_nan()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn setting_then_clearing_an_absent_chunk_preserves_its_history() -> Result<()> {
+    let (world, _) = new_world().await?;
+    let empty = world.create_layer("height", Level::M1, "m").await?;
+    let zone = Zone::new(10)?;
+    let set = Patch {
+        layer: "height",
+        window: Window::new(zone, Level::M1, 0, 0, 1, 1)?,
+        values: &[0.],
+    };
+    let clear = Patch {
+        values: &[f32::NAN],
+        ..set
+    };
+    assert_eq!(world.update(&[clear, clear]).await?, empty);
+    let after = world.update(&[set, clear]).await?;
+    assert_eq!(
+        world.changed_windows(&empty, &after, "height").await?,
+        [Window::new(zone, Level::M1, 0, 0, 1000, 1000)?]
+    );
+    assert!(
+        !reader(&world, &after)
+            .await?
+            .exists("10/height/1m/height/c/0/0")
+            .await?
+    );
+    Ok(())
+}
