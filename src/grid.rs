@@ -522,6 +522,26 @@ impl Window {
         self.zone.transform_at(self.level, self.row, self.col)
     }
 
+    // Whether a strip and its overlap cover the whole window. In projected
+    // metres the strip narrows away from the equator, and parallels bow
+    // towards the pole at the central meridian. The corners and the points
+    // nearest that meridian therefore decide for every cell.
+    pub(crate) fn covered(self) -> Result<bool, GridError> {
+        let projector = self.zone.projector()?;
+        let [size, _, west, _, _, north] = self.transform();
+        let east = west + self.cols as f64 * size;
+        let south = north - self.rows as f64 * size;
+        for x in [west, east, 500_000_f64.clamp(west, east)] {
+            for y in [south, north] {
+                let (lon, lat) = projector.unproject(x, y)?;
+                if !self.zone.covers(lon, 0.0, lat, lat) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Split this window at storage chunk boundaries.
     ///
     /// Parts run north to south, then west to east, and cover every cell once.
@@ -695,6 +715,48 @@ mod tests {
             assert_eq!(window.rows(), window.cols());
             assert!((2_220..2_230).contains(&window.rows()));
         }
+    }
+
+    #[test]
+    fn six_outline_points_decide_whether_a_strip_covers_a_window() {
+        // Compare with every cell corner, not just the outline.
+        let brute = |w: Window| {
+            let projector = w.zone.projector().unwrap();
+            let [size, _, west, _, _, north] = w.transform();
+            (0..=w.rows).all(|row| {
+                (0..=w.cols).all(|col| {
+                    let (x, y) = (west + col as f64 * size, north - row as f64 * size);
+                    let (lon, lat) = projector.unproject(x, y).unwrap();
+                    w.zone.covers(lon, 0.0, lat, lat)
+                })
+            })
+        };
+        let mut found = [0; 2];
+        for id in [1, 32] {
+            let zone = Zone::new(id).unwrap();
+            // The northern limit, 47°N, the equator and the southern limit.
+            for row in [66, 75, 4_190, 9_395, 18_260, 18_285] {
+                for col in (0..790).step_by(18) {
+                    let window = Window::new(zone, Level::Km1, row, col, 10, 10).unwrap();
+                    let covered = window.covered().unwrap();
+                    assert_eq!(covered, brute(window), "{window:?}");
+                    found[usize::from(covered)] += 1;
+                }
+            }
+            // This northern edge crosses the limit only near the meridian.
+            let edge = |row, col, cols| Window::new(zone, Level::M100, row, col, 1, cols).unwrap();
+            for (window, covered) in [
+                (edge(668, 3_700, 1), true),
+                (edge(668, 4_000, 1), false),
+                (edge(668, 4_299, 1), true),
+                (edge(668, 3_700, 600), false),
+                (edge(669, 3_700, 600), true),
+            ] {
+                assert_eq!(brute(window), covered, "{window:?}");
+                assert_eq!(window.covered().unwrap(), covered, "{window:?}");
+            }
+        }
+        assert!(found[0] > 50 && found[1] > 50, "{found:?}");
     }
 
     #[test]

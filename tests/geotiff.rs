@@ -9,7 +9,7 @@ use std::io::Cursor;
 use geotiff::{STEP, fixture};
 use grid62::{
     Error, GeoTiff, GeoTiffError, GeoTiffInfo, GeoTiffReader,
-    Level::{M1, M100},
+    Level::{self, M1, M25, M100},
     NoDataPolicy, Window, World, Zone, icechunk,
 };
 use tiff::{encoder::TiffEncoder, tags::Tag};
@@ -559,6 +559,116 @@ async fn projected_partial_tiles_fill_overlap_and_southern_storage() -> Result<(
         [0., 1., 1., 2.]
     );
     Ok(())
+}
+
+// Number the pixels, except for one in seven that holds the missing code.
+fn numbered(
+    epsg: u16,
+    [west, north, step]: [f64; 3],
+    [rows, cols]: [u32; 2],
+    nodata: Option<&str>,
+) -> Result<Cursor<Vec<u8>>> {
+    let pixels: Vec<f32> = (0..rows * cols)
+        .map(|i| if i % 7 == 3 { -9999. } else { i as f32 })
+        .collect();
+    let mut file = Cursor::new(Vec::new());
+    {
+        let mut encoder = TiffEncoder::new(&mut file)?;
+        let mut image = encoder.new_image::<tiff::encoder::colortype::Gray32Float>(cols, rows)?;
+        let tags = image.encoder();
+        tags.write_tag(Tag::GeoKeyDirectoryTag, &projected_keys(epsg)[..])?;
+        tags.write_tag(Tag::ModelPixelScaleTag, &[step, step, 0.][..])?;
+        tags.write_tag(Tag::ModelTiepointTag, &[0_f64, 0., 0., west, north, 0.][..])?;
+        if let Some(code) = nodata {
+            tags.write_tag(Tag::GdalNodata, code)?;
+        }
+        image.write_data(&pixels)?;
+    }
+    file.set_position(0);
+    Ok(file)
+}
+
+// A reader skips the projections for cells in its own zone. The geographic
+// writer still projects every cell, so both must select the same pixels.
+async fn compare_with_geographic_sampling(
+    epsg: u16,
+    origin: [f64; 3],
+    shape: [u32; 2],
+    level: Level,
+    policy: NoDataPolicy,
+) -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    let tagged = numbered(epsg, origin, shape, Some("-9999"))?;
+    let mut reader = GeoTiffReader::new(tagged.clone(), 1 << 20)?;
+    let source = GeoTiff::read(tagged)?;
+    let codes = GeoTiff::read(numbered(epsg, origin, shape, None)?)?;
+    let sample = |lon, lat| match policy {
+        NoDataPolicy::Preserve => source.sample(lon, lat),
+        NoDataPolicy::Clear => {
+            let code = codes.sample(lon, lat)?;
+            Some(if code == -9999. { f32::NAN } else { code })
+        }
+    };
+    let bounds = source.bounds();
+    let mut results = Vec::new();
+    for name in ["projected", "geographic"] {
+        world.create_layer(name, level, "m").await?;
+        let before = world
+            .write_from(name, bounds, level, |_, _| Some(-1.))
+            .await?;
+        let after = if name == "projected" {
+            world
+                .write_geotiff_with_policy(name, level, &mut reader, policy)
+                .await?
+        } else {
+            world.write_from(name, bounds, level, sample).await?
+        };
+        let windows = world.changed_windows(&before, &after, name).await?;
+        assert!(!windows.is_empty());
+        let mut cells = Vec::new();
+        for &window in &windows {
+            let values = world.read_at(&after, name, window).await?;
+            cells.extend(values.into_iter().map(|v| (!v.is_nan()).then_some(v)));
+        }
+        results.push((windows, cells));
+    }
+    assert!(results[0] == results[1], "EPSG:{epsg} {origin:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_zones_match_geographic_sampling_at_any_offset() -> Result<()> {
+    let compare = compare_with_geographic_sampling;
+    let origin = [512_345.678, 5_283_119.431, 37.3];
+    compare(32632, origin, [50, 90], M25, NoDataPolicy::Clear).await?;
+    let origin = [512_345.678, 5_283_119.431, 137.3];
+    compare(32732, origin, [50, 90], M100, NoDataPolicy::Preserve).await?;
+    // Every cell centre falls on a corner shared by four pixels.
+    let origin = [499_950., 5_299_950., 100.];
+    compare(32732, origin, [30, 40], M100, NoDataPolicy::Clear).await
+}
+
+#[tokio::test]
+async fn shared_zones_match_geographic_sampling_past_the_overlap() -> Result<()> {
+    let compare = compare_with_geographic_sampling;
+    // At 60° the strip ends 167 km from its meridian and the overlap 172 km.
+    let origin = [655_012.5, 6_660_037.5, 100.];
+    compare(32632, origin, [40, 250], M100, NoDataPolicy::Clear).await?;
+    let origin = [655_012.5, 3_350_037.5, 100.];
+    compare(32732, origin, [40, 250], M100, NoDataPolicy::Preserve).await
+}
+
+#[tokio::test]
+async fn shared_zones_match_geographic_sampling_at_grid_limits() -> Result<()> {
+    let compare = compare_with_geographic_sampling;
+    // Cross the date line, just north of the equator.
+    let origin = [825_000., 3_000., 100.];
+    compare(32660, origin, [30, 160], M100, NoDataPolicy::Clear).await?;
+    // Cross the central meridian, just south of 84°N.
+    let origin = [470_000., 9_328_000., 250.];
+    compare(32633, origin, [40, 240], M100, NoDataPolicy::Clear).await
 }
 
 // One 100 m pixel over zone 32, row 27447, column 5672.

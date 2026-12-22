@@ -8,6 +8,9 @@ use crate::grid::wrap;
 
 #[derive(Debug)]
 pub(super) struct Utm {
+    pub(super) zone: u8,
+    // Added to Grid62's signed northings to give those in the file.
+    pub(super) false_northing: f64,
     geographic: Proj,
     projected: Proj,
 }
@@ -63,6 +66,8 @@ impl Utm {
         const PAD: f64 = 1e-10;
         Ok((
             Self {
+                zone: zone as u8,
+                false_northing: if southern { 10_000_000. } else { 0. },
                 geographic,
                 projected,
             },
