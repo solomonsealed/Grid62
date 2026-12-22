@@ -300,12 +300,7 @@ pub(crate) fn take_native_chunks(diff: &mut Diff, info: &Layer<'_>) -> Result<Ch
 }
 
 pub(crate) fn tile(zone: Zone, level: Level, r: usize, c: usize) -> Result<Window> {
-    let [height, width] = zone.shape(level);
-    let row = r * SIDE;
-    let col = c * SIDE;
-    let rows = height.saturating_sub(row).min(SIDE);
-    let cols = width.saturating_sub(col).min(SIDE);
-    Ok(Window::new(zone, level, row, col, rows, cols)?)
+    Ok(Window::at_chunk(zone, level, [r, c])?)
 }
 
 fn array_path(array: &ArrayPath) -> Result<Path> {

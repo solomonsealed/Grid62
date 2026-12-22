@@ -10,7 +10,7 @@ use icechunk::{
 
 use crate::{DataType, Error, Patch, Result, Window, metadata::ArrayPath};
 
-pub(crate) const SIDE: usize = 1000;
+pub(crate) const SIDE: usize = Window::CHUNK_SIDE;
 const CELLS: usize = SIDE * SIDE;
 
 struct Chunk {
@@ -21,9 +21,10 @@ struct Chunk {
 }
 
 fn chunks(array: &ArrayPath, w: Window) -> impl Iterator<Item = Chunk> {
-    let rows = w.row() / SIDE..(w.row() + w.rows()).div_ceil(SIDE);
-    let cols = w.col() / SIDE..(w.col() + w.cols()).div_ceil(SIDE);
-    rows.flat_map(move |r| cols.clone().map(move |c| Chunk::new(array, r, c)))
+    w.chunks().map(|part| {
+        let [r, c] = part.chunk;
+        Chunk::new(array, r, c)
+    })
 }
 
 impl Chunk {
@@ -38,12 +39,12 @@ impl Chunk {
 
     // Pair each row's range in window cells with its range in chunk bytes.
     fn rows(&self, w: Window) -> impl Iterator<Item = (Range<usize>, Range<usize>)> {
-        let start = self.col.max(w.col());
-        let width = (self.col + SIDE).min(w.col() + w.cols()) - start;
-        let rows = self.row.max(w.row())..(self.row + SIDE).min(w.row() + w.rows());
-        rows.map(move |row| {
-            let i = (row - w.row()) * w.cols() + (start - w.col());
-            let j = (row - self.row) * SIDE + (start - self.col);
+        let part = w.part([self.row / SIDE, self.col / SIDE]);
+        let [top, left] = part.offset;
+        let width = part.cols.len();
+        part.rows.enumerate().map(move |(n, row)| {
+            let i = (top + n) * w.cols() + left;
+            let j = row * SIDE + part.cols.start;
             (
                 i..i + width,
                 j * self.cell_bytes..(j + width) * self.cell_bytes,
