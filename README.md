@@ -103,6 +103,10 @@ Try the [private S3 and R2 example](https://github.com/solomonsealed/Grid62/blob
 reopen it and verify an edit. It also runs locally against a disposable
 Moto server with dummy credentials.
 
+Window reads, mosaics and tiles request up to 16 chunks at a time and decode
+them one by one. On top of the returned values, allow for 16 compressed
+chunks and one decoded chunk of up to 4 MB.
+
 ### Publish rasters and application data together
 
 From a source checkout, run `cargo run --locked --example session`. The
