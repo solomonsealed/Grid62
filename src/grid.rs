@@ -1,6 +1,6 @@
 //! The fixed Grid62 lattice. Rows count south and columns count east.
 
-use std::fmt;
+use std::{fmt, ops::Range};
 
 use proj4rs::{Proj, adaptors::transform_xy};
 use thiserror::Error;
@@ -369,6 +369,9 @@ pub struct Window {
 }
 
 impl Window {
+    /// Rows and columns in one storage chunk, at every resolution.
+    pub const CHUNK_SIDE: usize = 1000;
+
     /// Select array cells by their zero-based starting row and column and counts.
     /// This checks the array extent only. A particular layer may have no data there.
     pub fn new(
@@ -417,6 +420,21 @@ impl Window {
             return Err(GridError::MultipleZones);
         }
         Self::project(zone, level, [west, south, west + span, north])
+    }
+
+    /// Select one storage chunk by its zero-based `[row, column]` in the chunk grid.
+    ///
+    /// These are the numbers in the Zarr key `c/{row}/{column}`. The window
+    /// stops at the array edge, although a stored chunk always holds
+    /// [`Self::CHUNK_SIDE`] rows and columns. Use [`Self::transform`] with the
+    /// window's size to outline the chunk in metres.
+    pub fn at_chunk(zone: Zone, level: Level, [row, col]: [usize; 2]) -> Result<Self, GridError> {
+        let [height, width] = zone.shape(level);
+        let row = row.saturating_mul(Self::CHUNK_SIDE);
+        let col = col.saturating_mul(Self::CHUNK_SIDE);
+        let rows = height.saturating_sub(row).min(Self::CHUNK_SIDE);
+        let cols = width.saturating_sub(col).min(Self::CHUNK_SIDE);
+        Self::new(zone, level, row, col, rows, cols)
     }
 
     pub(crate) fn project(
@@ -503,6 +521,82 @@ impl Window {
     pub fn transform(self) -> [f64; 6] {
         self.zone.transform_at(self.level, self.row, self.col)
     }
+
+    /// Split this window at storage chunk boundaries.
+    ///
+    /// Parts run north to south, then west to east, and cover every cell once.
+    /// This is arithmetic on the grid alone. It needs no store, allocates
+    /// nothing and does not say which chunks exist.
+    ///
+    /// # Example
+    ///
+    /// Copy the cells of four chunks into one array with north at the top.
+    ///
+    /// ```
+    /// use grid62::{Level, Window, Zone};
+    ///
+    /// # fn main() -> Result<(), grid62::GridError> {
+    /// let side = Window::CHUNK_SIDE;
+    /// let window = Window::new(Zone::new(10)?, Level::M1, 999, 999, 2, 2)?;
+    /// let mut output = vec![f32::NAN; window.rows() * window.cols()];
+    /// for part in window.chunks() {
+    ///     // Stands in for a decoded chunk of side × side values.
+    ///     let [r, c] = part.chunk;
+    ///     let chunk = vec![(10 * r + c) as f32; side * side];
+    ///
+    ///     let [top, left] = part.offset;
+    ///     let width = part.cols.len();
+    ///     for (i, row) in part.rows.enumerate() {
+    ///         let from = row * side + part.cols.start;
+    ///         let to = (top + i) * window.cols() + left;
+    ///         output[to..to + width].copy_from_slice(&chunk[from..from + width]);
+    ///     }
+    /// }
+    /// assert_eq!(output, [0., 1., 10., 11.]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn chunks(self) -> impl Iterator<Item = ChunkPart> {
+        let side = Self::CHUNK_SIDE;
+        let rows = self.row / side..(self.row + self.rows).div_ceil(side);
+        let cols = self.col / side..(self.col + self.cols).div_ceil(side);
+        rows.flat_map(move |r| cols.clone().map(move |c| self.part([r, c])))
+    }
+
+    // The caller guarantees that this chunk and window intersect.
+    pub(crate) fn part(self, chunk: [usize; 2]) -> ChunkPart {
+        let clip = |i: usize, start: usize, len: usize| {
+            let origin = i * Self::CHUNK_SIDE;
+            let first = start.max(origin);
+            let end = (start + len).min(origin + Self::CHUNK_SIDE);
+            (first - origin..end - origin, first - start)
+        };
+        let (rows, top) = clip(chunk[0], self.row, self.rows);
+        let (cols, left) = clip(chunk[1], self.col, self.cols);
+        ChunkPart {
+            chunk,
+            rows,
+            cols,
+            offset: [top, left],
+        }
+    }
+}
+
+/// The cells that one storage chunk contributes to a [`Window`].
+///
+/// Positions count whole cells from zero, south along rows and east along
+/// columns. Range ends are exclusive. See [`Window::chunks`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkPart {
+    /// `[row, column]` of the chunk in the chunk grid, counted in chunks.
+    /// [`Window::at_chunk`] returns its full footprint.
+    pub chunk: [usize; 2],
+    /// Rows to take, counted from the chunk's north edge.
+    pub rows: Range<usize>,
+    /// Columns to take, counted from the chunk's west edge.
+    pub cols: Range<usize>,
+    /// `[row, column]` in the window of the first cell, at the northwest corner.
+    pub offset: [usize; 2],
 }
 
 #[cfg(test)]

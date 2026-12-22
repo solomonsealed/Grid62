@@ -128,6 +128,10 @@ of raster edits alone, `World::update` handles the commit for you.
   for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
   indexes. The 60 UTM strips have signed northings across the equator. Two UPS
   grids cover the poles.
+- **Chunks.** `Window::chunks` splits a window along storage chunk boundaries.
+  Each part names its chunk, the cells to take from it and their place in the
+  window. `Window::at_chunk` returns a whole chunk's footprint to outline on a
+  map. Both use grid arithmetic alone and need no store.
 - **Values.** `create_layer` stores float32. For integer storage, use
   `create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)`,
   `DataType::Int16` or `DataType::UInt16`. All layers accept and return `f32`

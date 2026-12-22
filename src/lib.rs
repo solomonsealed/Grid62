@@ -41,7 +41,7 @@ mod xyz;
 
 pub use data_type::DataType;
 pub use diff::CellChange;
-pub use grid::{GridError, Level, Projector, Window, Zone};
+pub use grid::{ChunkPart, GridError, Level, Projector, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
 pub use metadata::LayerInfo;
 pub use mosaic::{MosaicGrid, MosaicPlan};
