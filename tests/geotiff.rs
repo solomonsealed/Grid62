@@ -765,6 +765,40 @@ fn preserve_exact_integer_and_float_nodata_semantics() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn nodata_past_the_float32_range_matches_its_largest_value_and_infinity() -> Result<()> {
+    use tiff::encoder::colortype::{Gray32Float, GrayI16};
+
+    const BELOW: &str = "-1.7976931348623157e+308";
+    const LOWEST: &str = "-3.4028234663852886e+38";
+    let float = tagged_pixel::<Gray32Float>;
+    let inf = f32::INFINITY;
+    for (file, expected) in [
+        // A tag and pixel that GDAL can pair when it converts Float64 rasters.
+        (float(-inf, BELOW)?, None),
+        (float(f32::MIN, BELOW)?, None),
+        (float(-inf, LOWEST)?, None),
+        (float(f32::MIN, LOWEST)?, None),
+        (float(f32::MAX, "1.7976931348623157e+308")?, None),
+        // Anything else is a measurement.
+        (float(f32::MIN.next_up(), BELOW)?, Some(f32::MIN.next_up())),
+        (float(f32::MAX, BELOW)?, Some(f32::MAX)),
+        (float(f32::MIN, "-9999")?, Some(f32::MIN)),
+        (float(-inf, "nan")?, Some(-inf)),
+        (tagged_pixel::<GrayI16>(-32768, BELOW)?, Some(-32768.)),
+    ] {
+        let eager = GeoTiff::read(file.clone())?;
+        let mut stream = GeoTiffReader::new(file, 4)?;
+        let (lon, lat) = (11.99923369819411, 60.00041741516804);
+        assert_eq!(eager.sample(lon, lat), expected, "{:?}", eager.info());
+        assert_eq!(stream.sample(lon, lat)?, expected);
+        let mut window = [0.];
+        stream.read_window(0..1, 0..1, &mut window)?;
+        assert_eq!((!window[0].is_nan()).then_some(window[0]), expected);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn ambiguous_nodata_cannot_clear_an_existing_observation() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;

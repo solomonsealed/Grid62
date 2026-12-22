@@ -493,7 +493,12 @@ impl Raster {
     }
 
     fn valid(&self, value: f32) -> Option<f32> {
-        (!value.is_nan() && self.info.nodata != Some(value)).then_some(value)
+        // A no-data value outside the Float32 range becomes the largest finite
+        // value or infinity when GDAL converts a raster, and not always the
+        // same one in the tag as in the pixels.
+        let finite = |value: f32| value.clamp(f32::MIN, f32::MAX);
+        let nodata = self.info.nodata.map(finite) == Some(finite(value));
+        (!value.is_nan() && !nodata).then_some(value)
     }
 }
 
