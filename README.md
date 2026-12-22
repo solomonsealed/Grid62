@@ -328,6 +328,25 @@ overviews cannot affect the result. At low zoom this can skip small features
 and read many chunks. NaN becomes transparent black. The palette maps other
 values to RGBA bytes. For raw values pass `&tile.grid()?` to `mosaic_on_at`.
 
+At low zoom, sample a [stored overview](#store-coarser-views) instead.
+`overview_level` picks the coarsest one whose cells are no larger than a
+pixel at the tile's latitude. `None` means that native cells fit best.
+
+```rust
+use grid62::{Level, XyzTile};
+
+let tile = XyzTile::new(10, 164, 357)?;
+if let Some(level) = tile.overview_level(Level::M1) {
+    let view = world
+        .mosaic_overview_on_at(&id, "elevation", level, &tile.grid()?)
+        .await?;
+    println!("{} cells from {}", view.values.len(), view.source);
+}
+```
+
+This tile over Seattle uses the 100 m overview. With full coverage of a
+one-metre layer it reads one chunk instead of 740.
+
 ## Store coarser views
 
 After writing a survey, call `rebuild_overviews` to create the coarser
@@ -353,6 +372,11 @@ triggers a full rebuild.
 Edits leave old overviews available until you refresh or rebuild. Check
 `overview.source` for the exact input snapshot. The normal read, mosaic
 and write methods still use the native resolution.
+
+`mosaic_overview_on_at` samples a stored level on any `MosaicGrid`, across
+zones. It returns the same source and reduction, and fails if the sampled
+zones disagree on them. For repeated reads, build a plan at that level and
+pass it to `mosaic_overview_from_plan_at`.
 
 ### How gaps affect a mean
 

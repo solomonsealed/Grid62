@@ -1,8 +1,9 @@
 //! Sample known cell addresses across UTM and UPS boundaries.
 
 use grid62::{
-    DataType, Error, GridError, Level::Km1, MosaicGrid, Patch, SnapshotId, Window, World, Zone,
-    icechunk,
+    DataType, Error, GridError,
+    Level::{Km1, M500},
+    MosaicGrid, Patch, Reduction, SnapshotId, Window, World, Zone, icechunk,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -206,5 +207,137 @@ async fn invalid_and_oversized_requests_fail_before_allocating() -> Result<()> {
         world.mosaic("depth", [0., -91., 1., 0.], Km1, [1, 1]).await,
         Err(Error::Grid(GridError::InvalidBounds))
     ));
+    Ok(())
+}
+
+// Zones 32 and 33 both cover 12°E at 60°N. The thousands digits of every
+// height name the zone it came from.
+async fn heights() -> Result<(World, SnapshotId)> {
+    let world = survey().await?;
+    world.create_layer("height", M500, "m").await?;
+    for (zone, col) in [(32_u16, 1122), (33, 454)] {
+        let area = Window::new(Zone::new(zone as u8)?, M500, 5476, col, 32, 24)?;
+        let values: Vec<_> = (0..32 * 24).map(|i| f32::from(zone * 1000 + i)).collect();
+        world.write("height", area, &values).await?;
+    }
+    let source = world.latest().await?;
+    Ok((world, source))
+}
+
+#[tokio::test]
+async fn overview_mosaics_follow_primary_zones_and_name_their_source() -> Result<()> {
+    let (world, source) = heights().await?;
+    let world = std::sync::Arc::new(world);
+    let grid = MosaicGrid::new(4326, [0.025, 0., 11.9, 0., -0.025, 60.05], [4, 8])?;
+    assert!(matches!(
+        world
+            .mosaic_overview_on_at(&source, "height", Km1, &grid)
+            .await,
+        Err(Error::NoLevel(_, Km1))
+    ));
+    let built = world.rebuild_overviews("height", Reduction::Mean).await?;
+    // A later native edit leaves the overview and its source unchanged.
+    let edit = Window::new(Zone::new(32)?, M500, 5490, 1126, 2, 2)?;
+    let edited = world.write("height", edit, &[-1.; 4]).await?;
+
+    let plan = grid.plan(Km1)?;
+    for id in [built, edited.clone()] {
+        let view = world
+            .mosaic_overview_on_at(&id, "height", Km1, &grid)
+            .await?;
+        assert_eq!(
+            (view.source, view.reduction),
+            (source.clone(), Reduction::Mean)
+        );
+        for (i, (&(lon, lat), value)) in plan.centres().iter().zip(&view.values).enumerate() {
+            let cell = Window::at_point(lon, lat, Km1)?;
+            let expected = world.read_overview_at(&id, "height", cell).await?;
+            assert_eq!(expected.values, [*value]);
+            let zone = if i % 8 < 4 { 32. } else { 33. };
+            assert_eq!((value / 1000.).floor(), zone);
+        }
+        let planned = world
+            .mosaic_overview_from_plan_at(&id, "height", &plan)
+            .await?;
+        assert_eq!(planned.source, source);
+        assert_eq!(planned.values, view.values);
+    }
+
+    // Neither kind of read accepts the cells of the other.
+    let native = grid.plan(M500)?;
+    for result in [
+        world.mosaic_on_at(&edited, "height", Km1, &grid).await,
+        world.mosaic_from_plan_at(&edited, "height", &plan).await,
+    ] {
+        assert!(matches!(result, Err(Error::NoLevel(_, Km1))));
+    }
+    for result in [
+        world
+            .mosaic_overview_on_at(&edited, "height", M500, &grid)
+            .await,
+        world
+            .mosaic_overview_from_plan_at(&edited, "height", &native)
+            .await,
+    ] {
+        assert!(matches!(result, Err(Error::NoLevel(_, M500))));
+    }
+
+    let task = tokio::spawn(async move {
+        world
+            .mosaic_overview_on_at(&edited, "height", Km1, &grid)
+            .await
+    });
+    assert_eq!(task.await??.source, source);
+    Ok(())
+}
+
+#[tokio::test]
+async fn zones_from_different_overview_builds_never_mix() -> Result<()> {
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let (world, source) = heights().await?;
+    let built = world.rebuild_overviews("height", Reduction::Mean).await?;
+    // The first 300 columns lie in zone 32. The boundary is in the second tile.
+    let transform = |west| [0.0001, 0., west, 0., -0.01, 60.005];
+    let both = MosaicGrid::new(4326, transform(11.97), [1, 400])?;
+    let west = MosaicGrid::new(4326, transform(11.97), [1, 300])?;
+    let east = MosaicGrid::new(4326, transform(12.), [1, 100])?;
+    let whole = world
+        .mosaic_overview_on_at(&built, "height", Km1, &both)
+        .await?;
+    assert_eq!(whole.source, source);
+
+    let key = "33/height/1km/zarr.json";
+    for (origin, method, reduction) in [
+        (&built, "mean", Reduction::Mean),
+        (&source, "mode", Reduction::Mode),
+    ] {
+        let session = world.repository().writable_session("main").await?;
+        let store = icechunk::Store::from_session(Arc::new(RwLock::new(session))).await;
+        let group = format!(
+            r#"{{"zarr_format":3,"node_type":"group","attributes":{{"grid62:overview":{{"source":"{origin}","reduction":"{method}"}}}}}}"#
+        );
+        store.set(key, group.into()).await?;
+        let id = store
+            .session()
+            .write()
+            .await
+            .commit("Replace the record of one zone")
+            .execute()
+            .await?;
+        let read = |grid| world.mosaic_overview_on_at(&id, "height", Km1, grid);
+        assert!(matches!(read(&both).await, Err(Error::Incompatible(path)) if path == key));
+        let plan = both.plan(Km1)?;
+        assert!(matches!(
+            world.mosaic_overview_from_plan_at(&id, "height", &plan).await,
+            Err(Error::Incompatible(path)) if path == key
+        ));
+        // Each zone alone still says which build it came from.
+        let (west, east) = (read(&west).await?, read(&east).await?);
+        assert_eq!((&west.source, west.reduction), (&source, Reduction::Mean));
+        assert_eq!((&east.source, east.reduction), (origin, reduction));
+        assert_eq!([west.values, east.values].concat(), whole.values);
+    }
     Ok(())
 }

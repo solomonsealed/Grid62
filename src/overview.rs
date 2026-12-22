@@ -31,6 +31,11 @@ impl Level {
         };
         Some((parent, parent as usize / self as usize))
     }
+
+    // Every level a rebuild stores for native cells of this size, finest first.
+    pub(crate) fn overviews(self) -> impl Iterator<Item = Self> {
+        std::iter::successors(self.parent(), |(level, _)| level.parent()).map(|(level, _)| level)
+    }
 }
 
 impl Window {

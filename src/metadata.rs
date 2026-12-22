@@ -186,11 +186,20 @@ pub(crate) async fn layer<'a>(store: &Store, name: &'a str) -> Result<Layer<'a>>
 }
 
 // Keep native data and derived levels separate, especially on write.
-pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Result<ArrayPath> {
+pub(crate) async fn native_layer<'a>(
+    store: &Store,
+    name: &'a str,
+    level: Level,
+) -> Result<Layer<'a>> {
     let info = layer(store, name).await?;
-    if window.level() != info.native {
-        return Err(Error::NoLevel(name.into(), window.level()));
+    if level != info.native {
+        return Err(Error::NoLevel(name.into(), level));
     }
+    Ok(info)
+}
+
+pub(crate) async fn array_path(store: &Store, name: &str, window: Window) -> Result<ArrayPath> {
+    let info = native_layer(store, name, window.level()).await?;
     info.array(store, window.zone(), info.native).await
 }
 
@@ -216,15 +225,18 @@ impl Layer<'_> {
         Ok(path)
     }
 
+    fn overview_key(&self, zone: Zone, level: Level) -> String {
+        format!("{zone}/{}/{level}/zarr.json", self.name)
+    }
+
     pub async fn provenance(
         &self,
         store: &Store,
         zone: Zone,
         level: Level,
     ) -> Result<(SnapshotId, Reduction)> {
-        let key = format!("{zone}/{}/{level}/zarr.json", self.name);
-        let mut parents = std::iter::successors(self.native.parent(), |(l, _)| l.parent());
-        if !parents.any(|(parent, _)| parent == level) || !store.exists(&key).await? {
+        let key = self.overview_key(zone, level);
+        if !self.native.overviews().any(|stored| stored == level) || !store.exists(&key).await? {
             return Err(Error::NoLevel(self.name.into(), level));
         }
         let info = metadata(store, &key).await?;
@@ -247,6 +259,22 @@ impl Layer<'_> {
             return Err(Error::Incompatible(key));
         }
         Ok((source, reduction))
+    }
+
+    // A build records one source and reduction in all zones. Cells from
+    // different builds must not end up in the same raster.
+    pub async fn check_provenance(
+        &self,
+        store: &Store,
+        zone: Zone,
+        level: Level,
+        expected: (&SnapshotId, Reduction),
+    ) -> Result<()> {
+        let (source, reduction) = self.provenance(store, zone, level).await?;
+        if (&source, reduction) != expected {
+            return Err(Error::Incompatible(self.overview_key(zone, level)));
+        }
+        Ok(())
     }
 
     pub async fn prepare_overview(
