@@ -149,3 +149,17 @@ The three metadata reads cover the root, layer and array. Peak resident
 memory for the full test binary ranged from 41,288 to 41,788 KiB using
 the same unoptimized profile. Alternating edits deliberately preserve
 input order and keep no second pending buffer.
+
+### Overlapped chunk requests
+
+Operation counts leave out waiting. Window reads, mosaics and tiles keep up
+to 16 chunk requests in flight and decode one chunk at a time. Reading 16
+chunks waits for storage as often as reading one. A 17th chunk adds one
+round of requests and a 40-chunk read adds two.
+
+```sh
+cargo test --locked --test latency
+```
+
+This test adds a delay to every storage request and runs on a paused clock,
+so it counts rounds of requests and does not depend on the machine.

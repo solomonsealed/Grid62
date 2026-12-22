@@ -1,0 +1,175 @@
+//! Count rounds of storage requests with simulated latency and a paused clock.
+
+use std::{sync::Arc, time::Duration};
+
+use grid62::{DataType, Error, Level, MosaicGrid, SnapshotId, Window, World, Zone};
+use icechunk::{
+    Repository, RepositoryConfig, Storage, Store, new_in_memory_storage,
+    storage::latency::LatencyStorage,
+};
+use tokio::{sync::RwLock, time::Instant};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Backend = Arc<dyn Storage + Send + Sync>;
+
+const LAYER: &str = "cover";
+const ROW: usize = 4_000_000;
+const COL: usize = 300_000;
+const ROUND: Duration = Duration::from_secs(1);
+
+fn code(chunk: usize) -> f32 {
+    chunk as f32 + 1.
+}
+
+// One row of cells across 40 chunks. The seventh was never written.
+async fn survey() -> Result<(Backend, SnapshotId)> {
+    let backend = new_in_memory_storage().await?;
+    // These payloads are small enough to live inside a manifest by default.
+    // Keep them as separate objects so that reading one costs a request.
+    let config = RepositoryConfig {
+        inline_chunk_threshold_bytes: Some(0),
+        ..Default::default()
+    };
+    let repo = Repository::create(
+        Some(config),
+        backend.clone(),
+        Default::default(),
+        None,
+        true,
+    )
+    .await?;
+    let world = World::create(repo).await?;
+    world
+        .create_layer_with_type(LAYER, Level::M1, "1", DataType::UInt8)
+        .await?;
+    let mut row: Vec<_> = (0..40_000).map(|i| code(i / 1000)).collect();
+    row[6000..7000].fill(f32::NAN);
+    let id = world.write(LAYER, window(40)?, &row).await?;
+    Ok((backend, id))
+}
+
+fn window(chunks: usize) -> Result<Window> {
+    let zone = Zone::new(32)?;
+    Ok(Window::new(zone, Level::M1, ROW, COL, 1, chunks * 1000)?)
+}
+
+// One output pixel per chunk, sampled at its centre.
+fn grid(chunks: usize) -> Result<MosaicGrid> {
+    let [_, _, west, _, _, north] = window(1)?.transform();
+    Ok(MosaicGrid::new(
+        32632,
+        [1000., 0., west, 0., -1., north],
+        [1, chunks],
+    )?)
+}
+
+// A new repository handle starts with cold metadata caches every time.
+async fn remote(backend: &Backend) -> Result<World> {
+    let slow = LatencyStorage::new(backend.clone(), 0, ROUND.as_millis() as u64);
+    let repo = Repository::open(None, Arc::new(slow), Default::default()).await?;
+    Ok(World::open(repo).await?)
+}
+
+fn check(values: &[f32], cells_per_chunk: usize) {
+    for (chunk, cells) in values.chunks_exact(cells_per_chunk).enumerate() {
+        for &value in cells {
+            if chunk == 6 {
+                assert!(value.is_nan());
+            } else {
+                assert_eq!(value, code(chunk));
+            }
+        }
+    }
+}
+
+// The paused clock moves only while every task waits on storage, so elapsed
+// time counts rounds of requests and ignores the speed of this machine.
+#[tokio::test(start_paused = true)]
+async fn window_and_mosaic_requests_overlap_up_to_sixteen() -> Result<()> {
+    let (backend, id) = survey().await?;
+    let mut rounds = Vec::new();
+    for chunks in [1, 16, 17, 40] {
+        let world = remote(&backend).await?;
+        let start = Instant::now();
+        let values = world.read_at(&id, LAYER, window(chunks)?).await?;
+        let read = start.elapsed();
+        check(&values, 1000);
+
+        let world = remote(&backend).await?;
+        let start = Instant::now();
+        let values = world
+            .mosaic_on_at(&id, LAYER, Level::M1, &grid(chunks)?)
+            .await?;
+        let mosaic = start.elapsed();
+        check(&values, 1);
+
+        let plan = grid(chunks)?.plan(Level::M1)?;
+        let world = remote(&backend).await?;
+        let start = Instant::now();
+        let values = world.mosaic_from_plan_at(&id, LAYER, &plan).await?;
+        let planned = start.elapsed();
+        check(&values, 1);
+        rounds.push([read, mosaic, planned]);
+    }
+    // Opening the snapshot and checking metadata cost the same for every size.
+    let extra = |i: usize| rounds[i].map(|t| (t - rounds[0][0]).as_millis() / ROUND.as_millis());
+    assert_eq!(rounds[0], [rounds[0][0]; 3]);
+    assert_eq!(extra(1), [0; 3]);
+    assert_eq!(extra(2), [1; 3]);
+    assert_eq!(extra(3), [2; 3]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_damaged_chunk_in_storage_order_decides_the_error() -> Result<()> {
+    let (backend, original) = survey().await?;
+    let world = remote(&backend).await?;
+    let session = world.repository().writable_session("main").await?;
+    let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+    // A valid Zstandard frame that decodes to the wrong number of bytes.
+    let short = zstd::bulk::compress(&[1; 10], 5)?;
+    let key = |chunk| format!("32/{LAYER}/1m/{LAYER}/c/4000/{chunk}");
+    for chunk in [309, 304] {
+        store.set(&key(chunk), short.clone().into()).await?;
+    }
+    let staged = World::read_in(&store, LAYER, window(16)?).await;
+    let damaged = store
+        .session()
+        .write()
+        .await
+        .commit("Damage two chunks")
+        .execute()
+        .await?;
+    let read = world.read_at(&damaged, LAYER, window(16)?).await;
+    let mosaic = world
+        .mosaic_on_at(&damaged, LAYER, Level::M1, &grid(16)?)
+        .await;
+    for result in [staged, read, mosaic] {
+        assert!(matches!(result, Err(Error::Incompatible(path)) if path == key(304)));
+    }
+    check(&world.read_at(&damaged, LAYER, window(4)?).await?, 1000);
+    check(&world.read_at(&original, LAYER, window(16)?).await?, 1000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
+    let (backend, id) = survey().await?;
+    let repo = Repository::open(None, backend, Default::default()).await?;
+    let world = Arc::new(World::open(repo).await?);
+    let (area, output) = (window(3)?, grid(3)?);
+    let read = tokio::spawn({
+        let (world, id) = (world.clone(), id.clone());
+        async move { world.read_at(&id, LAYER, area).await }
+    });
+    let mosaic = tokio::spawn({
+        let (world, id) = (world.clone(), id.clone());
+        async move { world.mosaic_on_at(&id, LAYER, Level::M1, &output).await }
+    });
+    let plan = grid(3)?.plan(Level::M1)?;
+    let planned = tokio::spawn(async move { world.mosaic_from_plan_at(&id, LAYER, &plan).await });
+    check(&read.await??, 1000);
+    check(&mosaic.await??, 1);
+    check(&planned.await??, 1);
+    Ok(())
+}

@@ -112,6 +112,8 @@ impl World {
     }
 
     /// Read a fixed snapshot. Each read is limited to 2²⁸ cells (1 GiB of float32).
+    ///
+    /// Requests up to 16 chunks at a time and decodes them one by one.
     pub async fn read_at(&self, id: &SnapshotId, layer: &str, window: Window) -> Result<Vec<f32>> {
         let store = self.reader(id).await?;
         read_window(&store, layer, window).await

@@ -237,6 +237,8 @@ impl World {
     /// the primary source zone. The result is row-major and missing cells
     /// remain NaN. A centre that cannot be projected fails the whole read.
     ///
+    /// Requests up to 16 source chunks at a time and decodes them one by one.
+    ///
     /// ```no_run
     /// # use grid62::{Level, MosaicGrid, World};
     /// # async fn example(world: &World) -> Result<(), grid62::Error> {
@@ -386,29 +388,36 @@ impl<'a> MosaicRead<'a> {
     }
 
     async fn gather(&mut self, groups: &Groups) -> Result<()> {
-        // Visit a cached chunk first, without consuming a reusable plan.
-        let last = self.last;
-        let first = last.and_then(|key| groups.get_key_value(&key));
-        let rest = groups.iter().filter(|(key, _)| Some(**key) != last);
-        for (&key, points) in first.into_iter().chain(rest) {
-            let (zone, row, col) = key;
-            let path = match self.paths.entry(zone) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let window = pyramid::tile(zone, self.level, row, col)?;
-                    entry.insert(metadata::array_path(self.store, self.layer, window).await?)
-                }
-            };
-            // Delay the large allocation until the layer and level are valid.
-            if self.output.is_empty() {
-                self.output.resize(self.count, f32::NAN);
+        // Check every array before requesting any of its chunks.
+        for &(zone, row, col) in groups.keys() {
+            if let Entry::Vacant(entry) = self.paths.entry(zone) {
+                let window = pyramid::tile(zone, self.level, row, col)?;
+                entry.insert(metadata::array_path(self.store, self.layer, window).await?);
             }
-            self.reader
-                .gather(path, row, col, points, &mut self.output)
-                .await?;
-            self.last = Some(key);
         }
-        Ok(())
+        // Delay the large allocation until the layer and level are valid.
+        if self.output.is_empty() {
+            self.output.resize(self.count, f32::NAN);
+        }
+        // Visit a cached chunk first, then the rest in storage order. This
+        // borrows the groups because a plan is reused for other snapshots.
+        let last = self.last;
+        let mut order: Vec<_> = groups.iter().collect();
+        order.sort_unstable_by_key(|&(&key, _)| {
+            let (zone, row, col) = key;
+            (Some(key) != last, zone.id(), row, col)
+        });
+        self.last = order.last().map(|(key, _)| **key);
+        let points: Vec<_> = order
+            .into_iter()
+            .map(|(&(zone, row, col), cells)| chunks::Points {
+                array: &self.paths[&zone],
+                row,
+                col,
+                cells,
+            })
+            .collect();
+        self.reader.gather(&points, &mut self.output).await
     }
 }
 
