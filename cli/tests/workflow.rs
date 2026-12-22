@@ -10,6 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use grid62::GeoTiff;
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -344,6 +345,132 @@ fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
         cli.success(&["inspect", "repo"])?["snapshot"],
         mode["snapshot"]
     );
+    Ok(())
+}
+
+// A survey across 12°E with one gap, exported at 4 columns by 2 rows.
+fn export_survey(cli: &Scratch, outputs: &[&str]) -> Result<()> {
+    cli.success(&["init", "repo"])?;
+    let created = cli.success(&["create-layer", "repo", "height", "500m", "m²"])?;
+    let id = created["snapshot"].as_str().unwrap();
+    let file = geotiff::fixture(4326, 1, geotiff::STEP, 0., [12.1, -8.3, 0., -9999.])?;
+    fs::write(cli.0.join("dem.tif"), file.into_inner())?;
+    cli.success(&["import", "repo", "height", "dem.tif", "--expect", id])?;
+    cli.success(&["overviews", "repo", "height", "mean"])?;
+    for output in outputs {
+        let bounds = ["11.984375", "-0.015625", "12.015625", "0.015625"];
+        let mut args = vec!["export", "repo", "height"];
+        args.extend(bounds);
+        args.extend(["2", "4", output]);
+        cli.success(&args)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
+    use tiff::{decoder::Decoder, tags::Tag};
+
+    let cli = Scratch::new()?;
+    export_survey(&cli, &["view.json", "view.tif", "view.TIFF"])?;
+    let expected = cli.raster("view.json")?;
+    let file = fs::read(cli.0.join("view.tif"))?;
+    assert_eq!(fs::read(cli.0.join("view.TIFF"))?, file);
+    let raster = GeoTiff::read(std::io::Cursor::new(&file))?;
+    assert_eq!(json!(raster.bounds()), expected["bounds"]);
+    let info = raster.info();
+    assert_eq!(
+        (info.epsg, info.registration, info.shape),
+        (4326, 1, [2, 4])
+    );
+    let [dx, dy] = [1. / 128., 1. / 64.];
+    assert_eq!(info.transform, [dx, 0., 11.984375, 0., -dy, 0.015625]);
+    assert!(info.nodata.unwrap().is_nan());
+    let mut gaps = 0;
+    for (i, value) in expected["values"].as_array().unwrap().iter().enumerate() {
+        let (row, col) = ((i / 4) as f64 + 0.5, (i % 4) as f64 + 0.5);
+        let sample = raster.sample(11.984375 + col * dx, 0.015625 - row * dy);
+        assert_eq!(sample, value.as_f64().map(|v| v as f32));
+        gaps += usize::from(sample.is_none());
+    }
+    assert_eq!(gaps, 2);
+    let describe = |name: &str| -> Result<Value> {
+        let mut tiff = Decoder::new(fs::File::open(cli.0.join(name))?)?;
+        let text = tiff.get_tag_ascii_string(Tag::ImageDescription)?;
+        Ok(serde_json::from_str(&text)?)
+    };
+    let snapshot = &expected["snapshot"];
+    let mut description = json!({"snapshot": snapshot, "layer": "height", "units": "m²"});
+    assert_eq!(describe("view.tif")?, description);
+
+    // Each side of the date line has its own file. Rounding puts the last
+    // column of the western one just past 180°.
+    let export = |west: &'static str, east: &'static str, output: &'static str| {
+        [
+            "export", "repo", "height", west, "-1", east, "1", "2", "7", output, "--level", "1km",
+        ]
+    };
+    for (west, east) in [
+        ("179.9", "-179.9"),
+        ("179.9", "180.1"),
+        ("-180.1", "-179.9"),
+    ] {
+        cli.failure(&export(west, east, "seam.tif"), "each side to its own file")?;
+        assert!(!cli.0.join("seam.tif").exists());
+    }
+    cli.success(&export("179.9", "-179.9", "seam.json"))?;
+    let west = cli.success(&export("179.9", "180", "west.tif"))?;
+    cli.success(&export("-180", "-179.9", "east.tif"))?;
+    let bounds = |name: &str| -> Result<_> {
+        Ok(GeoTiff::read(fs::File::open(cli.0.join(name))?)?.bounds())
+    };
+    assert_eq!(bounds("west.tif")?, [179.9, -1., 180., 1.]);
+    assert_eq!(bounds("east.tif")?, [-180., -1., -179.9, 1.]);
+    description["overview"] = west["overview"].clone();
+    assert_eq!(description["overview"]["level"], "1km");
+    assert_eq!(describe("west.tif")?, description);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs gdalinfo and gdal_translate"]
+fn gdal_reads_the_same_grid_values_and_gaps() -> Result<()> {
+    let cli = Scratch::new()?;
+    export_survey(&cli, &["view.json", "view.tif"])?;
+    let gdal = |tool: &str, args: &[&str]| -> Result<String> {
+        let output = Command::new(tool).current_dir(&cli.0).args(args).output()?;
+        assert!(output.status.success(), "{tool} failed with {output:?}");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let info: Value = serde_json::from_str(&gdal("gdalinfo", &["-json", "view.tif"])?)?;
+    let [dx, dy] = [1. / 128., 1. / 64.];
+    assert_eq!(info["size"], json!([4, 2]));
+    let transform = json!([11.984375, dx, 0.0, 0.015625, 0.0, -dy]);
+    assert_eq!(info["geoTransform"], transform);
+    assert_eq!(info["metadata"][""]["AREA_OR_POINT"], "Area");
+    assert_eq!(info["bands"][0]["type"], "Float32");
+    assert_eq!(info["bands"][0]["noDataValue"], "NaN");
+    let wkt = info["coordinateSystem"]["wkt"].as_str().unwrap();
+    assert!(wkt.trim_end().ends_with("ID[\"EPSG\",4326]]"), "{wkt}");
+
+    let expected = cli.raster("view.json")?;
+    let expected = expected["values"].as_array().unwrap();
+    let cells = gdal(
+        "gdal_translate",
+        &["-q", "-of", "XYZ", "view.tif", "/vsistdout/"],
+    )?;
+    assert_eq!(cells.lines().count(), expected.len());
+    for (i, (line, value)) in cells.lines().zip(expected).enumerate() {
+        let cell: Vec<f64> = line
+            .split(' ')
+            .map(str::parse)
+            .collect::<std::result::Result<_, _>>()?;
+        let (row, col) = ((i / 4) as f64 + 0.5, (i % 4) as f64 + 0.5);
+        assert!((cell[0] - (11.984375 + col * dx)).abs() < 1e-12, "{line}");
+        assert!((cell[1] - (0.015625 - row * dy)).abs() < 1e-12, "{line}");
+        let sample = (!cell[2].is_nan()).then_some(cell[2] as f32);
+        assert_eq!(sample, value.as_f64().map(|v| v as f32));
+    }
     Ok(())
 }
 

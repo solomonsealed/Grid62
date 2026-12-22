@@ -28,6 +28,11 @@ jobs:
           cargo +stable run --locked --manifest-path interop/direct/Cargo.toml --target-dir target
       - run: cargo +stable fmt --manifest-path cli/Cargo.toml --check
       - run: cargo +stable test --locked --manifest-path cli/Cargo.toml --target-dir target
+      - name: Read an exported GeoTIFF with GDAL
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends gdal-bin
+          cargo +stable test --locked --manifest-path cli/Cargo.toml --target-dir target --test workflow -- --ignored gdal
       - name: Compare refreshed and rebuilt overview payloads
         run: cargo +stable run --locked --example measure
       - name: Assemble the offline project site

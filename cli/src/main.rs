@@ -27,6 +27,7 @@ use grid62::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use tiff::encoder::colortype::Gray32Float;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -41,7 +42,7 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR
       [--before-footprint A.geojson] [--after-footprint B.geojson] [--sites SITES.geojson] [--qgis]
   grid62 overviews DIR NAME mean|mode [--rebuild]
-  grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json
+  grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json|NEW_FILE.tif
       [--snapshot ID] [--level LEVEL]
 
 LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.
@@ -205,18 +206,42 @@ struct Raster<'a> {
     values: &'a [f32],
 }
 
+fn create(path: &str) -> Result<File> {
+    File::create_new(path)
+        .map_err(|e| format!("cannot create {path:?} ({e}), choose a new output path").into())
+}
+
 impl Raster<'_> {
-    fn save(&self, path: &str) -> Result<()> {
+    fn save_json(&self, path: &str) -> Result<()> {
         // JSON encodes NaN as null. Never conflate infinite measurements with gaps.
         if self.values.iter().any(|v| v.is_infinite()) {
             return Err("JSON cannot represent infinite samples, choose a different area".into());
         }
-        let file = File::create_new(path)
-            .map_err(|e| format!("cannot create {path:?} ({e}), choose a new output path"))?;
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::new(create(path)?);
         serde_json::to_writer(&mut writer, self)?;
         writer.flush()?;
         Ok(())
+    }
+
+    // Describe the values in the same JSON fields as `save_json`. TIFF text
+    // is ASCII, so escape every other character.
+    fn save_geotiff(&self, path: &str, grid: &MosaicGrid) -> Result<()> {
+        let mut fields =
+            json!({"snapshot": self.snapshot, "layer": self.layer, "units": self.units});
+        if let Some(overview) = self.overview {
+            fields["overview"] = overview.clone();
+        }
+        let mut description = String::new();
+        for c in fields.to_string().chars() {
+            if c.is_ascii() {
+                description.push(c);
+            } else {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    description += &format!("\\u{unit:04x}");
+                }
+            }
+        }
+        raster::band::<Gray32Float>(create(path)?, grid, &description, Some("nan"), self.values)
     }
 }
 
@@ -367,6 +392,15 @@ async fn run(args: &[&str]) -> Result<Value> {
         ] => {
             let bounds = [w.parse()?, s.parse()?, e.parse()?, n.parse()?];
             let shape = [rows.parse()?, cols.parse()?];
+            let geotiff = Path::new(output)
+                .extension()
+                .is_some_and(|ext| ["tif", "tiff"].iter().any(|t| ext.eq_ignore_ascii_case(t)));
+            let [west, _, east, _] = bounds;
+            if geotiff && (east < west || west < -180. || east > 180.) {
+                return Err(
+                    "a GeoTIFF cannot cross the date line, export each side to its own file".into(),
+                );
+            }
             let (size, options) = match options {
                 ["--level", size, rest @ ..] | [rest @ .., "--level", size] => {
                     (Some(level(size)?), rest)
@@ -386,7 +420,7 @@ async fn run(args: &[&str]) -> Result<Value> {
                     sample_overview(&world, &snapshot, name, size, &grid).await?;
                 (values, Some(origin))
             };
-            Raster {
+            let raster = Raster {
                 snapshot: snapshot.to_string(),
                 layer: name,
                 units,
@@ -395,8 +429,12 @@ async fn run(args: &[&str]) -> Result<Value> {
                 shape,
                 overview: overview.as_ref(),
                 values: &values,
+            };
+            if geotiff {
+                raster.save_geotiff(output, &grid)?;
+            } else {
+                raster.save_json(output)?;
             }
-            .save(output)?;
             let mut summary =
                 json!({"snapshot": snapshot.to_string(), "output": output, "shape": shape});
             if let Some(overview) = overview {

@@ -105,10 +105,12 @@ Use UTF-8 arguments and **one writer at a time**.
   the affected chunks. If the layer has not changed, it reports the current
   snapshot without a commit. `--rebuild` recomputes every level. The result
   lists the stored `levels` and names the snapshot they describe as `source`.
-- `export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID] [--level LEVEL]`
+- `export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE [--snapshot ID] [--level LEVEL]`
   samples the native layer into a new file, or a stored overview with
-  `--level`. Inspect and export default to the latest snapshot on `main`.
-  Record the reported ID to repeat the read.
+  `--level`. A name ending in `.tif` or `.tiff` gives a
+  [GeoTIFF](#raster-geotiff), any other name [JSON](#raster-json). Inspect
+  and export default to the latest snapshot on `main`. Record the reported
+  ID to repeat the read.
 - `compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR` reads two fixed
   snapshots and writes a [survey report](#compare-two-surveys). Both
   snapshots must use the same native cell size and have layer units `m`.
@@ -157,6 +159,20 @@ with a small grid.
 With `--level` the object also contains `overview`, with the `level`, its
 `source` snapshot and its `reduction`. An overview shows an import only
 after the next `overviews` run, so `source` can be older than `snapshot`.
+
+## Raster GeoTIFF
+
+With a `.tif` or `.tiff` name, export writes the same grid and values as a
+Float32 GeoTIFF that desktop GIS tools open directly. It uses EPSG:4326,
+PixelIsArea registration and NaN as no-data. The image description contains
+`snapshot`, `layer`, `units` and any `overview` as JSON.
+
+```sh
+gdalinfo -json height.tif | jq -r '.metadata[""].TIFFTAG_IMAGEDESCRIPTION'
+```
+
+A GeoTIFF cannot cross the date line. Export each side to its own file,
+one ending at 180 and one starting at -180.
 
 ## Compare two surveys
 

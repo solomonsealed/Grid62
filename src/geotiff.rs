@@ -412,10 +412,22 @@ impl Raster {
         let extent = [west, south, east, north];
         let (utm, bounds) = match info.epsg {
             4326 => {
-                if west < -180. || east > 180. || south < -90. || north > 90. {
+                // Origin plus count times step can round just past the edge.
+                const SLACK: f64 = 1e-9;
+                let inside = west >= -180. - SLACK
+                    && east <= 180. + SLACK
+                    && south >= -90. - SLACK
+                    && north <= 90. + SLACK;
+                if !inside {
                     return Err(Unsupported("invalid geographic extent"));
                 }
-                (None, extent)
+                let bounds = [
+                    west.max(-180.),
+                    south.max(-90.),
+                    east.min(180.),
+                    north.min(90.),
+                ];
+                (None, bounds)
             }
             32601..=32660 | 32701..=32760 => {
                 let (utm, bounds) = Utm::new(info.epsg, extent)?;
