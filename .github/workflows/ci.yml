@@ -20,6 +20,11 @@ jobs:
       - run: cargo +stable fmt --manifest-path interop/Cargo.toml --check
       - run: cargo +stable clippy --locked --all-features --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-features
+      - name: Convert unsupported GeoTIFFs with the suggested GDAL commands
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends gdal-bin
+          cargo +stable test --locked --all-features --test gdal -- --ignored
       - name: Verify sparse snapshots with both Zarr readers
         run: |
           export GRID62_INTEROP_DIR="$RUNNER_TEMP/grid62-sparse"

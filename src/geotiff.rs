@@ -11,6 +11,7 @@ mod utm;
 
 use crate::{Import, Level, SnapshotId, World, Zone, write_from::Source};
 pub use info::GeoTiffInfo;
+use info::{TO_FLOAT32, convert};
 use utm::Utm;
 
 use thiserror::Error;
@@ -26,6 +27,11 @@ pub enum GeoTiffError {
     /// The file falls outside the supported GeoTIFF subset.
     #[error("unsupported GeoTIFF: {0}")]
     Unsupported(&'static str),
+    /// The file needs a conversion before import. The message says what the
+    /// reader found and, where GDAL can convert it, ends with the command. It
+    /// warns if the conversion changes values or can misplace them.
+    #[error("unsupported GeoTIFF: {0}")]
+    NeedsConversion(String),
     /// The TIFF compression code cannot be decoded by this reader.
     #[error(
         "unsupported TIFF compression {0}. Repack with gdal_translate -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif"
@@ -421,9 +427,14 @@ impl Raster {
                 let (utm, bounds) = Utm::new(info.epsg, extent)?;
                 (Some(utm), bounds)
             }
-            _ => {
-                return Err(Unsupported(
-                    "expected EPSG:4326 or WGS 84 UTM. Transform the source using gdalwarp -t_srs EPSG:4326 -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif",
+            epsg => {
+                return Err(convert(
+                    &format!("EPSG:{epsg}, expected EPSG:4326 or WGS 84 UTM"),
+                    &format!(
+                        "Reprojection repeats or drops some values. A source in metres keeps \
+                         more of them with the site's UTM code in place of EPSG:4326. \
+                         To reproject it, run gdalwarp -t_srs EPSG:4326 {TO_FLOAT32}"
+                    ),
                 ));
             }
         };

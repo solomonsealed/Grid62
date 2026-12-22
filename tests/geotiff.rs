@@ -66,14 +66,9 @@ fn geographic_edges_resolve_exact_ties_and_adjacent_floats() -> Result<()> {
 }
 
 #[test]
-fn reject_foreign_crs_point_registration_and_invalid_scales() -> Result<()> {
-    for (crs, registration, step) in [
-        (4269, 1, STEP),
-        (4326, 2, STEP),
-        (4326, 1, 0.),
-        (4326, 1, f64::NAN),
-    ] {
-        let file = fixture(crs, registration, step, 60., [0.; 4])?;
+fn reject_unknown_registration_and_invalid_scales() -> Result<()> {
+    for (registration, step) in [(99, STEP), (1, 0.), (1, f64::NAN)] {
+        let file = fixture(4326, registration, step, 60., [0.; 4])?;
         assert!(matches!(
             GeoTiffReader::new(file.clone(), 8),
             Err(GeoTiffError::Unsupported(_))
@@ -463,12 +458,16 @@ fn inspect_before_decode_and_reject_unsupported_metadata() -> Result<()> {
     let mut duplicate = projected_keys(32632).to_vec();
     duplicate[3] += 1;
     duplicate.extend([3072, 0, 1, 32633]);
+    for file in [foreign, projected(32700, origin)?] {
+        assert!(matches!(
+            GeoTiff::read(file),
+            Err(GeoTiffError::NeedsConversion(_))
+        ));
+    }
     for file in [
-        foreign,
         tiled_at([2, 2], origin, &feet, 1, false)?,
         tiled_at([2, 2], origin, &conflicting, 1, false)?,
         tiled_at([2, 2], origin, &duplicate, 1, false)?,
-        projected(32700, origin)?,
         projected(32732, [667_200., -100., 10.])?,
         projected(32632, [500_000., 9_400_000., 100.])?,
     ] {

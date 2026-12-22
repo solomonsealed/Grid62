@@ -525,9 +525,19 @@ world.write_from("elevation", dem.bounds(), Level::M1,
 Call `grid62::GeoTiffInfo::read(file)` to inspect a single-band north-up
 header before decoding pixels. It reports the declared EPSG code, affine
 transform, shape, registration, sample type, compression and GDAL no-data.
-Inspection can report a foreign CRS, PixelIsPoint or unsupported compression.
-Both import paths reject those inputs before opening a write session.
-Rotated transforms and conflicting georeferencing tags fail inspection.
+Inspection can report a foreign CRS, PixelIsPoint, or an unsupported sample
+type or compression. Both import paths reject those inputs before opening a
+write session. Rotated transforms and conflicting georeferencing tags fail
+inspection.
+
+If GDAL can convert a rejected file, the error says what was found and ends
+with the command. It warns you if the conversion rounds or resamples values.
+This covers extra bands, colour tables, other sample types, PixelIsPoint,
+south-up and rotated grids, other CRSs and other codecs.
+
+```text
+unsupported GeoTIFF: found 3 bands, expected one. To extract the first, run gdal_translate -b 1 -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif
+```
 
 The readers support uncompressed, LZW, Deflate and PackBits data. To
 repack a ZSTD TIFF with GDAL, keep its coordinates and change the codec.
@@ -543,9 +553,13 @@ to WGS 84 / UTM zone 33N (EPSG:32633). Simply changing the EPSG label with
 
 ```sh
 gdalinfo survey.tif
-gdalwarp -t_srs EPSG:32633 -r near -co TILED=YES -co COMPRESS=DEFLATE survey.tif wgs84.tif
+gdalwarp -t_srs EPSG:32633 -r near -ot Float32 -dstnodata nan \
+  -co TILED=YES -co COMPRESS=DEFLATE survey.tif wgs84.tif
 gdalinfo wgs84.tif
 ```
+
+Keep `-ot Float32 -dstnodata nan`. Without it, GDAL can fill the cells outside
+the source footprint with zeros, which import as measured values.
 
 Check vertical references separately before interpreting height changes.
 For generated tiled and stripped inputs and a complete round trip of the
