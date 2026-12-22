@@ -103,7 +103,7 @@ jobs:
           package="$PWD/target/package/grid62-$version"
           consumer=$(mktemp -d)
           awk -v v="$version" '$1=="##" {found=($2==v); exit} END {exit !found}' "$package/CHANGELOG.md"
-          for file in SPEC.md LICENSE NOTICE examples/history/history.svg shared/comparison/mod.rs \
+          for file in SPEC.md LICENSE NOTICE docs/guide.md examples/history/history.svg shared/comparison/mod.rs \
               shared/comparison/sample.rs shared/comparison/totals.rs shared/comparison/regions.rs \
               shared/comparison/fixture.rs shared/comparison/raster.rs shared/comparison/change.svg; do
             test -s "$package/$file"

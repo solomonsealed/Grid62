@@ -7,7 +7,7 @@
 - Use `MosaicGrid::plan` and `World::mosaic_from_plan_at` to project up to
   65,536 output centres once for several snapshots. Each read validates
   its own layer and arrays. Larger grids still work with `mosaic_on_at`.
-  See [paired reads](README.md#compare-snapshots-on-the-same-grid).
+  See [paired reads](docs/guide.md#compare-snapshots-on-the-same-grid).
 - Use `Window::at_point` to find one native cell in its primary zone,
   including at the date line and polar caps. The [history example](examples/history/README.md)
   reads height and source from one pinned session per publication.
@@ -45,7 +45,7 @@ are unchanged. Existing Grid62 repositories need no migration.
 - Use `Zone::projector()` to project WGS 84 vertices into one UTM or UPS
   zone. Reuse the same projector across a line that crosses a zone boundary.
   Call `unproject` to convert metres back to longitude and latitude.
-  See the [road example](README.md#draw-a-road-across-a-zone-boundary).
+  See the [road example](docs/guide.md#draw-a-road-across-a-zone-boundary).
 - Use `World::stage` and `World::read_in` with your own Icechunk store to
   publish raster edits and application data in one snapshot. Commit only
   after all writes succeed. If an edit fails, discard the session or all

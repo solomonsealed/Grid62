@@ -82,8 +82,9 @@ The Sierra Nevada guide records an independent GDAL check of exported
 Zarr arrays. Repeat it if the storage layout or georeferencing changes.
 Keep the input TIFF to make the comparison reproducible.
 
-For sparse arrays, the [two-reader check](README.md#contributing) opens
-the empty, imported, cleared and corrupt snapshots with both the 0.5.1
+For sparse arrays, the
+[two-reader check](CONTRIBUTING.md#read-a-repository-with-another-zarr-library)
+opens the empty, imported, cleared and corrupt snapshots with both the 0.5.1
 adapter plus a key check and the stock `zarrs_icechunk` 0.8.0 adapter.
 
 For the separate [local CLI](cli/README.md), run
@@ -126,7 +127,7 @@ cargo package --locked
 ```
 
 Review the file list for the sources, tests, examples, specification,
-README, release notes, license and notice. The CLI, cloud and
+README, guide, release notes, license and notice. The CLI, cloud and
 interoperability packages stay in the repository. Keep local datasets
 and credentials out of the archive. Cargo unpacks the archive and builds
 the library during verification.
