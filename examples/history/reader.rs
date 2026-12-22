@@ -223,7 +223,11 @@ fn create_output(dir: &str) -> Result<&Path> {
     Ok(Path::new(dir))
 }
 
-pub(crate) async fn run<'a>(args: &[&'a str]) -> Result<(&'a Path, Value)> {
+// The caller opens the repository, since the CLI also accepts S3 addresses.
+pub(crate) async fn run<'a>(
+    args: &[&'a str],
+    open: impl AsyncFn(&str) -> Result<World>,
+) -> Result<(&'a Path, Value)> {
     let input;
     let (output, report) = match args {
         ["demo", dir] => {
@@ -238,11 +242,7 @@ pub(crate) async fn run<'a>(args: &[&'a str]) -> Result<(&'a Path, Value)> {
             )?;
             (root, trace(&world, &input, &DEMO).await?)
         }
-        ["read", path, file, lon, lat, from, to, dir] => {
-            let path = Path::new(path);
-            if !path.is_dir() {
-                return Err("missing local repository".into());
-            }
+        ["read", repo, file, lon, lat, from, to, dir] => {
             let q = Query {
                 lon: lon.parse()?,
                 lat: lat.parse()?,
@@ -250,10 +250,7 @@ pub(crate) async fn run<'a>(args: &[&'a str]) -> Result<(&'a Path, Value)> {
                 to,
             };
             input = serde_json::from_slice(&fs::read(file)?)?;
-            let storage = icechunk::new_local_filesystem_storage(path).await?;
-            let world =
-                World::open(Repository::open(None, storage, Default::default()).await?).await?;
-            let report = trace(&world, &input, &q).await?;
+            let report = trace(&open(repo).await?, &input, &q).await?;
             (create_output(dir)?, report)
         }
         _ => {

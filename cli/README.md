@@ -1,8 +1,8 @@
 # Grid62 command line
 
-Use a local Icechunk directory to import a survey and export a small
-georeferenced raster at any saved snapshot. This unpublished Rust binary
-builds separately from the library. From the repository root, run
+Import a survey into a local or [S3](#use-a-repository-on-s3) repository and
+export a small georeferenced raster at any saved snapshot. This unpublished
+Rust binary builds separately from the library. From the repository root, run
 
 ```sh
 cargo build --locked --manifest-path cli/Cargo.toml --target-dir target
@@ -34,7 +34,7 @@ The revision corrected the reported height from 3.50 m. Open the full
 `site/history.svg` to see the later withdrawal and gap in coverage.
 
 For your own data, run `grid62 history read REPO MANIFEST LON LAT FROM TO NEW_DIR`.
-Supply a local repository, the [publication manifest](../examples/history/README.md#query-your-own-grid62-repository)
+Supply a repository, the [publication manifest](../examples/history/README.md#query-your-own-grid62-repository)
 and WGS 84 coordinates in degrees. Enter publication dates as `YYYY-MM-DD`.
 The opening value comes from the last publication on or before `FROM`, if
 available. The report then includes all later publications through `TO`.
@@ -78,7 +78,7 @@ Use UTF-8 arguments and **one writer at a time**.
 
 - `history demo NEW_DIR` and `history read REPO MANIFEST LON LAT FROM TO NEW_DIR`
   write a [point history](#check-the-height-published-on-a-given-day) as JSON and SVG.
-- `init NEW_DIR` initializes the repository in a new directory.
+- `init NEW_DIR` initializes the repository in a new directory or S3 prefix.
 - `create-layer DIR NAME LEVEL UNITS [--type TYPE]` creates a sparse layer.
   Choose a [Grid62 cell size](../SPEC.md#cell-addresses) and use `1` for
   dimensionless data. Existing names are refused. The type is `float32` by
@@ -142,6 +142,27 @@ smaller, retained heights can appear as unchanged ground. Use
 comparison while preserving stored coverage. To remove them from storage,
 pad the replacement with no-data over the earlier extent and import with
 `--no-data clear`. A valid zero remains a measurement.
+
+## Use a repository on S3
+
+Build with `--features s3`, then use `s3://BUCKET/PREFIX` wherever a command
+takes a repository. Input files, reports and exports stay local.
+
+```sh
+cargo build --locked --manifest-path cli/Cargo.toml --target-dir target --features s3
+export AWS_REGION=us-west-2
+target/debug/grid62 init s3://my-private-bucket/surveys/site-1
+target/debug/grid62 inspect s3://my-private-bucket/surveys/site-1
+```
+
+Credentials come from the AWS environment variables, a profile or a workload
+role, never from arguments. For another provider, set `GRID62_ENDPOINT` to
+its `https://` address and `AWS_REGION` to its region. Cloudflare R2 uses
+`https://<account-id>.r2.cloudflarestorage.com` and `auto`.
+
+`init` refuses a prefix that already holds objects. No command deletes any.
+The private S3 example covers [permissions](../cloud/README.md#use-an-existing-private-bucket)
+and [costs and cleanup](../cloud/README.md#costs-writers-and-cleanup).
 
 ## Raster JSON
 
