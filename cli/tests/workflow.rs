@@ -159,6 +159,71 @@ fn import_across_a_seam_and_compare_pinned_exports() -> Result<()> {
 }
 
 #[test]
+fn integer_layers_keep_class_codes_and_reject_the_reserved_one() -> Result<()> {
+    use tiff::encoder::colortype::Gray8;
+
+    let cli = Scratch::new()?;
+    // The type is checked before the repository is opened.
+    let unknown = [
+        "create-layer",
+        "repo",
+        "cover",
+        "1km",
+        "1",
+        "--type",
+        "int32",
+    ];
+    cli.failure(&unknown, "float32, uint8, int16 or uint16")?;
+    cli.success(&["init", "repo"])?;
+    cli.failure(&unknown[..6], "grid62 create-layer")?;
+    for ty in ["float32", "int16", "uint16", "uint8"] {
+        cli.success(&["create-layer", "repo", ty, "1km", "1", "--type", ty])?;
+    }
+    let created = cli.success(&["inspect", "repo"])?;
+    let layers = created["layers"].as_object().unwrap();
+    assert_eq!(layers.len(), 4);
+    for (ty, layer) in layers {
+        assert_eq!(layer["variables"][0]["data_type"], *ty);
+    }
+
+    // Zero is a class. Only the declared no-data code is a gap.
+    let raster = |name: &str, nodata: &str| -> Result<()> {
+        let cells = [11, 0, 254, 255];
+        let file = geotiff::typed_fixture::<Gray8>(4326, 1, geotiff::STEP, 0., cells, nodata)?;
+        Ok(fs::write(cli.0.join(name), file.into_inner())?)
+    };
+    raster("cover.tif", "255")?;
+    raster("full.tif", "-9999")?;
+    let before = created["snapshot"].as_str().unwrap();
+    let import = ["import", "repo", "uint8", "cover.tif", "--expect", before];
+    let imported = cli.success(&import)?;
+    let after = imported["snapshot"].as_str().unwrap();
+    assert_ne!(after, before);
+    let [w, s, e, n] = ["11.984375", "-0.015625", "12.015625", "0.015625"];
+    cli.success(&[
+        "export",
+        "repo",
+        "uint8",
+        w,
+        s,
+        e,
+        n,
+        "2",
+        "2",
+        "cover.json",
+    ])?;
+    let exported = cli.raster("cover.json")?;
+    assert_eq!(exported["values"], json!([11.0, 0.0, 254.0, null]));
+
+    let full = ["import", "repo", "uint8", "full.tif", "--expect", after];
+    let message = "255 is outside the valid whole numbers for UInt8";
+    cli.failure(&full, message)?;
+    cli.failure(&[&full[..], &["--stream", "8"]].concat(), message)?;
+    assert_eq!(cli.success(&["inspect", "repo"])?["snapshot"], after);
+    Ok(())
+}
+
+#[test]
 fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     use tiff::decoder::{Decoder, DecodingResult};
 

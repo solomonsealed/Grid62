@@ -20,7 +20,7 @@ use std::{
 };
 
 use grid62::{
-    GeoTiff, GeoTiffReader, Import, Level, NoDataPolicy, SnapshotId, World,
+    DataType, GeoTiff, GeoTiffReader, Import, Level, NoDataPolicy, SnapshotId, World,
     icechunk::{self, Repository, format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
@@ -33,7 +33,7 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 history demo NEW_DIR
   grid62 history read REPO MANIFEST LON LAT FROM TO NEW_DIR
   grid62 init NEW_DIR
-  grid62 create-layer DIR NAME LEVEL UNITS
+  grid62 create-layer DIR NAME LEVEL UNITS [--type float32|uint8|int16|uint16]
   grid62 inspect DIR [--snapshot ID]
   grid62 import DIR NAME INPUT.tif --expect ID [--stream BYTES [--no-data preserve|clear]]
   grid62 compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR
@@ -51,6 +51,21 @@ fn level(text: &str) -> Result<Level> {
         .into_iter()
         .find(|l| l.to_string() == text)
         .ok_or_else(|| format!("unknown cell size {text:?}, use a Grid62 level such as 50m").into())
+}
+
+fn data_type(text: &str) -> Result<DataType> {
+    Ok(match text {
+        "float32" => DataType::Float32,
+        "uint8" => DataType::UInt8,
+        "int16" => DataType::Int16,
+        "uint16" => DataType::UInt16,
+        _ => {
+            return Err(format!(
+                "unknown storage type {text:?}, use float32, uint8, int16 or uint16"
+            )
+            .into());
+        }
+    })
 }
 
 fn id(text: &str) -> Result<SnapshotId> {
@@ -178,9 +193,15 @@ async fn run(args: &[&str]) -> Result<Value> {
             let world = World::create(repo).await?;
             Ok(json!({"snapshot": world.latest().await?.to_string()}))
         }
-        ["create-layer", dir, name, size, units] => {
+        ["create-layer", dir, name, size, units, options @ ..] => {
+            let ty = match options {
+                [] => DataType::Float32,
+                ["--type", ty] => data_type(ty)?,
+                _ => return Err(USAGE.into()),
+            };
+            let size = level(size)?;
             let world = open(dir).await?;
-            let snapshot = world.create_layer(name, level(size)?, units).await?;
+            let snapshot = world.create_layer_with_type(name, size, units, ty).await?;
             Ok(json!({"snapshot": snapshot.to_string(), "layer": name}))
         }
         ["inspect", dir, options @ ..] => {
