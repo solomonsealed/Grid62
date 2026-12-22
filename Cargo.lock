@@ -521,6 +521,7 @@ version = "0.1.2"
 dependencies = [
  "futures-util",
  "icechunk",
+ "icechunk-types",
  "proj4rs",
  "serde",
  "serde_json",
