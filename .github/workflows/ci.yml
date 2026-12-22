@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.93.0 --profile minimal
+      - run: rustup toolchain install 1.93.0 stable --profile minimal
       - run: cargo +1.93.0 test --locked
       - run: cargo +1.93.0 package --locked
       - name: Run Seattle from the unpacked crate as an external consumer
@@ -86,6 +86,9 @@ jobs:
           tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
           EOF
           cargo +1.93.0 run --offline --manifest-path "$consumer/Cargo.toml" --target-dir target
+          # A new project has no lockfile and gets the newest versions allowed.
+          rm "$consumer/Cargo.lock"
+          cargo +stable check --manifest-path "$consumer/Cargo.toml" --target-dir target
           mkdir "$RUNNER_TEMP/crate"
           cp "$package.crate" "$RUNNER_TEMP/crate/"
           cd "$RUNNER_TEMP/crate"
