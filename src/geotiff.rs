@@ -9,7 +9,7 @@ use std::{
 mod info;
 mod utm;
 
-use crate::{Import, Level, SnapshotId, World};
+use crate::{Import, Level, SnapshotId, World, Zone, write_from::Source};
 pub use info::GeoTiffInfo;
 use utm::Utm;
 
@@ -212,16 +212,16 @@ impl<R: Read + Seek> GeoTiffReader<R> {
 
     /// Sample the containing pixel, skipping outside, NaN and GDAL no-data values.
     pub fn sample(&mut self, lon: f64, lat: f64) -> Result<Option<f32>, GeoTiffError> {
-        self.sample_with_policy(lon, lat, NoDataPolicy::Preserve)
+        let pixel = self.raster.pixel(lon, lat)?;
+        self.value(pixel, NoDataPolicy::Preserve)
     }
 
-    fn sample_with_policy(
+    fn value(
         &mut self,
-        lon: f64,
-        lat: f64,
+        pixel: Option<(u32, u32)>,
         policy: NoDataPolicy,
     ) -> Result<Option<f32>, GeoTiffError> {
-        let Some((col, row)) = self.raster.pixel(lon, lat)? else {
+        let Some((col, row)) = pixel else {
             return Ok(None);
         };
         // Only a successfully decoded pixel can clear an old observation.
@@ -308,6 +308,10 @@ impl World {
     /// destination chunk at a time, so check the extent and resolution before
     /// importing. Source reads are synchronous while the session is open.
     /// To clear missing observations, use [`Self::write_geotiff_with_policy`].
+    ///
+    /// A UTM source imports fastest into its own zone, where each cell finds
+    /// its pixel from projected metres. Cells in other zones, and all cells of
+    /// an EPSG:4326 source, are located through longitude and latitude.
     pub async fn write_geotiff(
         &self,
         layer: &str,
@@ -363,10 +367,30 @@ impl Import {
         source: &mut GeoTiffReader<impl Read + Seek>,
         policy: NoDataPolicy,
     ) -> crate::Result<SnapshotId> {
-        self.write_sampled(layer, source.bounds(), level, None, |lon, lat| {
-            Ok(source.sample_with_policy(lon, lat, policy)?)
-        })
-        .await
+        let bounds = source.bounds();
+        self.write_sampled(layer, bounds, level, None, Survey { source, policy })
+            .await
+    }
+}
+
+struct Survey<'a, R: Read + Seek> {
+    source: &'a mut GeoTiffReader<R>,
+    policy: NoDataPolicy,
+}
+
+impl<R: Read + Seek> Source for Survey<'_, R> {
+    fn sample(&mut self, lon: f64, lat: f64) -> crate::Result<Option<f32>> {
+        let pixel = self.source.raster.pixel(lon, lat)?;
+        Ok(self.source.value(pixel, self.policy)?)
+    }
+
+    fn zone(&self) -> Option<Zone> {
+        Zone::new(self.source.raster.utm.as_ref()?.zone).ok()
+    }
+
+    fn sample_projected(&mut self, x: f64, y: f64) -> crate::Result<Option<f32>> {
+        let pixel = self.source.raster.pixel_in_zone(x, y);
+        Ok(self.source.value(pixel, self.policy)?)
     }
 }
 
@@ -408,9 +432,7 @@ impl Raster {
 
     fn pixel(&self, lon: f64, lat: f64) -> Result<Option<(u32, u32)>, GeoTiffError> {
         let [west, south, east, north] = self.bounds;
-        let [dx, _, x0, _, dy, y0] = self.info.transform;
-        let [rows, cols] = self.info.shape;
-        let (col, row) = if let Some(utm) = &self.utm {
+        if let Some(utm) = &self.utm {
             if !(south..=north).contains(&lat)
                 || !lon.is_finite()
                 || (lon - west).rem_euclid(360.) > (east - west).rem_euclid(360.)
@@ -418,19 +440,33 @@ impl Raster {
                 return Ok(None);
             }
             let (x, y) = utm.xy(lon, lat)?;
-            (utm::index(x - x0, dx), utm::index(y - y0, dy))
-        } else {
-            if !(west <= lon && lon < east && south < lat && lat <= north) {
-                return Ok(None);
-            }
-            let [i, j, x, y] = self.info.tiepoint;
-            (
-                geographic_index(lon, x0, dx, cols, i, x),
-                geographic_index(lat, y0, dy, rows, j, y),
-            )
-        };
+            return Ok(self.pixel_at(x, y));
+        }
+        if !(west <= lon && lon < east && south < lat && lat <= north) {
+            return Ok(None);
+        }
+        let [dx, _, x0, _, dy, y0] = self.info.transform;
+        let [rows, cols] = self.info.shape;
+        let [i, j, x, y] = self.info.tiepoint;
+        Ok(Some((
+            geographic_index(lon, x0, dx, cols, i, x) as u32,
+            geographic_index(lat, y0, dy, rows, j, y) as u32,
+        )))
+    }
+
+    // Take easting and signed northing in the source's own zone.
+    fn pixel_in_zone(&self, x: f64, y: f64) -> Option<(u32, u32)> {
+        self.pixel_at(x, y + self.utm.as_ref()?.false_northing)
+    }
+
+    // Take the projected coordinates used in the file.
+    fn pixel_at(&self, x: f64, y: f64) -> Option<(u32, u32)> {
+        let [dx, _, x0, _, dy, y0] = self.info.transform;
+        let [rows, cols] = self.info.shape;
+        let col = utm::index(x - x0, dx);
+        let row = utm::index(y - y0, dy);
         let inside = (0.0..f64::from(cols)).contains(&col) && (0.0..f64::from(rows)).contains(&row);
-        Ok(inside.then_some((col as u32, row as u32)))
+        inside.then_some((col as u32, row as u32))
     }
 
     fn valid(&self, value: f32) -> Option<f32> {

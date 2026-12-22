@@ -12,6 +12,28 @@ use crate::{
     world::commit,
 };
 
+/// Values at cell centres.
+pub(crate) trait Source {
+    /// Take longitude and latitude in degrees.
+    fn sample(&mut self, lon: f64, lat: f64) -> Result<Option<f32>>;
+
+    /// A UTM zone whose cells this source can locate without a projection.
+    fn zone(&self) -> Option<Zone> {
+        None
+    }
+
+    /// Take easting and signed northing in metres, in [`Self::zone`].
+    fn sample_projected(&mut self, _x: f64, _y: f64) -> Result<Option<f32>> {
+        Ok(None)
+    }
+}
+
+impl<F: FnMut(f64, f64) -> Option<f32>> Source for F {
+    fn sample(&mut self, lon: f64, lat: f64) -> Result<Option<f32>> {
+        Ok(self(lon, lat))
+    }
+}
+
 /// A single geographic import pinned to a writable Icechunk session.
 ///
 /// Compare [`Self::base`] with the snapshot you inspected before writing.
@@ -81,12 +103,10 @@ impl Import {
         layer: &str,
         bounds: [f64; 4],
         level: Level,
-        mut sample: impl FnMut(f64, f64) -> Option<f32>,
+        sample: impl FnMut(f64, f64) -> Option<f32>,
     ) -> Result<SnapshotId> {
-        self.write_sampled(layer, bounds, level, Some(1 << 28), |lon, lat| {
-            Ok(sample(lon, lat))
-        })
-        .await
+        self.write_sampled(layer, bounds, level, Some(1 << 28), sample)
+            .await
     }
 
     // The eager callback has a total work limit. A streaming source opts into
@@ -97,7 +117,7 @@ impl Import {
         bounds: [f64; 4],
         level: Level,
         mut remaining: Option<usize>,
-        mut sample: impl FnMut(f64, f64) -> Result<Option<f32>>,
+        mut source: impl Source,
     ) -> Result<SnapshotId> {
         let span = longitude_span(bounds)?;
         let [west, south, _, north] = bounds;
@@ -128,9 +148,15 @@ impl Import {
                     let tile =
                         Window::new(zone, level, rows.start, cols.start, rows.len(), cols.len())?;
                     let [size, _, x0, _, _, y0] = tile.transform();
+                    let same_zone = source.zone() == Some(zone);
+                    let covered = same_zone && tile.covered()?;
                     chunks::sample(&store, &path, tile, |i| {
                         let x = x0 + (i % tile.cols()) as f64 * size + size / 2.0;
                         let y = y0 - (i / tile.cols()) as f64 * size - size / 2.0;
+                        // The source rejects centres outside its own rectangle.
+                        if covered {
+                            return source.sample_projected(x, y);
+                        }
                         let (lon, lat) =
                             transform_xy(&projected, &geographic, x, y).map_err(GridError::from)?;
                         let lon = wrap(lon.to_degrees());
@@ -139,7 +165,11 @@ impl Import {
                             && (lon - west).rem_euclid(360.0) <= span
                             && zone.covers(lon, 0.0, lat, lat)
                         {
-                            sample(lon, lat)
+                            if same_zone {
+                                source.sample_projected(x, y)
+                            } else {
+                                source.sample(lon, lat)
+                            }
                         } else {
                             Ok(None)
                         }
