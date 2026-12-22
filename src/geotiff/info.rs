@@ -4,18 +4,30 @@
 use std::io::{Read, Seek};
 
 use tiff::{
-    ColorType,
     decoder::{Decoder, DecodingSampleType},
     tags::{CompressionMethod, Tag},
 };
 
 use super::{GeoTiffError, Unsupported};
 
+/// gdalwarp options that convert samples without inventing any. Cells outside
+/// the source would otherwise become zeros, and gdal_translate keeps a no-data
+/// code that Float32 cannot represent.
+pub(super) const TO_FLOAT32: &str = "-r near -ot Float32 -dstnodata nan";
+
+/// Report a file that GDAL can convert. The advice ends with a command and
+/// its specific options.
+pub(super) fn convert(found: &str, advice: &str) -> GeoTiffError {
+    GeoTiffError::NeedsConversion(format!(
+        "found {found}. {advice} -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif"
+    ))
+}
+
 /// Header of a single-band, north-up GeoTIFF with a scale and tiepoint.
 ///
 /// Use [`Self::read`] to examine the declared codes even for a foreign CRS,
-/// PixelIsPoint registration or unsupported compression. A readable header
-/// alone does not guarantee that Grid62 can import the image.
+/// PixelIsPoint registration, or a sample type or compression that Grid62
+/// cannot import. A readable header alone does not guarantee an import.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GeoTiffInfo {
@@ -32,8 +44,10 @@ pub struct GeoTiffInfo {
     pub sample_type: Option<DecodingSampleType>,
     /// TIFF compression code (1 for uncompressed).
     pub compression: u16,
-    /// Declared GDAL no-data value, which may itself be NaN.
+    /// Declared GDAL no-data value rounded to Float32, which may itself be NaN.
     pub nodata: Option<f32>,
+    // The decoder reports the next larger type for depths such as 12 bits.
+    bits: u16,
     // Reconstructing the tiepoint from the rounded origin can move an edge.
     pub(super) tiepoint: [f64; 4],
 }
@@ -51,20 +65,40 @@ impl GeoTiffInfo {
         if width == 0 || height == 0 {
             return Err(Unsupported("expected a nonempty image"));
         }
-        if !matches!(tiff.colortype()?, ColorType::Gray(8 | 16 | 32))
-            || tiff.get_tag_u32(Tag::PhotometricInterpretation)? != 1
-        {
-            return Err(Unsupported("expected a single BlackIsZero band"));
-        }
-        if tiff
-            .find_tag_unsigned::<u16>(Tag::Orientation)?
-            .unwrap_or(1)
-            != 1
-            || tiff.find_tag(Tag::ModelTransformationTag)?.is_some()
-        {
-            return Err(Unsupported(
-                "expected north-up pixel scale and tiepoint tags, without ModelTransformationTag",
+        let bands: u16 = tiff.find_tag_unsigned(Tag::SamplesPerPixel)?.unwrap_or(1);
+        if bands != 1 {
+            return Err(convert(
+                &format!("{bands} bands, expected one"),
+                "To extract the first, run gdal_translate -b 1",
             ));
+        }
+        let bits: u16 = tiff.find_tag_unsigned(Tag::BitsPerSample)?.unwrap_or(1);
+        let photometric = tiff.get_tag_u32(Tag::PhotometricInterpretation)?;
+        if photometric != 1 || bits < 8 {
+            let found = match photometric {
+                0 => "WhiteIsZero samples, expected BlackIsZero".into(),
+                1 => format!("{bits}-bit samples, expected at least 8 bits"),
+                3 => "a colour table, expected plain samples".into(),
+                _ => return Err(Unsupported("expected a single BlackIsZero band")),
+            };
+            // GDAL keeps the depth of a file with fewer than eight bits.
+            let widen = if bits < 8 { " -co NBITS=8" } else { "" };
+            return Err(convert(
+                &found,
+                &format!(
+                    "To keep the stored codes, run gdal_translate{widen} -co PHOTOMETRIC=MINISBLACK"
+                ),
+            ));
+        }
+        let orientation: u16 = tiff.find_tag_unsigned(Tag::Orientation)?.unwrap_or(1);
+        if orientation != 1 {
+            return Err(GeoTiffError::NeedsConversion(format!(
+                "found TIFF orientation {orientation}, expected 1 (top left). \
+                 GDAL ignores this tag, so its output can be flipped"
+            )));
+        }
+        if let Some(matrix) = tiff.find_tag(Tag::ModelTransformationTag)? {
+            return Err(reject_matrix(&matrix.into_f64_vec()?));
         }
         let (epsg, registration) = keys(&tiff.get_tag_u16_vec(Tag::GeoKeyDirectoryTag)?)?;
         let scale = tiff.get_tag_f64_vec(Tag::ModelPixelScaleTag)?;
@@ -94,20 +128,43 @@ impl GeoTiffInfo {
             sample_type,
             compression: tiff.find_tag_unsigned(Tag::Compression)?.unwrap_or(1),
             nodata,
+            bits,
             tiepoint: [i, j, x, y],
         })
     }
 
     pub(super) fn check(&self) -> Result<(), GeoTiffError> {
         use CompressionMethod::{Deflate, LZW, OldDeflate, PackBits};
-        use DecodingSampleType::{F32, I16, U8, U16};
+        use DecodingSampleType::{F32, I8, I16, I32, I64, U8, U16, U32, U64};
 
+        if self.registration == 2 {
+            return Err(convert(
+                "PixelIsPoint, expected PixelIsArea",
+                "If each value stands for the cell around its point, \
+                 run gdal_translate -mo AREA_OR_POINT=Area",
+            ));
+        }
         if self.registration != 1 {
             return Err(Unsupported("expected PixelIsArea registration"));
         }
-        if !matches!(self.sample_type, Some(U8 | U16 | I16 | F32)) {
-            return Err(Unsupported(
-                "expected uint8, uint16, int16 or float32 samples",
+        let bits = self.bits;
+        if !matches!(
+            (self.sample_type, bits),
+            (Some(U8), 8) | (Some(U16 | I16), 16) | (Some(F32), 32)
+        ) {
+            let kind = match self.sample_type {
+                Some(U8 | U16 | U32 | U64) => "unsigned integer",
+                Some(I8 | I16 | I32 | I64) => "signed integer",
+                _ => "floating-point",
+            };
+            let rounding = if bits > 16 {
+                "Float32 keeps about seven digits. "
+            } else {
+                ""
+            };
+            return Err(convert(
+                &format!("{bits}-bit {kind} samples, expected uint8, uint16, int16 or float32"),
+                &format!("{rounding}To convert them, run gdalwarp {TO_FLOAT32}"),
             ));
         }
         if !matches!(
@@ -117,6 +174,37 @@ impl GeoTiffInfo {
             return Err(GeoTiffError::UnsupportedCompression(self.compression));
         }
         Ok(())
+    }
+}
+
+// The first two rows of the matrix give x = a·col + b·row + west and
+// y = d·col + e·row + north.
+fn reject_matrix(matrix: &[f64]) -> GeoTiffError {
+    let &[a, b, _, _, d, e, ..] = matrix else {
+        return Unsupported("invalid ModelTransformationTag");
+    };
+    if b != 0. || d != 0. {
+        convert(
+            "a rotated grid, expected a north-up one",
+            &format!(
+                "Resampling repeats or drops some values. \
+                 To turn it north-up, run gdalwarp {TO_FLOAT32}"
+            ),
+        )
+    } else if a > 0. && e > 0. {
+        convert(
+            "rows from south to north, expected north to south",
+            &format!("To flip them, run gdalwarp {TO_FLOAT32}"),
+        )
+    } else if a > 0. && e < 0. {
+        convert(
+            "a ModelTransformationTag, expected a pixel scale and one tiepoint",
+            "To replace it, run gdal_translate",
+        )
+    } else if a < 0. && e != 0. {
+        Unsupported("found columns from east to west, expected west to east")
+    } else {
+        Unsupported("invalid ModelTransformationTag")
     }
 }
 
