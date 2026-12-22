@@ -100,7 +100,7 @@ Use UTF-8 arguments and **one writer at a time**.
   the session's base as `previous` and the result as `snapshot`. The two
   IDs are equal for an unchanged survey.
 - `overviews DIR NAME mean|mode [--rebuild]` stores
-  [coarser levels](../README.md#store-coarser-views) of a layer. Use `mean`
+  [coarser levels](../docs/guide.md#store-coarser-views) of a layer. Use `mean`
   for heights and `mode` for classes. Run it again after an import to update
   the affected chunks. If the layer has not changed, it reports the current
   snapshot without a commit. `--rebuild` recomputes every level. The result
@@ -121,7 +121,7 @@ Use UTF-8 arguments and **one writer at a time**.
 
 ### Import large surveys or replace missing pixels
 
-Use the [supported GeoTIFF subset](../README.md#import-a-geotiff) in the
+Use the [supported GeoTIFF subset](../docs/guide.md#import-a-geotiff) in the
 layer's units. By default the first image is decoded into memory, up to
 2²⁶ source pixels. Add `--stream BYTES` to bound decoded source blocks.
 The budget must hold at least one full tile or strip. Decoder scratch

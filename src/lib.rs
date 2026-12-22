@@ -144,3 +144,8 @@ pub enum Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+
+// Compile the programs in the README with the documentation tests.
+#[cfg(all(doctest, feature = "geotiff"))]
+#[doc = include_str!("../README.md")]
+struct Readme;
