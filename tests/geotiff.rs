@@ -317,6 +317,28 @@ fn tiled_at(
 }
 
 #[test]
+fn geographic_extents_may_pass_the_map_edges_by_rounding_alone() -> Result<()> {
+    let keys = [
+        1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+    ];
+    let read = |shape, origin| GeoTiff::read(tiled_at(shape, origin, &keys, 1, false).unwrap());
+    let step = 360. / 169.;
+    assert!(-180. + 169. * step > 180.);
+    let world = read([169, 80], [-180., 90., step])?;
+    assert_eq!([world.bounds()[0], world.bounds()[2]], [-180., 180.]);
+    assert_eq!(world.sample(180_f64.next_down(), 90.), Some(40.));
+    let step = (90. - 31.8) / 25.;
+    assert!(-31.8 - 25. * step < -90.);
+    let south = read([10, 25], [0., -31.8, step])?;
+    assert_eq!(south.bounds()[1], -90.);
+    assert_eq!(south.sample(0., (-90_f64).next_up()), Some(24.));
+    for origin in [[-179.999, 0., 1.], [-180.001, 0., 1.], [-180., 90.001, 1.]] {
+        assert!(read([360, 10], origin).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn one_tile_cache_reads_each_intersecting_tile_once() -> Result<()> {
     use std::{
         cell::Cell,
