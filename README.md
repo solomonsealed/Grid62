@@ -454,7 +454,9 @@ For integer rasters, use an exact no-data code such as `254` or `2.54e2`.
 Both readers reject a fractional `GDAL_NODATA` tag if rounding it to `f32`
 would hide an integer sample. For example, `1e-50` could hide measured zeros.
 NaN and out-of-range integer codes such as `-9999` for uint8 match no
-pixels. Float32 rasters use the tag rounded to Float32.
+pixels. Float32 rasters use the tag rounded to Float32. ±3.4028235e38 and
+infinity of the same sign count as one code, because GDAL can store one in
+the tag and the other in the pixels when it converts a Float64 raster.
 
 For large surveys, give `GeoTiffReader` a cache budget in bytes. This example
 allows 8 MiB of decoded source pixels.

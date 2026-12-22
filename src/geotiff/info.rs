@@ -11,8 +11,8 @@ use tiff::{
 use super::{GeoTiffError, Unsupported};
 
 /// gdalwarp options that convert samples without inventing any. Cells outside
-/// the source would otherwise become zeros, and gdal_translate keeps a no-data
-/// code that Float32 cannot represent.
+/// the source would otherwise become zeros, and a no-data value that Float32
+/// cannot represent could differ between the tag and the pixels.
 pub(super) const TO_FLOAT32: &str = "-r near -ot Float32 -dstnodata nan";
 
 /// Report a file that GDAL can convert. The advice ends with a command and
@@ -44,7 +44,8 @@ pub struct GeoTiffInfo {
     pub sample_type: Option<DecodingSampleType>,
     /// TIFF compression code (1 for uncompressed).
     pub compression: u16,
-    /// Declared GDAL no-data value rounded to Float32, which may itself be NaN.
+    /// Declared GDAL no-data value rounded to Float32, which may itself be NaN
+    /// or, past the end of that range, infinite.
     pub nodata: Option<f32>,
     // The decoder reports the next larger type for depths such as 12 bits.
     bits: u16,

@@ -1,7 +1,12 @@
 //! Errors for unsupported GeoTIFFs name the cause and a GDAL command that works.
 #![cfg(feature = "geotiff")]
 
-use std::{fs, io::Cursor, path::Path, process};
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    process,
+};
 
 use grid62::{
     GeoTiff, GeoTiffError, GeoTiffInfo, GeoTiffReader, Level::M10, Window, World, Zone, icechunk,
@@ -269,15 +274,23 @@ fn shell(dir: &Path, command: &str) -> Result<()> {
     Ok(())
 }
 
-// Follow the advice in the error for `input.tif`, compare each converted pixel
-// with the source at the same place, and import the result.
-async fn follow(dir: &Path, input: &Input) -> Result<()> {
+fn scratch(name: &str) -> Result<PathBuf> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", process::id()));
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+// The command at the end of the error for an unsupported file.
+fn advice(file: &[u8]) -> Result<String> {
+    let error = GeoTiff::read(Cursor::new(file)).unwrap_err().to_string();
+    let start = error.find(" gdal").ok_or(error.as_str())?;
+    Ok(error[start..].into())
+}
+
+// Run a command on `input.tif`, compare each converted pixel with the source
+// at the same place, and import the result.
+async fn convert(dir: &Path, input: &Input, command: &str) -> Result<()> {
     fs::write(dir.join("input.tif"), &input.file)?;
-    let error = GeoTiffReader::new(Cursor::new(&input.file), 1 << 10)
-        .err()
-        .unwrap()
-        .to_string();
-    let command = &error[error.find(" gdal").ok_or(error.as_str())?..];
     shell(dir, command)?;
     let output = fs::read(dir.join("output.tif"))?;
     // gdalwarp does not replace an existing file.
@@ -328,10 +341,9 @@ async fn follow(dir: &Path, input: &Input) -> Result<()> {
 #[tokio::test]
 #[ignore = "runs gdal_translate and gdalwarp"]
 async fn suggested_commands_make_each_input_importable() -> Result<()> {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gdal-{}", process::id()));
-    fs::create_dir_all(&dir)?;
+    let dir = scratch("advice")?;
     for input in inputs()? {
-        follow(&dir, &input).await?;
+        convert(&dir, &input, &advice(&input.file)?).await?;
     }
 
     // The test encoder cannot write these two, so GDAL makes them.
@@ -358,7 +370,22 @@ async fn suggested_commands_make_each_input_importable() -> Result<()> {
             values: codes.map(f32::from),
             affine: NORTH_UP,
         };
-        follow(&dir, &input).await?;
+        convert(&dir, &input, &advice(&input.file)?).await?;
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "runs gdal_translate and gdalwarp"]
+async fn gaps_stay_missing_after_a_conversion_from_float64() -> Result<()> {
+    let dir = scratch("float64")?;
+    let is_float64 = |input: &Input| input.found.starts_with("64-bit floating-point");
+    let input = inputs()?.into_iter().find(is_float64).unwrap();
+    // Without -dstnodata, the tag and the missing pixel can differ.
+    for tool in ["gdal_translate", "gdalwarp"] {
+        let command = format!("{tool} -ot Float32 input.tif output.tif");
+        convert(&dir, &input, &command).await?;
     }
     fs::remove_dir_all(dir)?;
     Ok(())
