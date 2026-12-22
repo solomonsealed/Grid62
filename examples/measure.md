@@ -176,3 +176,19 @@ cargo test --locked --test latency
 
 This test adds a delay to every storage request and runs on a paused clock,
 so it counts rounds of requests and does not depend on the machine.
+
+### Low zoom tiles
+
+At low zoom, the pixels of one tile spread over many native chunks.
+`XyzTile::overview_level` picks the coarsest overview whose cells are no
+larger than a pixel. These are the loads for the tiles around 47.6713°N,
+122.3073°W on a one-metre layer.
+
+| Zoom | Pixel on the ground | Native loads | Overview | Overview loads |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 413 m | 11,305 | 100 m | 4 |
+| 10 | 103 m | 740 | 100 m | 1 |
+| 12 | 26 m | 49 | 10 m | 4 |
+
+Loads include misses, so the test can use an empty layer. With full
+coverage, each load is one stored chunk.

@@ -2,7 +2,7 @@
 
 use grid62::{
     Error,
-    Level::{Km1, M500},
+    Level::{Cm10, Km1, M1, M2, M5, M10, M50, M100, M200, M500},
     Reduction, Window, World, XyzTile, Zone, icechunk,
 };
 
@@ -57,6 +57,39 @@ fn adjacent_centres_are_one_pixel_apart_across_both_axes() -> Result<()> {
     assert!((y + 255.5 * dy - half).abs() < 1e-8);
     assert!((x0 + 0.5 * ex - half).abs() < 1e-8);
     assert!((y0 + 0.5 * sy + half).abs() < 1e-8);
+    Ok(())
+}
+
+#[test]
+fn overview_levels_follow_the_zoom_and_latitude() -> Result<()> {
+    // Tiles around 47.6713°N, 122.3073°W. Pixel widths are the Web Mercator
+    // step times the cosine of the latitude at the middle of each tile.
+    for (zoom, x, y, level) in [
+        (5, 5, 11, Some(Km1)),       // 3,454 m
+        (7, 20, 44, Some(M500)),     // 819 m
+        (8, 41, 89, Some(M100)),     // 413 m
+        (10, 164, 357, Some(M100)),  // 103 m
+        (11, 328, 714, Some(M50)),   // 51 m
+        (13, 1312, 2858, Some(M10)), // 12.9 m
+        (14, 2625, 5717, Some(M5)),  // 6.4 m
+        (15, 5251, 11435, None),     // 3.2 m
+    ] {
+        assert_eq!(
+            XyzTile::new(zoom, x, y)?.overview_level(M1),
+            level,
+            "{zoom}"
+        );
+    }
+    // At the same zoom, pixels are 153 m wide on the equator and 13 m at 85°.
+    for (y, level) in [(512, M100), (0, M10), (1023, M10)] {
+        assert_eq!(XyzTile::new(10, 512, y)?.overview_level(M1), Some(level));
+    }
+    // Only the levels that a rebuild stores for this native size qualify.
+    let (world, near) = (XyzTile::new(0, 0, 0)?, XyzTile::new(14, 2625, 5717)?);
+    assert_eq!(world.overview_level(M200), Some(Km1));
+    assert_eq!(world.overview_level(Km1), None);
+    assert_eq!(near.overview_level(M2), None);
+    assert_eq!(near.overview_level(Cm10), Some(M5));
     Ok(())
 }
 

@@ -122,6 +122,10 @@ level. A rebuild replaces each occupied output chunk once and removes any
 obsolete ones. All derived levels share one commit. Native writes leave
 these levels and their source IDs unchanged.
 
+A build records the same source and reduction in all 62 zones. A mosaic of
+an overview uses the primary zone of each output centre, as for native
+cells, and rejects sampled zones whose records differ.
+
 ## Refreshing stored overviews
 
 `World::refresh_overviews` reads the source snapshot recorded by the last

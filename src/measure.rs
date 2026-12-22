@@ -6,7 +6,7 @@ use std::{cell::Cell, time::Instant};
 use icechunk::{Repository, repository::VersionInfo};
 
 use crate::{
-    Level::{Km1, M1, M500},
+    Level::{Km1, M1, M10, M100, M500},
     MosaicGrid, Patch, Reduction, Result, SnapshotId, Window, World, XyzTile, Zone,
 };
 
@@ -99,6 +99,32 @@ async fn distinguish_missing_chunks_and_deletions() -> TestResult<()> {
     let empty = write(&world, "Clear again", world.write("z", w, &[f32::NAN]), 0).await?;
     assert_eq!((empty.loads, empty.encodes, empty.deletes), (1, 0, 0));
     assert_eq!((clear.metadata_reads, clear.metadata_writes), (3, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn low_zoom_tiles_load_fewer_chunks_from_an_overview() -> TestResult<()> {
+    let world = world().await?;
+    world.create_layer("z", M1, "m").await?;
+    // A load counts whether or not the chunk holds data, so an empty layer
+    // gives the same numbers as full coverage.
+    let id = world.rebuild_overviews("z", Reduction::Mean).await?;
+    let mut loads = Vec::new();
+    for (zoom, x, y, level) in [
+        (8, 41, 89, M100),
+        (10, 164, 357, M100),
+        (12, 656, 1429, M10),
+    ] {
+        let tile = XyzTile::new(zoom, x, y)?;
+        assert_eq!(tile.overview_level(M1), Some(level));
+        let grid = tile.grid()?;
+        let read = world.mosaic_on_at(&id, "z", M1, &grid);
+        let (_, native) = measure(&format!("Zoom {zoom}, 1m"), read).await?;
+        let read = world.mosaic_overview_on_at(&id, "z", level, &grid);
+        let (_, stored) = measure(&format!("Zoom {zoom}, {level}"), read).await?;
+        loads.push([native.loads, stored.loads]);
+    }
+    assert_eq!(loads, [[11_305, 4], [740, 1], [49, 4]]);
     Ok(())
 }
 

@@ -9,9 +9,9 @@ use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
-    Error, GridError, Level, Result, SnapshotId, World, Zone, chunks,
+    Error, GridError, Level, Overview, Reduction, Result, SnapshotId, World, Zone, chunks,
     grid::{longitude_span, wrap},
-    metadata, pyramid,
+    metadata::{self, ArrayPath, Layer},
 };
 
 // Group samples within one output tile so scratch space stays independent of image size.
@@ -21,11 +21,12 @@ type ChunkKey = (Zone, usize, usize);
 // Source row, source column and flat output index, grouped by source chunk.
 type Groups = HashMap<ChunkKey, Vec<(usize, usize, usize)>>;
 
-/// Reusable coordinates for one output grid and one native resolution.
+/// Reusable coordinates for one output grid and one source resolution.
 ///
 /// Build once with [`MosaicGrid::plan`]. A plan stores cell addresses and
-/// geographic centres only. Each [`World::mosaic_from_plan_at`] call opens
-/// its own snapshot and validates the layer and arrays there.
+/// geographic centres only. Each [`World::mosaic_from_plan_at`] or
+/// [`World::mosaic_overview_from_plan_at`] call opens its own snapshot and
+/// validates the layer and arrays there.
 #[derive(Debug)]
 pub struct MosaicPlan {
     level: Level,
@@ -46,8 +47,9 @@ impl MosaicPlan {
 
 /// The shape, coordinate system and affine transform of a mosaic.
 ///
-/// Pass this grid to [`World::mosaic_on`] or [`World::mosaic_on_at`].
-/// The grid defines the output spacing independently of the source [`Level`].
+/// Pass this grid to [`World::mosaic_on_at`] for native cells or
+/// [`World::mosaic_overview_on_at`] for a stored overview. The grid defines
+/// the output spacing independently of the source [`Level`].
 #[derive(Clone, Debug)]
 pub struct MosaicGrid {
     epsg: u32,
@@ -266,21 +268,70 @@ impl World {
         level: Level,
         grid: &MosaicGrid,
     ) -> Result<Vec<f32>> {
-        let [rows, cols] = grid.shape();
         let store = self.reader(id).await?;
-        let mut mapping = Mapping::new(grid, level)?;
-        let mut read = MosaicRead::new(&store, layer, level, rows * cols);
-        for top in (0..rows).step_by(TILE) {
-            for left in (0..cols).step_by(TILE) {
-                let groups = mapping.groups(
-                    top..rows.min(top + TILE),
-                    left..cols.min(left + TILE),
-                    |_| {},
-                )?;
-                read.gather(&groups).await?;
-            }
-        }
+        let layer = metadata::native_layer(&store, layer, level).await?;
+        let mut read = MosaicRead::new(&store, &layer, level, None);
+        read.gather_grid(Mapping::new(grid, level)?).await?;
         Ok(read.output)
+    }
+
+    /// Sample a stored overview at the centres of an affine output grid.
+    ///
+    /// Addresses work as in [`mosaic_on_at`](Self::mosaic_on_at), with the
+    /// nearest cell of the overview in the primary zone of each centre. Use
+    /// [`XyzTile::overview_level`](crate::XyzTile::overview_level) to choose
+    /// the level for a map tile.
+    ///
+    /// Native edits leave stored overviews unchanged, so compare
+    /// [`Overview::source`] with the snapshot that the output should show.
+    /// All sampled zones must record the same source and reduction, otherwise
+    /// this returns [`Error::Incompatible`]. The native level, and any level
+    /// without a stored overview, returns [`Error::NoLevel`].
+    ///
+    /// ```
+    /// # use grid62::{Level, Reduction, World, XyzTile, icechunk::{self, Repository}};
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let storage = icechunk::new_in_memory_storage().await?;
+    /// # let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    /// # let world = World::create(repo).await?;
+    /// # world.create_layer("elevation", Level::M100, "m").await?;
+    /// # let bounds = [-123.0, 47.0, -121.0, 48.0];
+    /// # let survey = world.write_from("elevation", bounds, Level::M100, |_, _| Some(9.)).await?;
+    /// let id = world.rebuild_overviews("elevation", Reduction::Mean).await?;
+    /// let tile = XyzTile::new(7, 20, 44)?;
+    /// if let Some(level) = tile.overview_level(Level::M100) {
+    ///     let view = world
+    ///         .mosaic_overview_on_at(&id, "elevation", level, &tile.grid()?)
+    ///         .await?;
+    ///     assert_eq!(level, Level::M500);
+    ///     assert_eq!(view.source, survey);
+    ///     assert_eq!(view.values.len(), 256 * 256);
+    /// #   assert!(view.values.contains(&9.));
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn mosaic_overview_on_at(
+        &self,
+        id: &SnapshotId,
+        layer: &str,
+        level: Level,
+        grid: &MosaicGrid,
+    ) -> Result<Overview> {
+        let mapping = Mapping::new(grid, level)?;
+        let (lon, lat) = grid.centre(&mapping.geographic, 0, 0)?;
+        let store = self.reader(id).await?;
+        let layer = metadata::layer(&store, layer).await?;
+        let (source, reduction) = layer.provenance(&store, Zone::at(lon, lat)?, level).await?;
+        let mut read = MosaicRead::new(&store, &layer, level, Some((&source, reduction)));
+        read.gather_grid(mapping).await?;
+        let values = read.output;
+        Ok(Overview {
+            source,
+            reduction,
+            values,
+        })
     }
 
     /// Sample one snapshot at the addresses in a [`MosaicPlan`].
@@ -305,9 +356,36 @@ impl World {
         plan: &MosaicPlan,
     ) -> Result<Vec<f32>> {
         let store = self.reader(id).await?;
-        let mut read = MosaicRead::new(&store, layer, plan.level, plan.centres.len());
-        read.gather(&plan.groups).await?;
+        let layer = metadata::native_layer(&store, layer, plan.level).await?;
+        let mut read = MosaicRead::new(&store, &layer, plan.level, None);
+        read.gather(&plan.groups, plan.centres.len()).await?;
         Ok(read.output)
+    }
+
+    /// Sample a stored overview at the addresses in a [`MosaicPlan`].
+    ///
+    /// Build the plan at the level of the overview. The result and the checks
+    /// match [`mosaic_overview_on_at`](Self::mosaic_overview_on_at).
+    pub async fn mosaic_overview_from_plan_at(
+        &self,
+        id: &SnapshotId,
+        layer: &str,
+        plan: &MosaicPlan,
+    ) -> Result<Overview> {
+        let (lon, lat) = plan.centres[0];
+        let store = self.reader(id).await?;
+        let layer = metadata::layer(&store, layer).await?;
+        let (source, reduction) = layer
+            .provenance(&store, Zone::at(lon, lat)?, plan.level)
+            .await?;
+        let mut read = MosaicRead::new(&store, &layer, plan.level, Some((&source, reduction)));
+        read.gather(&plan.groups, plan.centres.len()).await?;
+        let values = read.output;
+        Ok(Overview {
+            source,
+            reduction,
+            values,
+        })
     }
 }
 
@@ -364,22 +442,28 @@ impl<'a> Mapping<'a> {
 // Array checks and the one-chunk reader belong to this snapshot alone.
 struct MosaicRead<'a> {
     store: &'a Store,
-    layer: &'a str,
+    layer: &'a Layer<'a>,
     level: Level,
-    count: usize,
-    paths: HashMap<Zone, metadata::ArrayPath>,
+    // Every zone of an overview must record this. Native cells have none.
+    provenance: Option<(&'a SnapshotId, Reduction)>,
+    paths: HashMap<Zone, ArrayPath>,
     reader: chunks::PointReader<'a>,
     last: Option<ChunkKey>,
     output: Vec<f32>,
 }
 
 impl<'a> MosaicRead<'a> {
-    fn new(store: &'a Store, layer: &'a str, level: Level, count: usize) -> Self {
+    fn new(
+        store: &'a Store,
+        layer: &'a Layer<'a>,
+        level: Level,
+        provenance: Option<(&'a SnapshotId, Reduction)>,
+    ) -> Self {
         Self {
             store,
             layer,
             level,
-            count,
+            provenance,
             paths: HashMap::new(),
             reader: chunks::PointReader::new(store),
             last: None,
@@ -387,18 +471,23 @@ impl<'a> MosaicRead<'a> {
         }
     }
 
-    async fn gather(&mut self, groups: &Groups) -> Result<()> {
-        // Check every array before requesting any of its chunks.
-        for &(zone, row, col) in groups.keys() {
-            if let Entry::Vacant(entry) = self.paths.entry(zone) {
-                let window = pyramid::tile(zone, self.level, row, col)?;
-                entry.insert(metadata::array_path(self.store, self.layer, window).await?);
+    async fn gather_grid(&mut self, mut mapping: Mapping<'_>) -> Result<()> {
+        let [rows, cols] = mapping.grid.shape();
+        for top in (0..rows).step_by(TILE) {
+            for left in (0..cols).step_by(TILE) {
+                let groups = mapping.groups(
+                    top..rows.min(top + TILE),
+                    left..cols.min(left + TILE),
+                    |_| {},
+                )?;
+                self.gather(&groups, rows * cols).await?;
             }
         }
-        // Delay the large allocation until the layer and level are valid.
-        if self.output.is_empty() {
-            self.output.resize(self.count, f32::NAN);
-        }
+        Ok(())
+    }
+
+    // The output holds `count` cells across all calls.
+    async fn gather(&mut self, groups: &Groups, count: usize) -> Result<()> {
         // Visit a cached chunk first, then the rest in storage order. This
         // borrows the groups because a plan is reused for other snapshots.
         let last = self.last;
@@ -408,6 +497,21 @@ impl<'a> MosaicRead<'a> {
             (Some(key) != last, zone.id(), row, col)
         });
         self.last = order.last().map(|(key, _)| **key);
+        // Check every array before requesting any of its chunks.
+        for &(&(zone, ..), _) in &order {
+            if let Entry::Vacant(entry) = self.paths.entry(zone) {
+                if let Some(expected) = self.provenance {
+                    self.layer
+                        .check_provenance(self.store, zone, self.level, expected)
+                        .await?;
+                }
+                entry.insert(self.layer.array(self.store, zone, self.level).await?);
+            }
+        }
+        // Delay the large allocation until the arrays are valid.
+        if self.output.is_empty() {
+            self.output.resize(count, f32::NAN);
+        }
         let points: Vec<_> = order
             .into_iter()
             .map(|(&(zone, row, col), cells)| chunks::Points {
