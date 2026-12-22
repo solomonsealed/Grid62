@@ -136,6 +136,8 @@ of raster edits alone, `World::update` handles the commit for you.
   Each part names its chunk, the cells to take from it and their place in the
   window. `Window::at_chunk` returns a whole chunk's footprint to outline on a
   map. Both use grid arithmetic alone and need no store.
+  `World::stored_chunks_at` lists the chunks present at a snapshot, for
+  coverage maps and gap filling. It reads Icechunk metadata alone.
 - **Values.** `create_layer` stores float32. For integer storage, use
   `create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)`,
   `DataType::Int16` or `DataType::UInt16`. All layers accept and return `f32`

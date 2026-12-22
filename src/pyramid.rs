@@ -258,6 +258,69 @@ impl World {
             values,
         })
     }
+
+    /// List the stored chunks a window touches at a fixed snapshot, without
+    /// reading raster data.
+    ///
+    /// The window selects the zone and either the native resolution or a stored
+    /// overview. Make it as large as [`Zone::shape`] to list the whole zone.
+    /// Addresses are `[row, column]` in the chunk grid, as in
+    /// [`ChunkPart::chunk`](crate::ChunkPart::chunk), and run in row-major order.
+    ///
+    /// A listed chunk is present in storage. That does not mean it holds a
+    /// measurement, since another Zarr writer can store a chunk of fill values
+    /// alone. Grid62 deletes a chunk once its last value is cleared, so it is
+    /// then absent here. Cells in absent chunks read as NaN.
+    ///
+    /// Icechunk reads the snapshot and the manifests of this one array, and
+    /// keeps both in its cache. The cost grows with the number of chunks stored
+    /// in the zone, whatever the size of the window.
+    ///
+    /// # Example
+    ///
+    /// Find the parts of a window that have no data yet.
+    ///
+    /// ```
+    /// # use grid62::{Level, Window, World, Zone, icechunk::{self, Repository}};
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let storage = icechunk::new_in_memory_storage().await?;
+    /// # let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    /// # let world = World::create(repo).await?;
+    /// # world.create_layer("elevation", Level::M1, "m").await?;
+    /// # let window = Window::new(Zone::new(10)?, Level::M1, 999, 999, 2, 2)?;
+    /// # let snapshot = world.write("elevation", window, &[0., 0., 0., f32::NAN]).await?;
+    /// let stored = world.stored_chunks_at(&snapshot, "elevation", window).await?;
+    /// let absent: Vec<_> = window
+    ///     .chunks()
+    ///     .filter(|part| !stored.contains(&part.chunk))
+    ///     .collect();
+    /// assert_eq!(absent.len(), 1);
+    /// assert_eq!(absent[0].chunk, [1, 1]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn stored_chunks_at(
+        &self,
+        id: &SnapshotId,
+        layer: &str,
+        window: Window,
+    ) -> Result<Vec<[usize; 2]>> {
+        let store = self.reader(id).await?;
+        let info = metadata::layer(&store, layer).await?;
+        let (zone, level) = (window.zone(), window.level());
+        if level != info.native {
+            info.provenance(&store, zone, level).await?;
+        }
+        let array = info.array(&store, zone, level).await?;
+        let [rows, cols] = window.chunk_ranges();
+        Ok(coordinates(&store, &array)
+            .await?
+            .into_iter()
+            .filter(|(r, c)| rows.contains(r) && cols.contains(c))
+            .map(|(r, c)| [r, c])
+            .collect())
+    }
 }
 
 fn build_message(layer: &str, source: &SnapshotId) -> String {

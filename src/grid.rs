@@ -557,10 +557,17 @@ impl Window {
     /// # }
     /// ```
     pub fn chunks(self) -> impl Iterator<Item = ChunkPart> {
-        let side = Self::CHUNK_SIDE;
-        let rows = self.row / side..(self.row + self.rows).div_ceil(side);
-        let cols = self.col / side..(self.col + self.cols).div_ceil(side);
+        let [rows, cols] = self.chunk_ranges();
         rows.flat_map(move |r| cols.clone().map(move |c| self.part([r, c])))
+    }
+
+    // Chunk rows and columns that this window touches.
+    pub(crate) fn chunk_ranges(self) -> [Range<usize>; 2] {
+        let side = Self::CHUNK_SIDE;
+        [
+            self.row / side..(self.row + self.rows).div_ceil(side),
+            self.col / side..(self.col + self.cols).div_ceil(side),
+        ]
     }
 
     // The caller guarantees that this chunk and window intersect.
