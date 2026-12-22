@@ -1,7 +1,8 @@
 //! Copy only the rows intersecting each chunk. Both buffers run north to south.
 
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
+use futures_util::{StreamExt, stream};
 use icechunk::{
     Store,
     format::ByteRange,
@@ -10,8 +11,10 @@ use icechunk::{
 
 use crate::{DataType, Error, Patch, Result, Window, metadata::ArrayPath};
 
-pub(crate) const SIDE: usize = 1000;
+pub(crate) const SIDE: usize = Window::CHUNK_SIDE;
 const CELLS: usize = SIDE * SIDE;
+// Requests waiting on storage for one read. Each holds compressed bytes only.
+const IN_FLIGHT: usize = 16;
 
 struct Chunk {
     key: String,
@@ -21,9 +24,10 @@ struct Chunk {
 }
 
 fn chunks(array: &ArrayPath, w: Window) -> impl Iterator<Item = Chunk> {
-    let rows = w.row() / SIDE..(w.row() + w.rows()).div_ceil(SIDE);
-    let cols = w.col() / SIDE..(w.col() + w.cols()).div_ceil(SIDE);
-    rows.flat_map(move |r| cols.clone().map(move |c| Chunk::new(array, r, c)))
+    w.chunks().map(|part| {
+        let [r, c] = part.chunk;
+        Chunk::new(array, r, c)
+    })
 }
 
 impl Chunk {
@@ -38,12 +42,12 @@ impl Chunk {
 
     // Pair each row's range in window cells with its range in chunk bytes.
     fn rows(&self, w: Window) -> impl Iterator<Item = (Range<usize>, Range<usize>)> {
-        let start = self.col.max(w.col());
-        let width = (self.col + SIDE).min(w.col() + w.cols()) - start;
-        let rows = self.row.max(w.row())..(self.row + SIDE).min(w.row() + w.rows());
-        rows.map(move |row| {
-            let i = (row - w.row()) * w.cols() + (start - w.col());
-            let j = (row - self.row) * SIDE + (start - self.col);
+        let part = w.part([self.row / SIDE, self.col / SIDE]);
+        let [top, left] = part.offset;
+        let width = part.cols.len();
+        part.rows.enumerate().map(move |(n, row)| {
+            let i = (top + n) * w.cols() + left;
+            let j = row * SIDE + part.cols.start;
             (
                 i..i + width,
                 j * self.cell_bytes..(j + width) * self.cell_bytes,
@@ -67,28 +71,45 @@ impl Chunk {
         }
     }
 
-    async fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
+    // Compressed bytes, or None for a chunk that is absent from the snapshot.
+    async fn fetch(&self, store: &Store) -> Result<Option<impl Deref<Target = [u8]> + use<>>> {
         count!(loads);
-        let encoded = match store.get(&self.key, &ByteRange::ALL).await {
-            Ok(bytes) => bytes,
+        match store.get(&self.key, &ByteRange::ALL).await {
+            Ok(bytes) => Ok(Some(bytes)),
             Err(e)
                 if matches!(
                     e.kind,
                     StoreErrorKind::NotFound(KeyNotFoundError::ChunkNotFound { .. })
                 ) =>
             {
-                return Ok(None);
+                Ok(None)
             }
-            Err(e) => return Err(e.into()),
-        };
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn decode(&self, encoded: &[u8]) -> Result<Vec<u8>> {
         let bytes = CELLS * self.cell_bytes;
         count!(decodes);
-        let raw = zstd::bulk::decompress(&encoded, bytes)?;
+        let raw = zstd::bulk::decompress(encoded, bytes)?;
         if raw.len() != bytes {
             return Err(Error::Incompatible(self.key.clone()));
         }
-        Ok(Some(raw))
+        Ok(raw)
     }
+
+    async fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
+        let encoded = self.fetch(store).await?;
+        encoded.map(|bytes| self.decode(&bytes)).transpose()
+    }
+}
+
+/// Cells to copy from one chunk, as (source row, source column, output index).
+pub(crate) struct Points<'a> {
+    pub array: &'a ArrayPath,
+    pub row: usize,
+    pub col: usize,
+    pub cells: &'a [(usize, usize, usize)],
 }
 
 // A mosaic visits sparse sets of cells. Keep one checked chunk in its native
@@ -108,51 +129,74 @@ impl<'a> PointReader<'a> {
         }
     }
 
-    // The output starts as NaN, and each index belongs to exactly one group.
-    pub async fn gather(
-        &mut self,
-        array: &ArrayPath,
-        row: usize,
-        col: usize,
-        points: &[(usize, usize, usize)],
-        output: &mut [f32],
-    ) -> Result<()> {
-        let chunk = Chunk::new(array, row, col);
-        if self.key != chunk.key {
-            // Release the previous buffer before decoding its replacement.
-            self.key.clear();
-            self.raw = None;
-            self.raw = chunk.load(self.store).await?;
-            self.key = chunk.key;
-        }
-        if let Some(raw) = &self.raw {
-            for &(r, c, index) in points {
-                let cell = (r - chunk.row) * SIDE + (c - chunk.col);
-                let start = cell * chunk.cell_bytes;
-                output[index] = array
-                    .data_type
-                    .decode(&raw[start..start + chunk.cell_bytes]);
+    // Put the kept chunk first to reuse it. The output starts as NaN, and
+    // each index belongs to exactly one group.
+    pub async fn gather(&mut self, groups: &[Points<'_>], output: &mut [f32]) -> Result<()> {
+        let store = self.store;
+        let kept = self.key.clone();
+        // Stream indexes instead of borrowed groups. The compiler cannot
+        // otherwise prove that callers may spawn the resulting future.
+        let mut requests = stream::iter(0..groups.len())
+            .map(|i| {
+                let chunk = Chunk::new(groups[i].array, groups[i].row, groups[i].col);
+                let reuse = chunk.key == kept;
+                async move {
+                    let encoded = if reuse {
+                        None
+                    } else {
+                        Some(chunk.fetch(store).await)
+                    };
+                    (i, chunk, encoded)
+                }
+            })
+            .buffered(IN_FLIGHT);
+        while let Some((i, chunk, encoded)) = requests.next().await {
+            let points = &groups[i];
+            if let Some(encoded) = encoded {
+                // Release the previous buffer before decoding its replacement.
+                self.key.clear();
+                self.raw = None;
+                self.raw = encoded?.map(|bytes| chunk.decode(&bytes)).transpose()?;
+                self.key.clone_from(&chunk.key);
+            }
+            if let Some(raw) = &self.raw {
+                for &(r, c, index) in points.cells {
+                    let cell = (r - chunk.row) * SIDE + (c - chunk.col);
+                    let start = cell * chunk.cell_bytes;
+                    output[index] = points
+                        .array
+                        .data_type
+                        .decode(&raw[start..start + chunk.cell_bytes]);
+                }
             }
         }
         Ok(())
     }
 }
 
+// Requests overlap but finish in row-major order, so the first damaged chunk
+// decides the error. Decoding stays sequential and holds one chunk at a time.
 pub(crate) async fn read(store: &Store, array: &ArrayPath, w: Window) -> Result<Vec<f32>> {
     let count = w.rows() * w.cols();
     if count > 1 << 28 {
         return Err(Error::TooLarge);
     }
     let mut result = vec![f32::NAN; count];
-    for chunk in chunks(array, w) {
-        if let Some(raw) = chunk.load(store).await? {
-            for (cells, bytes) in chunk.rows(w) {
-                for (value, data) in result[cells]
-                    .iter_mut()
-                    .zip(raw[bytes].chunks_exact(chunk.cell_bytes))
-                {
-                    *value = array.data_type.decode(data);
-                }
+    let mut requests = stream::iter(chunks(array, w))
+        .map(|chunk| async move {
+            let encoded = chunk.fetch(store).await;
+            (chunk, encoded)
+        })
+        .buffered(IN_FLIGHT);
+    while let Some((chunk, encoded)) = requests.next().await {
+        let Some(bytes) = encoded? else { continue };
+        let raw = chunk.decode(&bytes)?;
+        for (cells, bytes) in chunk.rows(w) {
+            for (value, data) in result[cells]
+                .iter_mut()
+                .zip(raw[bytes].chunks_exact(chunk.cell_bytes))
+            {
+                *value = array.data_type.decode(data);
             }
         }
     }

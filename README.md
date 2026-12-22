@@ -103,6 +103,10 @@ Try the [private S3 and R2 example](https://github.com/solomonsealed/Grid62/blob
 reopen it and verify an edit. It also runs locally against a disposable
 Moto server with dummy credentials.
 
+Window reads, mosaics and tiles request up to 16 chunks at a time and decode
+them one by one. On top of the returned values, allow for 16 compressed
+chunks and one decoded chunk of up to 4 MB.
+
 ### Publish rasters and application data together
 
 From a source checkout, run `cargo run --locked --example session`. The
@@ -128,6 +132,12 @@ of raster edits alone, `World::update` handles the commit for you.
   for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
   indexes. The 60 UTM strips have signed northings across the equator. Two UPS
   grids cover the poles.
+- **Chunks.** `Window::chunks` splits a window along storage chunk boundaries.
+  Each part names its chunk, the cells to take from it and their place in the
+  window. `Window::at_chunk` returns a whole chunk's footprint to outline on a
+  map. Both use grid arithmetic alone and need no store.
+  `World::stored_chunks_at` lists the chunks present at a snapshot, for
+  coverage maps and gap filling. It reads Icechunk metadata alone.
 - **Values.** `create_layer` stores float32. For integer storage, use
   `create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)`,
   `DataType::Int16` or `DataType::UInt16`. All layers accept and return `f32`
