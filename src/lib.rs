@@ -8,6 +8,9 @@
 //! Enable it to read a raster in memory with `GeoTiff` or stream tiles and
 //! strips into a layer with `GeoTiffReader` and `World::write_geotiff`.
 //!
+//! The default `icechunk-2-2` feature keeps Icechunk at 2.2.2. Turn it off to
+//! use a later 2.x release that your application depends on.
+//!
 //! # Example
 //!
 //! ```
