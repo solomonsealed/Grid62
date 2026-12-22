@@ -553,6 +553,53 @@ For generated tiled and stripped inputs and a complete round trip of the
 [terrain map](examples/terrain/README.md), run
 `cargo test --locked --features geotiff --test geotiff --example terrain`.
 
+## Read from Python
+
+A repository is a Zarr v3 hierarchy in Icechunk, so Python 3.12 or later can
+read it without Grid62. [`read_window.py`](https://github.com/solomonsealed/Grid62/blob/main/interop/python/read_window.py)
+opens one snapshot with [Xarray](https://xarray.dev/) and loads only the
+cells around a projected position. From a checkout, try it on the terrain
+example.
+
+```sh
+cargo run --locked --features geotiff --example terrain -- my-terrain
+python3 -m venv my-python
+my-python/bin/pip install -r interop/python/requirements.txt
+my-python/bin/python interop/python/read_window.py \
+  my-terrain/icechunk elevation 32632 833865 285
+```
+
+```text
+x      833845.0  833855.0  833865.0  833875.0  833885.0
+y
+305.0       NaN       NaN       NaN       NaN    100.50
+295.0       NaN       NaN       NaN   100.625    100.75
+285.0       NaN       NaN    100.75   100.875    101.00
+275.0       NaN   100.875    101.00   101.125    101.25
+265.0     101.0   101.125    101.25   101.375    101.50
+```
+
+The second survey lost coverage in the northwest. To see the earlier heights
+there, add the `before` snapshot ID from `my-terrain/comparison.json` to the
+command. In your own code, call `read_window` with the `store` of a read-only
+Icechunk session, or open the arrays yourself.
+
+- **Paths.** Each zone has its own array of a layer, such as
+  `32/elevation/10m/elevation`. Zones are `01` to `60`, `upsn` and `upss`. The
+  `utm:layer` attribute of `layers/elevation` names the native cell size.
+- **Rows and columns.** There are no coordinate arrays. `spatial:transform`
+  holds `[size, 0, west, 0, -size, north]`, so a position is in row
+  `floor((north - y) / size)` and column `floor((x - west) / size)`.
+- **Northings.** A UTM array covers both hemispheres in EPSG:32601 to 32660,
+  with negative northings south of the equator. Subtract 10,000,000 m from a
+  northing in EPSG:32701 to 32760.
+- **Missing cells.** Float32 layers store NaN. Integer layers reserve one
+  [fill code](SPEC.md#cell-values), such as 255 in uint8. Xarray turns it
+  into NaN. With zarr-python alone, compare values with `array.fill_value`.
+- **Dask.** If it is installed, pass `chunks=None` to `xarray.open_zarr`.
+  Otherwise Xarray plans a task for every chunk, and a one-metre UTM array
+  has 14.7 million.
+
 ## Contributing
 
 Run `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`
@@ -596,5 +643,16 @@ The test requires a new output path and saves a repository plus
 `snapshots.json`. The reader checks missing ranges, verifies the measured
 values and NaN fill in the 2 × 2 subset, and requires a decode error for
 the deliberately corrupt snapshot.
+
+To compare the Python reader with windows read by Grid62 in both hemispheres
+and at the South Pole, install its requirements as above and run these
+commands.
+
+```sh
+work=$(mktemp -d)
+cargo run --locked --manifest-path interop/Cargo.toml --target-dir target \
+  --example python-fixture -- "$work/python"
+my-python/bin/python interop/python/check.py "$work/python"
+```
 
 Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
