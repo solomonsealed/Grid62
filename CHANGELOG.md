@@ -1,5 +1,79 @@
 # Grid62 release notes
 
+## 0.1.3
+
+### Fixes
+
+- **New projects compile again.** On Rust 1.95 or later, Cargo combined
+  Icechunk 2.2.2 with newer releases of its companion crates, which ended in
+  more than 50 compiler errors. Grid62 now keeps all of them at 2.2.2.
+- **Gaps in converted GeoTIFFs stay gaps.** When GDAL converts a Float64 raster
+  to Float32, missing pixels can become `-3.4028235e38` or `-inf`. Grid62 could
+  import them as heights and now treats them as missing. To repair a layer,
+  import the file again with `NoDataPolicy::Clear`. The default policy keeps
+  the wrong values.
+- **No zeros around reprojected surveys.** The `gdalwarp` command that Grid62
+  suggested for other coordinate systems could fill the cells around a survey
+  with zeros. The new command marks them as missing. If you used the old one,
+  check the edges of your survey.
+- GeoTIFFs whose edge rounds just past 180° or a pole can be imported.
+
+### Check when you upgrade
+
+- `World::write` and `World::update` return the current snapshot when no value
+  changes. They used to create a new one.
+- A rejected GeoTIFF that GDAL can convert returns the new
+  `GeoTiffError::NeedsConversion`. Code that matched `Unsupported` for another
+  coordinate system, PixelIsPoint or a sample type must match it too.
+- If your application already turns off Grid62's default features, its next
+  `cargo update` moves Icechunk to the newest 2.x release, which needs Rust
+  1.95 or later. Turn on the `icechunk-2-2` feature to stay at 2.2.2.
+
+### Faster reads and imports
+
+- Window reads, mosaics and tiles request up to 16 chunks at a time. With a
+  simulated delay of 30 ms per request, a window of 64 chunks took 0.7 s
+  instead of 2.9 s.
+- A UTM GeoTIFF imports about six times faster into its own zone.
+
+### New in the library
+
+- `World::mosaic_overview_on_at` samples a stored overview on any grid, and
+  `World::mosaic_overview_from_plan_at` does it with a prepared plan.
+  `XyzTile::overview_level` picks the level for a map tile. At zoom 8, a tile
+  over a 1 m layer loads 4 chunks instead of 11,305.
+- `World::stored_chunks_at` lists the chunks a snapshot stores without reading
+  their values.
+- `Window::chunks` splits a window along chunk boundaries. `Window::at_chunk`
+  returns the window of one chunk.
+- `MosaicGrid::geographic` builds the longitude and latitude grid that
+  `World::mosaic` uses.
+- The error for a rejected GeoTIFF says what was found and, if GDAL can convert
+  the file, gives the command. `GeoTiffInfo::read` also describes 64-bit files.
+- An application can
+  [choose a newer Icechunk release](docs/guide.md#use-a-newer-icechunk-release)
+  by turning off Grid62's default features.
+
+### Command line tool
+
+- `create-layer --type` chooses the storage type, such as `uint8` for land
+  cover.
+- `overviews` stores coarser levels and `export --level` reads them.
+- `export` writes a GeoTIFF when the file name ends in `.tif`.
+- If you build the tool with `--features s3`, every command accepts
+  `s3://BUCKET/PREFIX` in place of a local repository. This is tested against
+  a local S3 server only.
+
+### Documentation
+
+- The [README](README.md) is now a short introduction with a quick start. The
+  reference moved to the [guide](docs/guide.md).
+- The guide shows how to [read a repository from Python](docs/guide.md#read-from-python)
+  without Grid62.
+
+The v1 storage layout, Rust 1.93 minimum and optional `geotiff` feature
+are unchanged. Existing Grid62 repositories need no migration.
+
 ## 0.1.2
 
 ### Read and compare surveys
