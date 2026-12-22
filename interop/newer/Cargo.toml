@@ -1,0 +1,17 @@
+[package]
+name = "grid62-newer-icechunk"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "newer-icechunk"
+path = "main.rs"
+
+[dependencies]
+grid62 = { path = "../..", default-features = false }
+# Icechunk 2.3 to 2.6 do not compile with local storage alone. Any of the
+# network features works. This program only opens local files.
+icechunk = { version = "=2.6.0", default-features = false, features = ["object-store-http"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }

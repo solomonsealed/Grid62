@@ -2,9 +2,10 @@
 
 #[path = "../tests/support/geotiff.rs"]
 mod geotiff;
+mod history;
 mod sparse;
 
-use std::sync::Arc;
+use std::{env, fs, path::PathBuf, sync::Arc};
 
 use grid62::{
     GeoTiff,
@@ -89,4 +90,23 @@ async fn read_both_zones_across_the_equator() -> Result<(), Box<dyn std::error::
         }
     }
     Ok(())
+}
+
+// The same checks run on a newer Icechunk in the separate `newer` package. Set
+// GRID62_HISTORY_DIR to a new path to leave the repository there for it.
+#[tokio::test]
+async fn history_reads_and_updates_on_the_default_release() -> Result<(), Box<dyn std::error::Error>>
+{
+    if let Some(dir) = env::var_os("GRID62_HISTORY_DIR").map(PathBuf::from) {
+        fs::create_dir(&dir)?;
+        let storage = icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?;
+        let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+        let snapshots = history::publish(&World::create(repo).await?).await?;
+        serde_json::to_writer(fs::File::create_new(dir.join("history.json"))?, &snapshots)?;
+    }
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    let snapshots = history::publish(&world).await?;
+    history::check(&world, &snapshots).await
 }

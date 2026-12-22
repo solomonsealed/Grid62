@@ -107,6 +107,26 @@ Window reads, mosaics and tiles request up to 16 chunks at a time and decode
 them one by one. On top of the returned values, allow for 16 compressed
 chunks and one decoded chunk of up to 4 MB.
 
+### Use a newer Icechunk release
+
+Grid62 uses Icechunk 2.2.2 by default. If your application needs a later
+2.x release, turn off Grid62's default features and add that release
+yourself. This needs Rust 1.95 or later.
+
+```sh
+cargo add grid62 --no-default-features
+cargo add icechunk --no-default-features --features object-store-s3
+```
+
+Existing repositories open without a migration. CI writes one with 2.2.2,
+then reads and updates it with 2.6.0.
+
+Icechunk 2.3 to 2.6 compile only with one of the features `object-store-s3`,
+`object-store-gcs`, `object-store-azure` or `object-store-http`, even for a
+local repository. Their constructors also differ from the examples here.
+Use `Repository::create(storage).execute().await?` and
+`Repository::open(storage).execute().await?`.
+
 ### Publish rasters and application data together
 
 From a source checkout, run `cargo run --locked --example session`. The
