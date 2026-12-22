@@ -18,11 +18,18 @@ include = [
 all-features = true
 
 [features]
+default = ["icechunk-2-2"]
 geotiff = ["dep:tiff"]
+# Hold every Icechunk crate at 2.2.2. Without this feature an application can
+# choose any later 2.x release.
+icechunk-2-2 = ["dep:icechunk-types"]
 
 [dependencies]
 futures-util = "0.3"
-icechunk = { version = "=2.2.2", default-features = false, features = ["object-store-fs"] }
+icechunk = { version = "2.2.2", default-features = false, features = ["object-store-fs"] }
+# Icechunk's crates accept newer 2.x releases of each other that do not compile
+# with 2.2.2. They all need icechunk-types, so this keeps them on one release.
+icechunk-types = { version = "=2.2.2", optional = true }
 proj4rs = "0.3.1"
 serde_json = "1"
 thiserror = "2"
