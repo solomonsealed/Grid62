@@ -6,6 +6,9 @@ on:
     paths:
       - 'cloud/**'
       - '.github/workflows/cloud.yml'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
 
 permissions:
   contents: read
