@@ -117,6 +117,35 @@ impl MosaicGrid {
         Ok(grid)
     }
 
+    /// Divide WGS 84 bounds into `[rows, columns]` of equal size in degrees.
+    ///
+    /// Bounds are the outer edges `[west, south, east, north]`. East less
+    /// than west crosses the date line. [`World::mosaic_at`] samples this grid.
+    ///
+    /// ```
+    /// use grid62::MosaicGrid;
+    ///
+    /// let grid = MosaicGrid::geographic([179., 50., -179., 51.], [2, 4])?;
+    /// assert_eq!(grid.epsg(), 4326);
+    /// assert_eq!(grid.transform(), [0.5, 0., 179., 0., -0.5, 51.]);
+    /// # Ok::<(), grid62::Error>(())
+    /// ```
+    pub fn geographic(bounds: [f64; 4], shape: [usize; 2]) -> Result<Self> {
+        let [west, south, _, north] = bounds;
+        let span = longitude_span(bounds)?;
+        check_shape(shape)?;
+        let [rows, cols] = shape;
+        let dx = span / cols as f64;
+        let dy = (north - south) / rows as f64;
+        // longitude_span checked the original edges before rounding to steps.
+        Ok(Self {
+            epsg: 4326,
+            transform: [dx, 0.0, west, 0.0, -dy, north],
+            shape,
+            projection: None,
+        })
+    }
+
     /// EPSG code of the output coordinate system.
     pub fn epsg(&self) -> u32 {
         self.epsg
@@ -216,20 +245,9 @@ impl World {
         layer: &str,
         bounds: [f64; 4],
         level: Level,
-        [rows, cols]: [usize; 2],
+        shape: [usize; 2],
     ) -> Result<Vec<f32>> {
-        let [west, south, _, north] = bounds;
-        let span = longitude_span(bounds)?;
-        check_shape([rows, cols])?;
-        let dx = span / cols as f64;
-        let dy = (north - south) / rows as f64;
-        // longitude_span checked the original edges before rounding to steps.
-        let grid = MosaicGrid {
-            epsg: 4326,
-            transform: [dx, 0.0, west, 0.0, -dy, north],
-            shape: [rows, cols],
-            projection: None,
-        };
+        let grid = MosaicGrid::geographic(bounds, shape)?;
         self.mosaic_on_at(id, layer, level, &grid).await
     }
 
