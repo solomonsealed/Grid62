@@ -27,7 +27,7 @@ radius, decision and reason. All addresses below share zoom 10 and row 511.
 | Relief 0 | Publish | The westernmost column needs the neighbour across the date line. |
 | Height 512 | Publish | Deleting a site just east of Greenwich makes it transparent. |
 | Height 511 | Keep | The deletion also touches a zone 30 overlap copy. The tile's pixels stay identical. |
-| Height 768 | Keep | Writing 10 m over 10 m touches a chunk without changing the tile. |
+| Height 768 | Keep | Raising a cell from 10 to 12 m and back touches a chunk without changing the tile. |
 | Height 256 | Skip | Its footprint misses every touched chunk. |
 
 “Keep” counts as a false positive at the candidate stage. The two skipped

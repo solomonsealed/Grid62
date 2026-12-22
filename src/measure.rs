@@ -89,11 +89,15 @@ async fn distinguish_missing_chunks_and_deletions() -> TestResult<()> {
     let w = Window::new(Zone::new(32)?, M1, 0, 0, 1, 1)?;
     let first = write(&world, "Fill", world.write("z", w, &[0.]), 1).await?;
     assert_eq!((first.loads, first.decodes, first.encodes), (1, 0, 1));
+    let same = write(&world, "Fill again", world.write("z", w, &[0.]), 0).await?;
+    assert_eq!((same.loads, same.decodes, same.encodes), (1, 1, 0));
     let clear = write(&world, "Clear", world.write("z", w, &[f32::NAN]), 1).await?;
     assert_eq!(
         (clear.loads, clear.decodes, clear.encodes, clear.deletes),
         (1, 1, 0, 1)
     );
+    let empty = write(&world, "Clear again", world.write("z", w, &[f32::NAN]), 0).await?;
+    assert_eq!((empty.loads, empty.encodes, empty.deletes), (1, 0, 0));
     assert_eq!((clear.metadata_reads, clear.metadata_writes), (3, 0));
     Ok(())
 }
