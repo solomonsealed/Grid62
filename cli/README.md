@@ -79,9 +79,13 @@ Use UTF-8 arguments and **one writer at a time**.
 - `history demo NEW_DIR` and `history read REPO MANIFEST LON LAT FROM TO NEW_DIR`
   write a [point history](#check-the-height-published-on-a-given-day) as JSON and SVG.
 - `init NEW_DIR` initializes the repository in a new directory.
-- `create-layer DIR NAME LEVEL UNITS` creates a sparse float32 layer.
+- `create-layer DIR NAME LEVEL UNITS [--type TYPE]` creates a sparse layer.
   Choose a [Grid62 cell size](../SPEC.md#cell-addresses) and use `1` for
-  dimensionless data. Existing names are refused.
+  dimensionless data. Existing names are refused. The type is `float32` by
+  default. Use `uint8`, `int16` or `uint16` for whole numbers such as land
+  cover classes. Integer layers refuse fractions and values outside their
+  [range](../SPEC.md#cell-values). Each reserves one code for missing cells,
+  255 for `uint8`.
 - `inspect DIR [--snapshot ID]` shows the commit message, parent snapshot
   and a `layers` object keyed by name. Each entry gives the stored
   [layer description](../SPEC.md#layout), including `native` and
