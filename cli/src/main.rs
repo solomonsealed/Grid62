@@ -7,13 +7,16 @@ mod comparison;
 #[path = "../../examples/history/reader.rs"]
 mod history;
 mod sites;
+mod storage;
 
 use comparison::{fixture, raster, regions, sample as common, totals};
+use storage::open;
 
 use std::{
     collections::BTreeMap,
     env,
-    fs::{self, File},
+    error::Error,
+    fs::File,
     io::{BufReader, BufWriter, Write},
     iter,
     path::Path,
@@ -23,13 +26,13 @@ use std::{
 use grid62::{
     DataType, GeoTiff, GeoTiffReader, Import, Level, MosaicGrid, NoDataPolicy, Reduction,
     SnapshotId, Window, World, Zone,
-    icechunk::{self, Repository, format::Path as ZarrPath, repository::VersionInfo},
+    icechunk::{format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use tiff::encoder::colortype::Gray32Float;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "Grid62 local raster tools
   grid62 demo-bundle NEW_FILE.zip
@@ -45,6 +48,7 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json|NEW_FILE.tif
       [--snapshot ID] [--level LEVEL]
 
+DIR and REPO also accept s3://BUCKET/PREFIX in a build with S3 support.
 LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.
 History uses YYYY-MM-DD publication dates. Set FROM and TO equal for one day.
 Use inspect to get the current snapshot ID. Import updates main in one commit.
@@ -91,20 +95,6 @@ async fn selected(world: &World, options: &[&str]) -> Result<SnapshotId> {
         ["--snapshot", value] => id(value),
         _ => Err(USAGE.into()),
     }
-}
-
-async fn open(dir: &str) -> Result<World> {
-    let path = Path::new(dir);
-    if !path.is_dir() {
-        return Err(
-            format!("missing repository directory {dir:?}, use grid62 init to create one").into(),
-        );
-    }
-    let store = icechunk::new_local_filesystem_storage(path).await?;
-    let repo = Repository::open(None, store, Default::default())
-        .await
-        .map_err(|e| format!("cannot open Icechunk repository {dir:?} ({e})"))?;
-    Ok(World::open(repo).await?)
 }
 
 // Only inspect needs the full catalog, including the raw Zarr descriptions.
@@ -249,15 +239,11 @@ async fn run(args: &[&str]) -> Result<Value> {
     match args {
         ["demo-bundle", output] => bundle::run(Path::new(output)).await,
         ["history", options @ ..] => {
-            let (_, summary) = history::run(options).await?;
+            let (_, summary) = history::run(options, open).await?;
             Ok(summary)
         }
         ["init", dir] => {
-            fs::create_dir(dir)
-                .map_err(|e| format!("cannot create {dir:?} ({e}), choose a new directory"))?;
-            let store = icechunk::new_local_filesystem_storage(Path::new(dir)).await?;
-            let repo = Repository::create(None, store, Default::default(), None, true).await?;
-            let world = World::create(repo).await?;
+            let world = storage::create(dir).await?;
             Ok(json!({"snapshot": world.latest().await?.to_string()}))
         }
         ["create-layer", dir, name, size, units, options @ ..] => {
@@ -446,6 +432,29 @@ async fn run(args: &[&str]) -> Result<Value> {
     }
 }
 
+// Add the innermost cause, which names a missing S3 region or credential.
+// Icechunk ends its own messages with a trace that is empty here.
+fn describe(error: &dyn Error) -> String {
+    let text = |error: &dyn Error| {
+        let text = error.to_string();
+        text.split("\n\ncontext:")
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let message = text(error);
+    let mut cause = error;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    let cause = text(cause);
+    if message.contains(&cause) {
+        message
+    } else {
+        format!("{message}, {cause}")
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let Ok(args) = env::args_os()
@@ -467,7 +476,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("grid62 failed with {error}");
+            eprintln!("grid62 failed with {}", describe(&*error));
             ExitCode::FAILURE
         }
     }
@@ -476,6 +485,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grid62::icechunk::{self, Repository};
 
     #[tokio::test]
     async fn named_lookup_skips_unrelated_malformed_layers() -> Result<()> {

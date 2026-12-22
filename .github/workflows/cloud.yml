@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'cli/**'
       - 'cloud/**'
       - '.github/workflows/cloud.yml'
 
@@ -28,6 +29,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo +stable fmt --manifest-path cloud/Cargo.toml --check
       - run: cargo +stable build --locked --manifest-path cloud/Cargo.toml
+      - run: cargo +stable test --locked --manifest-path cli/Cargo.toml --features s3 --no-run
       - name: Create a disposable bucket and compare both snapshots
         shell: bash
         run: |
@@ -41,3 +43,4 @@ jobs:
             "$GRID62_ENDPOINT/" >/dev/null
           aws --endpoint-url "$GRID62_ENDPOINT" s3api create-bucket --bucket "$GRID62_BUCKET"
           cargo +stable run --locked --manifest-path cloud/Cargo.toml
+          cargo +stable test --locked --manifest-path cli/Cargo.toml --features s3 -- --include-ignored --skip gdal

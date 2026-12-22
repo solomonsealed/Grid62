@@ -474,6 +474,145 @@ fn gdal_reads_the_same_grid_values_and_gaps() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "s3"))]
+#[test]
+fn builds_without_s3_name_the_missing_feature() -> Result<()> {
+    let cli = Scratch::new()?;
+    for args in [
+        ["init", "s3://bucket/site"],
+        ["inspect", "s3://bucket/site"],
+    ] {
+        cli.failure(&args, "--features s3")?;
+    }
+    assert_eq!(fs::read_dir(&cli.0)?.count(), 0);
+    Ok(())
+}
+
+#[cfg(feature = "s3")]
+#[test]
+fn a_missing_s3_region_is_named() -> Result<()> {
+    let cli = Scratch::new()?;
+    // Without a region the request fails before it reaches the network. Keep
+    // the settings of whoever runs this test out of it.
+    let output = Command::new(env!("CARGO_BIN_EXE_grid62"))
+        .env_clear()
+        .env("HOME", &cli.0)
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .args(["inspect", "s3://bucket/site"])
+        .output()?;
+    assert!(!output.status.success());
+    let message = String::from_utf8(output.stderr)?;
+    assert!(message.contains("A region must be set"), "{message}");
+    assert!(!message.contains("context:"), "{message}");
+    Ok(())
+}
+
+// Runs against the disposable server from cloud/README.md.
+#[cfg(feature = "s3")]
+#[test]
+#[ignore = "needs a local S3 server"]
+fn s3_and_local_repositories_give_the_same_results() -> Result<()> {
+    let endpoint = env::var("GRID62_ENDPOINT")?;
+    assert!(endpoint.starts_with("http://127.0.0.1:"), "{endpoint}");
+    let cli = Scratch::new()?;
+    let bucket = env::var("GRID62_BUCKET")?;
+    let prefix = cli.0.file_name().unwrap().to_str().unwrap();
+    let remote = format!("s3://{bucket}/{prefix}");
+    for (name, values) in [
+        ("a.tif", [12.5, -8., 37., -9999.]),
+        ("b.tif", [13.5, -8., 35., 4.]),
+    ] {
+        let file = geotiff::fixture(4326, 1, geotiff::STEP, 0., values)?;
+        fs::write(cli.0.join(name), file.into_inner())?;
+    }
+    let request =
+        json!({"epsg":32632, "west":832000, "north":2000, "cell_size_m":1000, "rows":2, "cols":4});
+    fs::write(cli.0.join("site.json"), request.to_string())?;
+
+    let survey = |repo: &str, out: &str, taken: &str| -> Result<[Value; 4]> {
+        cli.success(&["init", repo])?;
+        cli.failure(&["init", repo], taken)?;
+        let created = cli.success(&["create-layer", repo, "height", "500m", "m"])?;
+        let import = |file: &str, parent: &Value, options: &[&str]| -> Result<Value> {
+            let mut args = vec!["import", repo, "height", file, "--expect"];
+            args.push(parent.as_str().unwrap());
+            args.extend(options);
+            Ok(cli.success(&args)?["snapshot"].clone())
+        };
+        let a = import("a.tif", &created["snapshot"], &[])?;
+        let b = import("b.tif", &a, &["--stream", "8", "--no-data", "clear"])?;
+        let [first, second] = [&a, &b].map(|id| id.as_str().unwrap());
+        assert_eq!(
+            cli.success(&["overviews", repo, "height", "mean"])?["source"],
+            b
+        );
+
+        fs::create_dir(cli.0.join(out))?;
+        let path = |name: &str| format!("{out}/{name}");
+        let export = |name: &str, options: &[&str]| -> Result<Value> {
+            let file = path(name);
+            let mut args = vec!["export", repo, "height"];
+            args.extend(["11.984375", "-0.015625", "12.015625", "0.015625", "2", "2"]);
+            args.push(&file);
+            args.extend(options);
+            cli.success(&args)?;
+            Ok(cli.raster(&file)?["values"].clone())
+        };
+        let before = export("before.json", &["--snapshot", first])?;
+        let coarse = export("coarse.json", &["--level", "1km"])?;
+        let report = path("report");
+        cli.success(&[
+            "compare",
+            repo,
+            "height",
+            first,
+            second,
+            "site.json",
+            &report,
+        ])?;
+        let volume = cli.raster(&path("report/volume.json"))?["raw"].clone();
+        let manifest = json!({
+            "layer": "height", "vertical_reference": "synthetic", "snapshots": [
+                {"published": "2024-01-01", "event": "survey", "snapshot": a},
+                {"published": "2024-02-01", "event": "survey", "snapshot": b}
+            ]
+        });
+        fs::write(cli.0.join(path("manifest.json")), manifest.to_string())?;
+        let [manifest, history] = ["manifest.json", "history"].map(path);
+        cli.success(&[
+            "history",
+            "read",
+            repo,
+            &manifest,
+            "11.99",
+            "0.01",
+            "2024-01-01",
+            "2024-02-01",
+            &history,
+        ])?;
+        let samples = cli.raster(&path("history/history.json"))?["samples"].clone();
+        let heights = samples
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["height_m"].clone());
+        Ok([before, coarse, volume, heights.collect()])
+    };
+    let local = survey("repo", "local", "new directory")?;
+    assert_eq!(local[0], json!([12.5, -8.0, 37.0, null]));
+    assert_eq!(local[1], json!([13.5, -8.0, 35.0, 4.0]));
+    assert_eq!(local[3], json!([12.5, 13.5]));
+    assert_eq!(survey(&remote, "remote", "clean prefixes")?, local);
+
+    let missing = format!("{remote}/missing");
+    cli.failure(&["inspect", &missing], "cannot open Icechunk repository")?;
+    // A key in the address is refused without repeating it.
+    let output = cli.run(&["inspect", "s3://key:secret@bucket/site"])?;
+    assert!(!output.status.success());
+    assert!(!String::from_utf8(output.stderr)?.contains("secret"));
+    Ok(())
+}
+
 #[test]
 fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     use tiff::decoder::{Decoder, DecodingResult};
