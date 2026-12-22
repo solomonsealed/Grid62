@@ -32,6 +32,12 @@ jobs:
           cargo +stable test --locked --manifest-path interop/Cargo.toml --target-dir target history
           cargo +stable fmt --manifest-path interop/newer/Cargo.toml --check
           cargo +stable run --locked --manifest-path interop/newer/Cargo.toml --target-dir target
+      - name: Compare windows read by Python and Grid62
+        run: |
+          cargo +stable run --locked --manifest-path interop/Cargo.toml --target-dir target --example python-fixture -- "$RUNNER_TEMP/grid62-python"
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --only-binary :all: -r interop/python/requirements.txt
+          "$RUNNER_TEMP/python/bin/python" interop/python/check.py "$RUNNER_TEMP/grid62-python"
       - run: cargo +stable fmt --manifest-path cli/Cargo.toml --check
       - run: cargo +stable test --locked --manifest-path cli/Cargo.toml --target-dir target
       - name: Compare refreshed and rebuilt overview payloads

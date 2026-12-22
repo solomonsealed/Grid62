@@ -8,6 +8,10 @@ publish = false
 name = "readback"
 path = "readback.rs"
 
+[[example]]
+name = "python-fixture"
+path = "python/fixture.rs"
+
 [dev-dependencies]
 async-trait = "0.1"
 grid62 = { path = "..", features = ["geotiff"] }
