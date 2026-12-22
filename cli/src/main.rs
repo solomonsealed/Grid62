@@ -15,12 +15,14 @@ use std::{
     env,
     fs::{self, File},
     io::{BufReader, BufWriter, Write},
+    iter,
     path::Path,
     process::ExitCode,
 };
 
 use grid62::{
-    DataType, GeoTiff, GeoTiffReader, Import, Level, NoDataPolicy, SnapshotId, World,
+    DataType, GeoTiff, GeoTiffReader, Import, Level, MosaicGrid, NoDataPolicy, Reduction,
+    SnapshotId, Window, World, Zone,
     icechunk::{self, Repository, format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
@@ -38,11 +40,14 @@ const USAGE: &str = "Grid62 local raster tools
   grid62 import DIR NAME INPUT.tif --expect ID [--stream BYTES [--no-data preserve|clear]]
   grid62 compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR
       [--before-footprint A.geojson] [--after-footprint B.geojson] [--sites SITES.geojson] [--qgis]
-  grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]
+  grid62 overviews DIR NAME mean|mode [--rebuild]
+  grid62 export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json
+      [--snapshot ID] [--level LEVEL]
 
 LEVEL is a Grid62 cell size such as 1m, 50m or 1km. Bounds are WGS 84 degrees.
 History uses YYYY-MM-DD publication dates. Set FROM and TO equal for one day.
 Use inspect to get the current snapshot ID. Import updates main in one commit.
+Overviews stores coarser levels for export --level. Run it again after an import.
 Compare accepts a WGS 84 UTM analysis grid. See cli/README.md for the request.
 Use one writer at a time. Compare, export, history and init require a new path.";
 
@@ -66,6 +71,13 @@ fn data_type(text: &str) -> Result<DataType> {
             .into());
         }
     })
+}
+
+fn reduction_name(reduction: Reduction) -> &'static str {
+    match reduction {
+        Reduction::Mean => "mean",
+        Reduction::Mode => "mode",
+    }
 }
 
 fn id(text: &str) -> Result<SnapshotId> {
@@ -134,6 +146,34 @@ async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Leve
     }
 }
 
+// Returns the values and a description of the build they come from.
+async fn sample_overview(
+    world: &World,
+    snapshot: &SnapshotId,
+    name: &str,
+    size: Level,
+    grid: &MosaicGrid,
+) -> Result<(Vec<f32>, Value)> {
+    let view = match world
+        .mosaic_overview_on_at(snapshot, name, size, grid)
+        .await
+    {
+        Err(grid62::Error::NoLevel(..)) => {
+            return Err(format!(
+                "no {size} overview of {name:?} at {snapshot}, run grid62 overviews to store its levels"
+            )
+            .into());
+        }
+        view => view?,
+    };
+    let origin = json!({
+        "level": size.to_string(),
+        "source": view.source.to_string(),
+        "reduction": reduction_name(view.reduction)
+    });
+    Ok((view.values, origin))
+}
+
 fn check_expected(expected: &SnapshotId, actual: &SnapshotId) -> Result<()> {
     if actual != expected {
         return Err(
@@ -160,6 +200,8 @@ struct Raster<'a> {
     crs: &'static str,
     bounds: [f64; 4],
     shape: [usize; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overview: Option<&'a Value>,
     values: &'a [f32],
 }
 
@@ -284,6 +326,32 @@ async fn run(args: &[&str]) -> Result<Value> {
                 json!({"snapshot": snapshot.to_string(), "previous": previous.to_string(), "layer": name}),
             )
         }
+        ["overviews", dir, name, method, options @ ..] => {
+            let method = [Reduction::Mean, Reduction::Mode]
+                .into_iter()
+                .find(|r| reduction_name(*r) == *method)
+                .ok_or_else(|| format!("unknown reduction {method:?}, use mean or mode"))?;
+            let world = open(dir).await?;
+            let (native, _) = layer(&world, &world.latest().await?, name).await?;
+            let snapshot = match options {
+                [] => world.refresh_overviews(name, method).await?,
+                ["--rebuild"] => world.rebuild_overviews(name, method).await?,
+                _ => return Err(USAGE.into()),
+            };
+            // Every zone and level of a build records the same source.
+            let cell = Window::new(Zone::new(1)?, Level::Km1, 0, 0, 1, 1)?;
+            let source = world.read_overview_at(&snapshot, name, cell).await?.source;
+            let levels: Vec<_> = iter::successors(native.parent(), |(level, _)| level.parent())
+                .map(|(level, _)| level.to_string())
+                .collect();
+            Ok(json!({
+                "snapshot": snapshot.to_string(),
+                "source": source.to_string(),
+                "layer": name,
+                "reduction": reduction_name(method),
+                "levels": levels
+            }))
+        }
         [
             "export",
             dir,
@@ -299,12 +367,25 @@ async fn run(args: &[&str]) -> Result<Value> {
         ] => {
             let bounds = [w.parse()?, s.parse()?, e.parse()?, n.parse()?];
             let shape = [rows.parse()?, cols.parse()?];
+            let (size, options) = match options {
+                ["--level", size, rest @ ..] | [rest @ .., "--level", size] => {
+                    (Some(level(size)?), rest)
+                }
+                _ => (None, options),
+            };
             let world = open(dir).await?;
             let snapshot = selected(&world, options).await?;
-            let (size, units) = layer(&world, &snapshot, name).await?;
-            let values = world
-                .mosaic_at(&snapshot, name, bounds, size, shape)
-                .await?;
+            let (native, units) = layer(&world, &snapshot, name).await?;
+            let grid = MosaicGrid::geographic(bounds, shape)?;
+            let size = size.unwrap_or(native);
+            let (values, overview) = if size == native {
+                let values = world.mosaic_on_at(&snapshot, name, size, &grid).await?;
+                (values, None)
+            } else {
+                let (values, origin) =
+                    sample_overview(&world, &snapshot, name, size, &grid).await?;
+                (values, Some(origin))
+            };
             Raster {
                 snapshot: snapshot.to_string(),
                 layer: name,
@@ -312,10 +393,16 @@ async fn run(args: &[&str]) -> Result<Value> {
                 crs: "EPSG:4326",
                 bounds,
                 shape,
+                overview: overview.as_ref(),
                 values: &values,
             }
             .save(output)?;
-            Ok(json!({"snapshot": snapshot.to_string(), "output": output, "shape": shape}))
+            let mut summary =
+                json!({"snapshot": snapshot.to_string(), "output": output, "shape": shape});
+            if let Some(overview) = overview {
+                summary["overview"] = overview;
+            }
+            Ok(summary)
         }
         _ => Err(USAGE.into()),
     }

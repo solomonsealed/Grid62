@@ -224,6 +224,130 @@ fn integer_layers_keep_class_codes_and_reject_the_reserved_one() -> Result<()> {
 }
 
 #[test]
+fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let created = cli.success(&["create-layer", "repo", "height", "100m", "m"])?;
+    let import = |values: [f32; 4], id: &str| -> Result<Value> {
+        let file = geotiff::fixture(4326, 1, geotiff::STEP, 0., values)?;
+        fs::write(cli.0.join("dem.tif"), file.into_inner())?;
+        cli.success(&["import", "repo", "height", "dem.tif", "--expect", id])
+    };
+    // One pixel per quadrant, so any mean or mode keeps its value.
+    let export = |output: &str, options: &[&str]| -> Result<Value> {
+        let bounds = ["11.984375", "-0.015625", "12.015625", "0.015625"];
+        let mut args = vec!["export", "repo", "height"];
+        args.extend(bounds);
+        args.extend(["2", "2", output]);
+        args.extend(options);
+        let summary = cli.success(&args)?;
+        let raster = cli.raster(output)?;
+        assert_eq!(summary["snapshot"], raster["snapshot"]);
+        assert_eq!(summary["overview"], raster["overview"]);
+        Ok(raster)
+    };
+    let old = json!([12.5, -8.0, 37.0, null]);
+    let new = json!([1.0, 2.0, 37.0, 4.0]);
+    let survey = import(
+        [12.5, -8., 37., -9999.],
+        created["snapshot"].as_str().unwrap(),
+    )?;
+    let survey = survey["snapshot"].as_str().unwrap();
+    cli.failure(
+        &[
+            "export", "repo", "height", "0", "0", "1", "1", "2", "2", "x.json", "--level", "1km",
+        ],
+        "run grid62 overviews",
+    )?;
+    assert!(!cli.0.join("x.json").exists());
+
+    let mean = ["overviews", "repo", "height", "mean"];
+    let built = cli.success(&mean)?;
+    let first = built["snapshot"].as_str().unwrap();
+    assert_ne!(first, survey);
+    assert_eq!(
+        built,
+        json!({
+            "snapshot": first, "source": survey, "layer": "height",
+            "reduction": "mean", "levels": ["500m", "1km"]
+        })
+    );
+    // An edit of another layer leaves the overviews current.
+    let other = cli.success(&["create-layer", "repo", "depth", "1km", "m"])?;
+    let unchanged = cli.success(&mean)?;
+    assert_eq!(unchanged["snapshot"], other["snapshot"]);
+    assert_eq!(unchanged["source"], survey);
+    assert_eq!(
+        cli.success(&["inspect", "repo"])?["snapshot"],
+        other["snapshot"]
+    );
+
+    let coarse = export("coarse.json", &["--level", "1km"])?;
+    assert_eq!(coarse["values"], old);
+    assert_eq!(
+        coarse["overview"],
+        json!({"level": "1km", "source": survey, "reduction": "mean"})
+    );
+    let native = export("native.json", &["--level", "100m"])?;
+    assert_eq!(native["values"], old);
+    assert!(native.get("overview").is_none());
+
+    // The overview shows the first survey until the refresh.
+    let repeat = import([1., 2., -9999., 4.], other["snapshot"].as_str().unwrap())?;
+    assert_eq!(export("latest.json", &[])?["values"], new);
+    let stale = export("stale.json", &["--level", "500m"])?;
+    assert_eq!(stale["values"], old);
+    assert_eq!(stale["overview"]["source"], survey);
+    let refreshed = cli.success(&mean)?;
+    assert_eq!(refreshed["source"], repeat["snapshot"]);
+    let fresh = export("fresh.json", &["--level", "500m"])?;
+    assert_eq!(fresh["values"], new);
+    assert_eq!(fresh["overview"]["source"], repeat["snapshot"]);
+    let pinned = ["--snapshot", first, "--level", "500m"];
+    assert_eq!(export("pinned.json", &pinned)?["values"], old);
+
+    // A forced rebuild or another method always writes every level again.
+    let rebuilt = cli.success(&["overviews", "repo", "height", "mean", "--rebuild"])?;
+    assert_eq!(rebuilt["source"], refreshed["snapshot"]);
+    let mode = cli.success(&["overviews", "repo", "height", "mode"])?;
+    assert_eq!(mode["source"], rebuilt["snapshot"]);
+    let classes = export(
+        "mode.json",
+        &[
+            "--level",
+            "500m",
+            "--snapshot",
+            mode["snapshot"].as_str().unwrap(),
+        ],
+    )?;
+    assert_eq!(classes["values"], new);
+    assert_eq!(classes["overview"]["reduction"], "mode");
+
+    for (args, message) in [
+        (
+            ["overviews", "repo", "height", "median"],
+            "use mean or mode",
+        ),
+        (["overviews", "repo", "width", "mean"], "no layer \"width\""),
+        (
+            ["overviews", "repo", "depth", "mean"],
+            "1km is the coarsest level",
+        ),
+    ] {
+        cli.failure(&args, message)?;
+    }
+    cli.failure(
+        &["overviews", "repo", "height", "mean", "--force"],
+        "[--rebuild]",
+    )?;
+    assert_eq!(
+        cli.success(&["inspect", "repo"])?["snapshot"],
+        mode["snapshot"]
+    );
+    Ok(())
+}
+
+#[test]
 fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     use tiff::decoder::{Decoder, DecodingResult};
 

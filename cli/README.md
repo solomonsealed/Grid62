@@ -99,9 +99,16 @@ Use UTF-8 arguments and **one writer at a time**.
   pixels and NaN preserve prior measurements by default. Import reports
   the session's base as `previous` and the result as `snapshot`. The two
   IDs are equal for an unchanged survey.
-- `export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID]`
-  samples the native layer into a new file. Inspect and export default to
-  the latest snapshot on `main`. Record the reported ID to repeat the read.
+- `overviews DIR NAME mean|mode [--rebuild]` stores
+  [coarser levels](../README.md#store-coarser-views) of a layer. Use `mean`
+  for heights and `mode` for classes. Run it again after an import to update
+  the affected chunks. If the layer has not changed, it reports the current
+  snapshot without a commit. `--rebuild` recomputes every level. The result
+  lists the stored `levels` and names the snapshot they describe as `source`.
+- `export DIR NAME WEST SOUTH EAST NORTH ROWS COLS NEW_FILE.json [--snapshot ID] [--level LEVEL]`
+  samples the native layer into a new file, or a stored overview with
+  `--level`. Inspect and export default to the latest snapshot on `main`.
+  Record the reported ID to repeat the read.
 - `compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR` reads two fixed
   snapshots and writes a [survey report](#compare-two-surveys). Both
   snapshots must use the same native cell size and have layer units `m`.
@@ -146,6 +153,10 @@ south down the grid. Each pixel centre samples its primary zone once,
 even on a seam. Missing values become JSON `null`. Infinite samples
 cause an error. Export holds the output raster in memory, so start
 with a small grid.
+
+With `--level` the object also contains `overview`, with the `level`, its
+`source` snapshot and its `reduction`. An overview shows an import only
+after the next `overviews` run, so `source` can be older than `snapshot`.
 
 ## Compare two surveys
 
