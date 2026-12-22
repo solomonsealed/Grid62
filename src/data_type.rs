@@ -87,6 +87,18 @@ impl DataType {
         }
     }
 
+    /// Whether storing this value would change the cell. Any two NaNs are the
+    /// same missing value.
+    pub(crate) fn differs(self, value: f32, data: &[u8]) -> bool {
+        let old = self.decode(data);
+        let same = match self {
+            // Integers have no negative zero to preserve.
+            Self::Float32 => value.to_bits() == old.to_bits(),
+            _ => value == old,
+        };
+        !same && !(value.is_nan() && old.is_nan())
+    }
+
     /// Write one validated cell. All supported integer codes are exact in f32.
     pub(crate) fn encode(self, value: f32, data: &mut [u8]) {
         let value = if self != Self::Float32 && value.is_nan() {

@@ -27,8 +27,8 @@ async fn fixture() -> Result<(World, SnapshotId, SnapshotId)> {
     // Greenwich, is stored in both zone 30 (overlap) and zone 31 (primary).
     let west = Window::new(Zone::new(60)?, NATIVE, 18_799, 1467, 1, 1)?;
     let east = Window::new(Zone::new(1)?, NATIVE, 18_799, 132, 1, 1)?;
-    let rewrite = Window::new(Zone::new(46)?, NATIVE, 18_799, 132, 1, 1)?;
-    for cell in [west, east, rewrite] {
+    let restored = Window::new(Zone::new(46)?, NATIVE, 18_799, 132, 1, 1)?;
+    for cell in [west, east, restored] {
         world.write(LAYER, cell, &[10.]).await?;
     }
     let site = [0.01, 0., 0.03, 0.02];
@@ -38,7 +38,9 @@ async fn fixture() -> Result<(World, SnapshotId, SnapshotId)> {
     let before = world.rebuild_overviews(LAYER, Reduction::Mean).await?;
 
     // Leave the overviews stale. All styles below use only native samples.
-    world.write(LAYER, rewrite, &[10.]).await?;
+    for value in [12., 10.] {
+        world.write(LAYER, restored, &[value]).await?;
+    }
     world
         .write_from(LAYER, site, NATIVE, |_, _| Some(f32::NAN))
         .await?;

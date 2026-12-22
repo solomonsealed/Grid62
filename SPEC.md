@@ -91,7 +91,9 @@ projected cell centre. The callback can skip a cell, replace its value or
 clear it. An update covering more than 2²⁸ candidate cells across all zones
 fails before sampling. All changes share one snapshot.
 
-An empty update returns its base snapshot. Reads pin one snapshot for all
+A chunk is written only if an edit changes one of its values. Any two NaNs
+count as equal, positive and negative zero do not in float32. An update that
+writes no chunk returns its base snapshot. Reads pin one snapshot for all
 the chunks in the requested window.
 
 ## Computing an overview

@@ -132,6 +132,8 @@ impl World {
     }
 
     /// Replace one window in one commit. NaN clears a cell.
+    ///
+    /// Returns the current snapshot if every cell already holds its new value.
     pub async fn write(&self, layer: &str, window: Window, values: &[f32]) -> Result<SnapshotId> {
         self.update(&[Patch {
             layer,
@@ -147,6 +149,9 @@ impl World {
     /// the same chunk share one load and flush. Callers supply projected values
     /// for each zone, including any overlap. Conflicting commits return an error.
     /// Use [`Self::stage`] to include other Zarr data in the same commit.
+    ///
+    /// Chunks keep their stored data unless a patch changes one of their values.
+    /// If none do, this returns the current snapshot without a commit.
     pub async fn update(&self, patches: &[Patch<'_>]) -> Result<SnapshotId> {
         let store = self.writer().await?;
         stage_patches(&store, patches).await?;

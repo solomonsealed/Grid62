@@ -46,8 +46,8 @@ comparison. The timings are local observations on a tiny in-memory grid.
 
 Chunk counts come from Icechunk's transaction log between adjacent snapshots.
 Bytes sum the compressed payload lengths of those keys in the new snapshot.
-They exclude metadata, manifests, transaction logs and reads. An equal-value
-rewrite still counts if Icechunk records the key. These figures describe
+They exclude metadata, manifests, transaction logs and reads. A full rebuild
+counts every chunk it stores, even with equal values. These figures describe
 the sample's compression and give no estimate of cloud traffic or latency.
 
 ## Workload
@@ -149,6 +149,19 @@ The three metadata reads cover the root, layer and array. Peak resident
 memory for the full test binary ranged from 41,288 to 41,788 KiB using
 the same unoptimized profile. Alternating edits deliberately preserve
 input order and keep no second pending buffer.
+
+### Equal values
+
+A run of patches that changes no value loads its chunk and stops. It encodes
+nothing and leaves no key in the history. An update made only of such runs
+returns the current snapshot.
+
+| Store zero over a stored zero | Loads | Decodes | Encodes | Keys |
+| --- | ---: | ---: | ---: | ---: |
+| Always writing the chunk | 1 | 1 | 1 | 1 |
+| Comparing values first | 1 | 1 | 0 | 0 |
+
+A full overview rebuild still stores every occupied chunk.
 
 ### Overlapped chunk requests
 

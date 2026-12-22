@@ -60,6 +60,16 @@ async fn refresh_preserves_siblings_at_each_level_and_matches_rebuild() -> Resul
     let coarse = Window::new(zone, Km1, 18_399, 499, 1, 202)?;
     let middle = Window::new(zone, M500, 36_798, 998, 1, 404)?;
     let rebuilt = world.rebuild_overviews("height", Mean).await?;
+    // A forced rebuild stores every occupied chunk, even with equal values.
+    let diff = world
+        .repository()
+        .diff(&SnapshotId(refreshed.clone()), &SnapshotId(rebuilt.clone()))
+        .await?;
+    assert_eq!(diff.updated_chunks.len(), 2);
+    assert_eq!(
+        diff.updated_chunks[&Path::try_from("/10/height/500m/height")?],
+        BTreeSet::from([ChunkIndices(vec![36, 0]), ChunkIndices(vec![36, 1])])
+    );
     for window in [middle, coarse] {
         let actual = world.read_overview_at(&refreshed, "height", window).await?;
         let expected = world.read_overview_at(&rebuilt, "height", window).await?;

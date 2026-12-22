@@ -147,6 +147,7 @@ of raster edits alone, `World::update` handles the commit for you.
   A single read can return up to 2²⁸ cells.
 - **Edits.** `World::update` commits a slice of `Patch` values together across
   layers and zones. Edits apply in order. Only intersecting chunks change.
+  Rewriting equal values returns the current snapshot without a commit.
   Use a single writer with local filesystem storage.
 
 A single window must fit its centre zone, including 5 km of overlap.

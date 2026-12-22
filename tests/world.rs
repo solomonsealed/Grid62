@@ -432,3 +432,63 @@ async fn setting_then_clearing_an_absent_chunk_preserves_its_history() -> Result
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn equal_values_keep_the_current_snapshot() -> Result<()> {
+    let (world, _) = new_world().await?;
+    world.create_layer("height", Level::M1, "m").await?;
+    world
+        .create_layer_with_type("cover", Level::M1, "1", DataType::UInt8)
+        .await?;
+    let zone = Zone::new(10)?;
+    // Two cells on each side of a chunk boundary.
+    let window = Window::new(zone, Level::M1, 0, 998, 1, 4)?;
+    let first = world
+        .write("height", window, &[f32::NAN, 0., -0., 2.5])
+        .await?;
+    // NaNs with different bits are the same missing value.
+    let nan = f32::from_bits(0x7fc0_0001);
+    let same = Patch {
+        layer: "height",
+        window,
+        values: &[nan, 0., -0., 2.5],
+    };
+    assert_eq!(world.update(&[same, same]).await?, first);
+
+    // The sign of zero is a stored value. Only its chunk is written.
+    let positive = Patch {
+        values: &[nan, 0., 0., 2.5],
+        ..same
+    };
+    let changed = world.update(&[same, positive]).await?;
+    assert_eq!(
+        world.changed_windows(&first, &changed, "height").await?,
+        [Window::new(zone, Level::M1, 0, 1000, 1000, 1000)?]
+    );
+
+    // Integers store both zeros as the same code.
+    let codes = world
+        .write("cover", window, &[0., 1., f32::NAN, 254.])
+        .await?;
+    let repeat = world
+        .write("cover", window, &[-0., 1., f32::NAN, 254.])
+        .await?;
+    assert_eq!(repeat, codes);
+
+    // Equal values leave nothing pending in the caller's session, and an
+    // invalid patch behind them still fails.
+    let store = writer(&world).await?;
+    World::stage(&store, &[positive]).await?;
+    assert!(!store.session().read().await.has_uncommitted_changes());
+    let short = Patch {
+        values: &[1.],
+        ..positive
+    };
+    assert!(matches!(
+        World::stage(&store, &[positive, short]).await,
+        Err(Error::Shape { .. })
+    ));
+    assert!(!store.session().read().await.has_uncommitted_changes());
+    assert_eq!(world.latest().await?, codes);
+    Ok(())
+}

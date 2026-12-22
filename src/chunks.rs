@@ -55,20 +55,40 @@ impl Chunk {
         })
     }
 
-    fn replace(&self, raw: &mut Option<Vec<u8>>, data_type: DataType, w: Window, values: &[f32]) {
+    // Report whether any stored value changed.
+    fn replace(
+        &self,
+        raw: &mut Option<Vec<u8>>,
+        data_type: DataType,
+        w: Window,
+        values: &[f32],
+    ) -> bool {
+        let mut changed = false;
+        let mut line = Vec::new();
         for (cells, bytes) in self.rows(w) {
             let row = &values[cells];
             if raw.is_none() && row.iter().all(|v| v.is_nan()) {
                 continue;
             }
-            let buffer = raw.get_or_insert_with(|| empty_chunk(data_type));
-            for (value, data) in row
-                .iter()
-                .zip(buffer[bytes].chunks_exact_mut(self.cell_bytes))
-            {
+            let stored = &mut raw.get_or_insert_with(|| empty_chunk(data_type))[bytes];
+            line.resize(stored.len(), 0);
+            for (value, data) in row.iter().zip(line.chunks_exact_mut(self.cell_bytes)) {
                 data_type.encode(*value, data);
             }
+            // Different bytes hold different values, except that float32 has
+            // many NaNs. Integers use one fill code.
+            let equal = *stored == *line
+                || data_type == DataType::Float32
+                    && row
+                        .iter()
+                        .zip(stored.as_chunks::<4>().0)
+                        .all(|(value, old)| !data_type.differs(*value, old));
+            if !equal {
+                stored.copy_from_slice(&line);
+                changed = true;
+            }
         }
+        changed
     }
 
     // Compressed bytes, or None for a chunk that is absent from the snapshot.
@@ -220,17 +240,25 @@ fn validate(data_type: DataType, w: Window, values: &[f32]) -> Result<()> {
     data_type.validate(values)
 }
 
+// Store every occupied chunk, even with its existing values. A forced
+// overview rebuild must not depend on what an earlier build left behind.
 pub(crate) async fn write(
     store: &Store,
     array: &ArrayPath,
     w: Window,
     values: &[f32],
 ) -> Result<()> {
-    write_run(store, array, w, values, &[]).await
+    validate(array.data_type, w, values)?;
+    edit(store, array, w, |chunk, mut raw| {
+        chunk.replace(&mut raw, array.data_type, w, values);
+        Ok(raw)
+    })
+    .await
 }
 
 // Only single-chunk patches can share a run. Validate the first patch
-// before touching any of its chunks, even if it spans several.
+// before touching any of its chunks, even if it spans several. Skip chunks
+// in which no patch changes a value.
 pub(crate) async fn write_run(
     store: &Store,
     array: &ArrayPath,
@@ -242,15 +270,15 @@ pub(crate) async fn write_run(
     validate(data_type, w, values)?;
     let mut result = Ok(());
     edit(store, array, w, |chunk, mut raw| {
-        chunk.replace(&mut raw, data_type, w, values);
+        let mut changed = chunk.replace(&mut raw, data_type, w, values);
         // A caller-owned session must retain all earlier valid edits even
         // when a later patch fails. Flush that prefix before returning.
         result = following.iter().try_for_each(|patch| {
             validate(data_type, patch.window, patch.values)?;
-            chunk.replace(&mut raw, data_type, patch.window, patch.values);
+            changed |= chunk.replace(&mut raw, data_type, patch.window, patch.values);
             Ok(())
         });
-        Ok(raw)
+        Ok(raw.filter(|_| changed))
     })
     .await?;
     result
@@ -275,8 +303,7 @@ pub(crate) async fn sample(
                 }
                 let buffer = raw.get_or_insert_with(|| empty_chunk(data_type));
                 let data = &mut buffer[offset..offset + chunk.cell_bytes];
-                let old = data_type.decode(data);
-                if value.to_bits() == old.to_bits() || (value.is_nan() && old.is_nan()) {
+                if !data_type.differs(value, data) {
                     continue;
                 }
                 data_type.validate(&[value])?;
