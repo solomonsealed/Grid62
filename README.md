@@ -428,8 +428,7 @@ refresh and full rebuild. The [reference results](examples/measure.md) show how
 many compressed chunks each commit wrote. The example uses in-memory
 storage and needs no downloads beyond the Rust dependencies.
 
-Follow [open work on GitHub](https://github.com/solomonsealed/Grid62/issues)
-for projected mosaics, larger surveys and release preparation.
+Follow [open work on GitHub](https://github.com/solomonsealed/Grid62/issues).
 
 ## Import a GeoTIFF
 
