@@ -6,7 +6,7 @@ use futures_util::TryStreamExt;
 use grid62::{ChunkPart, Error, GridError, Level, Reduction, Window, World, Zone};
 use icechunk::{
     Repository, RepositoryConfig, Store, format::ByteRange, new_in_memory_storage,
-    repository::VersionInfo,
+    repository::VersionInfo, storage::StorageContext,
 };
 use tokio::sync::RwLock;
 
@@ -14,7 +14,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn new_world() -> Result<World> {
     let storage = new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", Level::M1, "m").await?;
     Ok(world)
@@ -288,31 +288,28 @@ async fn stored_chunks_need_no_chunk_objects() -> Result<()> {
         inline_chunk_threshold_bytes: Some(0),
         ..Default::default()
     };
-    let repo = Repository::create(
-        Some(config),
-        storage.clone(),
-        Default::default(),
-        None,
-        true,
-    )
-    .await?;
+    let repo = Repository::create(storage.clone())
+        .config(config)
+        .execute()
+        .await?;
     let world = World::create(repo).await?;
     world.create_layer("height", Level::M1, "m").await?;
     let window = Window::new(Zone::new(10)?, Level::M1, 999, 999, 2, 2)?;
     let id = world.write("height", window, &[1., 2., 3., 4.]).await?;
 
     let settings = storage.default_settings().await?;
+    let context = StorageContext::unattributed(&settings);
     let objects: Vec<_> = storage
-        .list_objects(&settings, "chunks/")
+        .list_objects(&context, "chunks/")
         .await?
         .try_collect()
         .await?;
     assert_eq!(objects.len(), 4);
     let batch = objects.into_iter().map(|o| (o.id, o.size_bytes)).collect();
-    storage.delete_batch(&settings, "chunks/", batch).await?;
+    storage.delete_batch(&context, "chunks/", batch).await?;
 
     // A new handle has nothing cached.
-    let repo = Repository::open(None, storage, Default::default()).await?;
+    let repo = Repository::open(storage).execute().await?;
     let world = World::open(repo).await?;
     assert!(world.read_at(&id, "height", window).await.is_err());
     assert_eq!(

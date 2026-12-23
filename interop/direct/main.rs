@@ -1,7 +1,9 @@
-//! Read a Grid62 fixture with the stock Zarr adapter in a separate process.
+//! Read a Grid62 fixture with the stock Zarr adapter in a separate process, then
+//! edit it with Grid62 on the same Icechunk release.
 
 use std::{env, fs, path::PathBuf, sync::Arc};
 
+use grid62::{Level::Km1, Window, World, Zone};
 use icechunk::{
     Repository, format::SnapshotId, new_local_filesystem_storage, repository::VersionInfo,
 };
@@ -57,5 +59,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("Verified {phase} snapshot {id}");
     }
+
+    let world = World::open(repo).await?;
+    let window = Window::new(Zone::new(32)?, Km1, 8999, 12, 1, 2)?;
+    let imported = snapshots["imported"]
+        .as_str()
+        .ok_or("missing snapshot ID")?;
+    let imported = SnapshotId::try_from(imported)?;
+    let values = world.read_at(&imported, "height", window).await?;
+    assert_eq!(values, [0., -7.5]);
+    world.write("height", window, &[1., 2.]).await?;
+    assert_eq!(world.read("height", window).await?, [1., 2.]);
+    println!("Edited the fixture with Grid62 on Icechunk 2.5.0");
     Ok(())
 }

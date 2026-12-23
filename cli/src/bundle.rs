@@ -45,7 +45,7 @@ pub async fn run(output: &Path) -> Result<Value> {
     let layer = "elevation";
     let level = Level::M10;
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let (before, after) = fixture::surveys(&world, layer, level, &grid).await?;
     let survey = Comparison::sample(&world, layer, level, before, after, grid).await?;

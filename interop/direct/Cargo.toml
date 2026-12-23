@@ -9,8 +9,10 @@ name = "direct-readback"
 path = "main.rs"
 
 [dependencies]
-# Icechunk 2.5.0 compiles its virtual chunk attribution code even for local storage.
-# The HTTP feature enables that module. This reader only opens local files.
+grid62 = { path = "../..", default-features = false }
+# The Zarr adapter needs this release. Icechunk 2.5.0 compiles its virtual chunk
+# attribution code even for local storage. The HTTP feature enables that module.
+# This reader only opens local files.
 icechunk = { version = "=2.5.0", default-features = false, features = ["object-store-fs", "object-store-http"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt"] }

@@ -21,14 +21,12 @@ pub(crate) async fn create(location: &str) -> Result<World> {
         }
     };
     // The final true makes Icechunk refuse a prefix that already holds data.
-    let repo = Repository::create(None, storage, Default::default(), None, true)
-        .await
-        .map_err(|e| {
-            format!(
-                "cannot create a repository at {location:?} ({})",
-                describe(&e)
-            )
-        })?;
+    let repo = Repository::create(storage).execute().await.map_err(|e| {
+        format!(
+            "cannot create a repository at {location:?} ({})",
+            describe(&e)
+        )
+    })?;
     Ok(World::create(repo).await?)
 }
 
@@ -46,14 +44,12 @@ pub(crate) async fn open(location: &str) -> Result<World> {
             icechunk::new_local_filesystem_storage(path).await?
         }
     };
-    let repo = Repository::open(None, storage, Default::default())
-        .await
-        .map_err(|e| {
-            format!(
-                "cannot open Icechunk repository {location:?} ({})",
-                describe(&e)
-            )
-        })?;
+    let repo = Repository::open(storage).execute().await.map_err(|e| {
+        format!(
+            "cannot open Icechunk repository {location:?} ({})",
+            describe(&e)
+        )
+    })?;
     Ok(World::open(repo).await?)
 }
 

@@ -84,7 +84,7 @@ the left half is stored in zone 10 and the right half in zone 11.
 
 ## Quick start
 
-You need [Rust](https://rustup.rs/) 1.93 or later. Create a project, then add
+You need [Rust](https://rustup.rs/) 1.95 or later. Create a project, then add
 Grid62 and the async runtime Tokio.
 
 ```sh
@@ -107,7 +107,7 @@ use grid62::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create a repository in a new folder called "heights".
     let storage = new_local_filesystem_storage("heights".as_ref()).await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
 
     // A layer holds one kind of value, here heights in metres in 1 m cells.
@@ -141,7 +141,7 @@ continue with saved data, open the repository instead of creating it. Its
 layers are already there.
 
 ```rust,ignore
-let repo = Repository::open(None, storage, Default::default()).await?;
+let repo = Repository::open(storage).execute().await?;
 let world = World::open(repo).await?;
 ```
 
@@ -214,8 +214,8 @@ grid62 --help
   them. For totals across a boundary, read a mosaic and add up its cells.
 - **Check the height reference.** Grid62 stores heights as you supply them.
   Before you compare two surveys, make sure both use the same vertical datum.
-- **Grid62 uses Icechunk 2.2.2.** If you need a later release, you can
-  [choose it yourself](docs/guide.md#use-a-newer-icechunk-release).
+- **Grid62 uses Icechunk 2.6.** If you need another release, you can
+  [choose it yourself](docs/guide.md#choose-another-icechunk-release).
 
 ## Documentation
 

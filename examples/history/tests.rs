@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn trace_pinned_publications() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let mut input = seed(&world).await?;
     input["sources"][1]["notes"] = json!("x".repeat(16_384));
@@ -98,7 +98,7 @@ async fn trace_pinned_publications() -> Result<()> {
 #[tokio::test]
 async fn height_only_history_at_caps_and_the_date_line() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", Level::Km1, "m").await?;
     // Projected controls from tests/projector.rs and tests/mosaic.rs.

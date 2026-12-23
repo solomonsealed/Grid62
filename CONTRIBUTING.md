@@ -37,7 +37,7 @@ The [upstream range-read fix](https://github.com/zarrs/zarrs_icechunk/pull/18)
 shipped in [0.7.1](https://github.com/zarrs/zarrs_icechunk/releases/tag/v0.7.1).
 The [independent reader](https://github.com/solomonsealed/Grid62/blob/main/interop/direct/main.rs) uses the stock 0.8.0
 adapter with Icechunk 2.5 on recent stable Rust. Its separate manifest
-keeps Grid62 on Icechunk 2.2.2 and Rust 1.93. To check the same four
+lets the rest of the project use Icechunk 2.6. To check the same four
 snapshots through both readers, run these commands from the repository root.
 
 ```sh

@@ -312,7 +312,7 @@ impl World {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let storage = icechunk::new_in_memory_storage().await?;
-    /// # let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    /// # let repo = Repository::create(storage).execute().await?;
     /// # let world = World::create(repo).await?;
     /// # world.create_layer("elevation", Level::M1, "m").await?;
     /// # let window = Window::new(Zone::new(10)?, Level::M1, 999, 999, 2, 2)?;

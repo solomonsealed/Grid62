@@ -1,4 +1,4 @@
-//! Sparse subset reads with zarrs_icechunk 0.5.1 and Icechunk 2.2.2.
+//! Sparse subset reads with zarrs_icechunk 0.5.1 and Icechunk 2.6.
 
 use std::{env, fs, path::PathBuf, sync::Arc};
 
@@ -73,7 +73,7 @@ async fn subset_across_a_sparse_chunk_boundary() -> Result<(), Box<dyn std::erro
     } else {
         icechunk::new_in_memory_storage().await?
     };
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let empty = world.create_layer("height", Km1, "m").await?;
     // The first two samples sit in chunk [8, 0]. Row 9000 starts [9, 0].

@@ -47,29 +47,43 @@ Try the [private S3 and R2 example](https://github.com/solomonsealed/Grid62/blob
 reopen it and verify an edit. It also runs locally against a disposable
 Moto server with dummy credentials.
 
+When you read or save a chunk on object storage, Icechunk puts the names of
+the zone and layer and the position of the chunk into the `User-Agent` header.
+The access logs of the bucket therefore show which areas a program uses.
+
 Window reads, mosaics and tiles request up to 16 chunks at a time and decode
 them one by one. On top of the returned values, allow for 16 compressed
 chunks and one decoded chunk of up to 4 MB.
 
-### Use a newer Icechunk release
+### Choose another Icechunk release
 
-Grid62 uses Icechunk 2.2.2 by default. If your application needs a later
-2.x release, turn off Grid62's default features and add that release
-yourself. This needs Rust 1.95 or later.
+Grid62 uses Icechunk 2.6 by default. If your application needs another 2.x
+release, from 2.5 on, turn off Grid62's default features and add that
+release yourself.
 
 ```sh
 cargo add grid62 --no-default-features
-cargo add icechunk --no-default-features --features object-store-s3
+cargo add icechunk@~2.5.0 --no-default-features --features object-store-s3
 ```
 
-Existing repositories open without a migration. CI writes one with 2.2.2,
-then reads and updates it with 2.6.0.
-
-Icechunk 2.3 to 2.6 compile only with one of the features `object-store-s3`,
+Icechunk 2.5 and 2.6 compile only with one of the features `object-store-s3`,
 `object-store-gcs`, `object-store-azure` or `object-store-http`, even for a
-local repository. Their constructors also differ from the examples here.
-Use `Repository::create(storage).execute().await?` and
-`Repository::open(storage).execute().await?`.
+local repository.
+
+### Upgrade from Grid62 0.1
+
+Repositories open without a migration, and programs with Grid62 0.1.3 can
+still read and update them. Your code needs two changes:
+
+- Use Rust 1.95 or later.
+- Open repositories the way Icechunk 2.6 does. Replace
+  `Repository::create(None, storage, Default::default(), None, true)` with
+  `Repository::create(storage).execute()`, and
+  `Repository::open(None, storage, Default::default())` with
+  `Repository::open(storage).execute()`. Other settings have methods such as
+  `config`, which go before `execute`.
+
+If your `Cargo.toml` names Icechunk, change its version to 2.6 as well.
 
 ### Publish rasters and application data together
 

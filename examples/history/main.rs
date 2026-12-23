@@ -14,7 +14,7 @@ async fn open(dir: &str) -> Result<World, Box<dyn std::error::Error>> {
         return Err("missing local repository".into());
     }
     let storage = icechunk::new_local_filesystem_storage(Path::new(dir)).await?;
-    Ok(World::open(Repository::open(None, storage, Default::default()).await?).await?)
+    Ok(World::open(Repository::open(storage).execute().await?).await?)
 }
 
 #[tokio::main(flavor = "current_thread")]

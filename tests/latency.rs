@@ -30,14 +30,10 @@ async fn survey() -> Result<(Backend, SnapshotId)> {
         inline_chunk_threshold_bytes: Some(0),
         ..Default::default()
     };
-    let repo = Repository::create(
-        Some(config),
-        backend.clone(),
-        Default::default(),
-        None,
-        true,
-    )
-    .await?;
+    let repo = Repository::create(backend.clone())
+        .config(config)
+        .execute()
+        .await?;
     let world = World::create(repo).await?;
     world
         .create_layer_with_type(LAYER, Level::M1, "1", DataType::UInt8)
@@ -66,7 +62,7 @@ fn grid(chunks: usize) -> Result<MosaicGrid> {
 // A new repository handle starts with cold metadata caches every time.
 async fn remote(backend: &Backend) -> Result<World> {
     let slow = LatencyStorage::new(backend.clone(), 0, ROUND.as_millis() as u64);
-    let repo = Repository::open(None, Arc::new(slow), Default::default()).await?;
+    let repo = Repository::open(Arc::new(slow)).execute().await?;
     Ok(World::open(repo).await?)
 }
 
@@ -155,7 +151,7 @@ async fn the_first_damaged_chunk_in_storage_order_decides_the_error() -> Result<
 #[tokio::test]
 async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
     let (backend, id) = survey().await?;
-    let repo = Repository::open(None, backend, Default::default()).await?;
+    let repo = Repository::open(backend).execute().await?;
     let world = Arc::new(World::open(repo).await?);
     let (area, output) = (window(3)?, grid(3)?);
     let read = tokio::spawn({

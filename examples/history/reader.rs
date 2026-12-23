@@ -233,7 +233,7 @@ pub(crate) async fn run<'a>(
         ["demo", dir] => {
             let root = create_output(dir)?;
             let storage = icechunk::new_local_filesystem_storage(&root.join("icechunk")).await?;
-            let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+            let repo = Repository::create(storage).execute().await?;
             let world = World::create(repo).await?;
             input = seed(&world).await?;
             fs::write(

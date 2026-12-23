@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = Path::new(output);
     fs::create_dir(output)?;
     let storage = icechunk::new_local_filesystem_storage(&output.join("icechunk")).await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer(LAYER, Level::M50, "m").await?;
     let original = world

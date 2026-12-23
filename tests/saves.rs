@@ -36,7 +36,7 @@ const LAYER: &str = "height";
 const SLOW: u64 = 1000;
 
 async fn create(storage: Backend) -> Result<World> {
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer(LAYER, M100, "m").await?;
     Ok(world)
@@ -46,7 +46,7 @@ async fn create(storage: Backend) -> Result<World> {
 // so writers that start together read the same version.
 async fn open(storage: &Backend, delay: u64) -> Result<Arc<World>> {
     let slow = Arc::new(LatencyStorage::new(storage.clone(), delay, delay));
-    let repo = Repository::open(None, slow, Default::default()).await?;
+    let repo = Repository::open(slow).execute().await?;
     Ok(Arc::new(World::open(repo).await?))
 }
 
@@ -176,7 +176,10 @@ async fn a_session_that_moved_or_replaced_a_group_is_not_merged() -> Result<()> 
 async fn a_session_cannot_bring_back_edits_removed_by_a_reset() -> Result<()> {
     for spec in [SpecVersionBin::V1, SpecVersionBin::V2] {
         let storage = new_in_memory_storage().await?;
-        let repo = Repository::create(None, storage, Default::default(), Some(spec), true).await?;
+        let repo = Repository::create(storage)
+            .spec_version(spec)
+            .execute()
+            .await?;
         let world = World::create(repo).await?;
         world.create_layer(LAYER, M100, "m").await?;
         let before = world.latest().await?;
@@ -387,7 +390,7 @@ async fn local(folder: &Path) -> Result<Backend> {
 async fn writer_program() -> Result<()> {
     let folder = PathBuf::from(env::var(FOLDER)?);
     let writer: usize = env::var(WRITER)?.parse()?;
-    let repo = Repository::open(None, local(&folder).await?, Default::default()).await?;
+    let repo = Repository::open(local(&folder).await?).execute().await?;
     let world = Arc::new(World::open(repo).await?);
     // The path of the repository is relative, but only for opening it.
     env::set_current_dir("/")?;

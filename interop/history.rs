@@ -1,4 +1,4 @@
-//! A short survey history and checks that must pass on every Icechunk release.
+//! A short survey history and checks that must pass in every release of Grid62.
 
 use std::sync::Arc;
 
@@ -133,5 +133,20 @@ pub async fn check(world: &World, [first, edited]: &[String; 2]) -> Result<()> {
     assert_eq!(world.latest().await?, merged);
     assert_eq!(world.read_at(&merged, "height", cell).await?, [9.]);
     assert_eq!(world.read_at(&first, "height", area).await?, heights());
+    Ok(())
+}
+
+/// Edit the repository again after [`check`].
+pub async fn extend(world: &World) -> Result<()> {
+    let checked = world.latest().await?;
+    let cell = corner()?;
+    assert_eq!(world.read("height", cell).await?, [9.]);
+    let edited = world.write("height", cell, &[10.]).await?;
+    let refreshed = world.refresh_overviews("height", Reduction::Mean).await?;
+    let coarse = Window::new(cell.zone(), Km1, 499, 499, 1, 1)?;
+    let overview = world.read_overview_at(&refreshed, "height", coarse).await?;
+    assert_eq!(overview.source, edited);
+    assert_eq!(overview.values, [5.]);
+    assert_eq!(world.read_at(&checked, "height", cell).await?, [9.]);
     Ok(())
 }
