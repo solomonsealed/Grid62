@@ -73,7 +73,7 @@ local repository.
 ### Upgrade from Grid62 0.1
 
 Repositories open without a migration, and programs with Grid62 0.1.3 can
-still read and update them. Your code needs two changes:
+still read and update them. Your code needs these changes:
 
 - Use Rust 1.95 or later.
 - Open repositories the way Icechunk 2.6 does. Replace
@@ -82,6 +82,21 @@ still read and update them. Your code needs two changes:
   `Repository::open(None, storage, Default::default())` with
   `Repository::open(storage).execute()`. Other settings have methods such as
   `config`, which go before `execute`.
+- Sample mosaics from a view of one snapshot. `World::at(&id)` opens it, and
+  `world.latest().await?` returns the newest ID. The level now comes from the
+  layer. In the table, `view` is `world.at(&id).await?`.
+
+  | Grid62 0.1 | Now |
+  | --- | --- |
+  | `world.mosaic(layer, bounds, level, shape)`<br>`world.mosaic_at(&id, layer, bounds, level, shape)` | `view.sample(layer, &MosaicGrid::geographic(bounds, shape)?)` |
+  | `world.mosaic_on(layer, level, &grid)`<br>`world.mosaic_on_at(&id, layer, level, &grid)` | `view.sample(layer, &grid)` |
+  | `world.mosaic_from_plan_at(&id, layer, &plan)` | `view.sample(layer, &plan)` |
+  | `world.mosaic_overview_on_at(&id, layer, level, &grid)` | `view.sample_overview(layer, level, &grid)` |
+  | `world.mosaic_overview_from_plan_at(&id, layer, &plan)` | `view.sample_overview(layer, level, &plan)` |
+
+  The values are the same. A plan for another cell size still returns
+  `Error::NoLevel` for native cells. For an overview it now returns
+  `Error::PlanLevel`.
 
 If your `Cargo.toml` names Icechunk, change its version to 2.6 as well.
 
@@ -145,10 +160,13 @@ since it began.
 
 ## Layers, windows and edits
 
-- **Mosaics.** `World::mosaic(layer, bounds, level, [rows, columns])` reads a
-  regular longitude and latitude grid across zones. Each output cell samples
-  the nearest value in the primary zone of its centre. Missing cells stay
-  NaN. Use `World::mosaic_at` for a specific snapshot.
+- **Views.** `World::at(&id)` opens one snapshot for any number of reads. Later
+  saves never change what the view returns. For a single window,
+  `World::read` and `World::read_at` are shorter.
+- **Mosaics.** `View::sample(layer, &grid)` reads a grid across zones.
+  `MosaicGrid::geographic(bounds, [rows, columns])` makes one in longitude and
+  latitude. Each output cell samples the nearest value in the primary zone of
+  its centre. Missing cells stay NaN.
 - **Coordinates.** Use `Window::around` for one-metre cells, `Window::at_level`
   for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
   indexes. The 60 UTM strips have signed northings across the equator. Two UPS
@@ -292,20 +310,21 @@ example, this Web Mercator grid crosses 120°W within the Sierra Nevada
 survey. It samples the native 50 m layer at 256 × 256 pixel centres.
 
 ```rust
-use grid62::{Level, MosaicGrid};
+use grid62::MosaicGrid;
 
 let grid = MosaicGrid::new(
     3857,
     [100., 0., -13_371_100., 0., -100., 4_684_500.],
     [256, 256],
 )?;
-let pixels = world.mosaic_on("elevation", Level::M50, &grid).await?;
+let view = world.at(&world.latest().await?).await?;
+let pixels = view.sample("elevation", &grid).await?;
 ```
 
 The transform maps pixel corners in column, row order. Here the top left
 corner is at (−13,371,100, 4,684,500) and each step moves 100 projected
-metres east or south. Rotation and shear are also supported. For a pinned
-snapshot, use `world.mosaic_on_at(&id, "elevation", Level::M50, &grid)`.
+metres east or south. Rotation and shear are also supported. To read an older
+snapshot, pass its ID to `world.at`.
 
 Use longitude and latitude in degrees for EPSG:4326. The projected options
 use easting and northing in metres. They include Web Mercator (3857),
@@ -321,14 +340,14 @@ native level. Each read checks the selected snapshot independently.
 
 ```rust
 let plan = grid.plan(Level::M50)?;
-let a = world.mosaic_from_plan_at(&before, "elevation", &plan).await?;
-let b = world.mosaic_from_plan_at(&after, "elevation", &plan).await?;
+let a = world.at(&before).await?.sample("elevation", &plan).await?;
+let b = world.at(&after).await?.sample("elevation", &plan).await?;
 ```
 
 `plan.centres()` gives the longitude and latitude of each output cell in
 the same row-major order as both arrays. The CLI uses those coordinates
-for survey footprints and site boundaries. For larger grids, use
-`mosaic_on_at` to compute addresses one tile at a time.
+for survey footprints and site boundaries. For larger grids, pass `&grid` to
+`sample`. It computes the addresses one tile at a time.
 
 ### Render an XYZ tile
 
@@ -347,7 +366,7 @@ Pass the same snapshot ID and palette to `world.tile_rgba_at` for every
 tile in a map. It samples the native cell at each pixel centre, so stale
 overviews cannot affect the result. At low zoom this can skip small features
 and read many chunks. NaN becomes transparent black. The palette maps other
-values to RGBA bytes. For raw values pass `&tile.grid()?` to `mosaic_on_at`.
+values to RGBA bytes. For raw values pass `&tile.grid()?` to `View::sample`.
 
 At low zoom, sample a [stored overview](#store-coarser-views) instead.
 `overview_level` picks the coarsest one whose cells are no larger than a
@@ -358,10 +377,9 @@ use grid62::{Level, XyzTile};
 
 let tile = XyzTile::new(10, 164, 357)?;
 if let Some(level) = tile.overview_level(Level::M1) {
-    let view = world
-        .mosaic_overview_on_at(&id, "elevation", level, &tile.grid()?)
-        .await?;
-    println!("{} cells from {}", view.values.len(), view.source);
+    let view = world.at(&id).await?;
+    let overview = view.sample_overview("elevation", level, &tile.grid()?).await?;
+    println!("{} cells from {}", overview.values.len(), overview.source);
 }
 ```
 

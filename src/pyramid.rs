@@ -271,18 +271,7 @@ impl World {
         layer: &str,
         window: Window,
     ) -> Result<Overview> {
-        let store = self.reader(id).await?;
-        let info = metadata::layer(&store, layer).await?;
-        let (source, reduction) = info
-            .provenance(&store, window.zone(), window.level())
-            .await?;
-        let path = info.array(&store, window.zone(), window.level()).await?;
-        let values = chunks::read(&store, &path, window).await?;
-        Ok(Overview {
-            source,
-            reduction,
-            values,
-        })
+        self.at(id).await?.read_overview(layer, window).await
     }
 }
 

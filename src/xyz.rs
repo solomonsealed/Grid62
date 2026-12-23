@@ -1,6 +1,6 @@
 //! Web Mercator tiles on the standard north-origin XYZ grid.
 
-use crate::{Error, Level, MosaicGrid, Result, SnapshotId, World};
+use crate::{Error, Level, MosaicGrid, Result, SnapshotId, World, metadata, mosaic::sample};
 
 const EARTH_RADIUS: f64 = 6_378_137.0;
 // A square centred on the origin, with the equatorial circumference as its side.
@@ -50,7 +50,7 @@ impl XyzTile {
         ]
     }
 
-    /// The north-up output grid for [`World::mosaic_on_at`]. Pixel centres
+    /// The north-up output grid for [`View::sample`](crate::View::sample). Pixel centres
     /// are half a step inside each edge, with no duplicated border samples.
     pub fn grid(self) -> Result<MosaicGrid> {
         let [west, _, _, north] = self.bounds();
@@ -94,12 +94,12 @@ impl World {
     /// layer's native level. Other levels return [`Error::NoLevel`]. This
     /// avoids stale overviews. At low zoom, sampling can skip small features
     /// and touch many source chunks. To sample a stored overview instead, pass
-    /// [`XyzTile::grid`] to [`Self::mosaic_overview_on_at`].
+    /// [`XyzTile::grid`] to [`View::sample_overview`](crate::View::sample_overview).
     ///
     /// `colour` maps each non-NaN sample to unpremultiplied `[r, g, b, a]`
     /// in row-major order from the northwest. NaN yields transparent black
     /// without calling `colour`. For raw samples use [`XyzTile::grid`] with
-    /// [`Self::mosaic_on_at`].
+    /// [`View::sample`](crate::View::sample).
     pub async fn tile_rgba_at(
         &self,
         id: &SnapshotId,
@@ -108,7 +108,10 @@ impl World {
         tile: XyzTile,
         mut colour: impl FnMut(f32) -> [u8; 4],
     ) -> Result<Vec<u8>> {
-        let values = self.mosaic_on_at(id, layer, native, &tile.grid()?).await?;
+        let grid = tile.grid()?;
+        let store = self.at(id).await?.store;
+        let info = metadata::native_layer(&store, layer, native).await?;
+        let values = sample(&store, &info, native, None, (&grid).into()).await?;
         let mut rgba = Vec::with_capacity(values.len() * 4);
         for value in values {
             rgba.extend(if value.is_nan() {

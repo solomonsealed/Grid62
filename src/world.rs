@@ -105,8 +105,7 @@ impl World {
     /// Checks the Grid62 root and the named layer. Each data read still
     /// validates the arrays it uses.
     pub async fn layer_info_at(&self, id: &SnapshotId, layer: &str) -> Result<LayerInfo> {
-        let store = self.reader(id).await?;
-        metadata::layer_info(&store, layer).await
+        self.at(id).await?.layer_info(layer).await
     }
 
     /// Look up one layer in the caller's read-only or writable Icechunk store.
@@ -127,8 +126,7 @@ impl World {
     ///
     /// Requests up to 16 chunks at a time and decodes them one by one.
     pub async fn read_at(&self, id: &SnapshotId, layer: &str, window: Window) -> Result<Vec<f32>> {
-        let store = self.reader(id).await?;
-        read_window(&store, layer, window).await
+        self.at(id).await?.read(layer, window).await
     }
 
     /// Read a native window from the caller's Icechunk session, including
@@ -140,7 +138,8 @@ impl World {
     /// the same session while the read spans multiple chunks.
     pub async fn read_in(store: &Store, layer: &str, window: Window) -> Result<Vec<f32>> {
         metadata::check_root(store).await?;
-        read_window(store, layer, window).await
+        let path = metadata::array_path(store, layer, window).await?;
+        chunks::read(store, &path, window).await
     }
 
     /// Replace one window in one commit. NaN clears a cell.
@@ -301,11 +300,6 @@ async fn checked_store(session: Session) -> Result<Store> {
     let store = store(session).await;
     metadata::check_root(&store).await?;
     Ok(store)
-}
-
-async fn read_window(store: &Store, layer: &str, window: Window) -> Result<Vec<f32>> {
-    let path = metadata::array_path(store, layer, window).await?;
-    chunks::read(store, &path, window).await
 }
 
 // A patch crossing a chunk boundary always runs alone. Its full input must

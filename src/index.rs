@@ -9,7 +9,7 @@ use icechunk::{Store, diff::Diff, format::Path};
 use crate::{
     Error, Level, Result, SnapshotId, Window, World, Zone,
     chunks::SIDE,
-    metadata::{self, ArrayPath, Layer},
+    metadata::{ArrayPath, Layer},
     task::run,
 };
 
@@ -66,20 +66,7 @@ impl World {
         layer: &str,
         window: Window,
     ) -> Result<Vec<[usize; 2]>> {
-        let store = self.reader(id).await?;
-        let info = metadata::layer(&store, layer).await?;
-        let (zone, level) = (window.zone(), window.level());
-        if level != info.native {
-            info.provenance(&store, zone, level).await?;
-        }
-        let array = info.array(&store, zone, level).await?;
-        let [rows, cols] = window.chunk_ranges();
-        Ok(coordinates(&store, &array)
-            .await?
-            .into_iter()
-            .filter(|(r, c)| rows.contains(r) && cols.contains(c))
-            .map(|(r, c)| [r, c])
-            .collect())
+        self.at(id).await?.stored_chunks(layer, window).await
     }
 }
 

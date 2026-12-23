@@ -173,7 +173,9 @@ mod tests {
             .write_geotiff("change", common::LEVEL, &mut reader)
             .await?;
         let saved = world
-            .mosaic_on_at(&id, "change", common::LEVEL, &original.grid)
+            .at(&id)
+            .await?
+            .sample("change", &original.grid)
             .await?;
         for (actual, expected) in saved.into_iter().zip(dz) {
             assert!(actual == expected || (actual.is_nan() && expected.is_nan()));

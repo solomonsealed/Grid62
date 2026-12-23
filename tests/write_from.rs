@@ -1,6 +1,6 @@
 //! Control points use PROJ's inverse UTM and UPS transforms on cell centres.
 
-use grid62::{Error, Level::M100, Window, World, Zone};
+use grid62::{Error, Level::M100, MosaicGrid, Window, World, Zone};
 use icechunk::{Repository, Store, new_in_memory_storage};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -216,7 +216,11 @@ async fn sampled_quadrants_survive_a_cross_zone_mosaic() -> Result<()> {
                 Some(if right { row + 1. } else { row })
             })
             .await?;
-        let mosaic = world.mosaic_at(&id, "height", bounds, M100, [2, 2]).await?;
+        let mosaic = world
+            .at(&id)
+            .await?
+            .sample("height", &MosaicGrid::geographic(bounds, [2, 2])?)
+            .await?;
         assert_eq!(mosaic, [1., 2., 3., 4.], "{bounds:?}");
     }
     Ok(())

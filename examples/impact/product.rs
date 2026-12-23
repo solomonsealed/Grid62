@@ -133,7 +133,7 @@ impl Product {
         bytes: &mut usize,
     ) -> Result<Vec<u8>> {
         let grid = self.grid()?;
-        let values = world.mosaic_on_at(id, LAYER, NATIVE, &grid).await?;
+        let values = world.at(id).await?.sample(LAYER, &grid).await?;
         *bytes += std::mem::size_of_val(values.as_slice());
 
         let mut image = Vec::with_capacity(4 * XyzTile::SIDE.pow(2));
