@@ -1,4 +1,4 @@
-//! XYZ tile edges, wrapping and immutable rendering.
+//! XYZ tile edges, wrapping and sampling from fixed snapshots.
 
 use grid62::{
     Error,
@@ -93,11 +93,6 @@ fn overview_levels_follow_the_zoom_and_latitude() -> Result<()> {
     Ok(())
 }
 
-fn palette(value: f32) -> [u8; 4] {
-    assert!(!value.is_nan());
-    [value as u8, 100, 200, 128]
-}
-
 #[tokio::test]
 async fn date_line_keeps_snapshot_and_skips_stale_overviews() -> Result<()> {
     let world = world().await?;
@@ -114,23 +109,15 @@ async fn date_line_keeps_snapshot_and_skips_stale_overviews() -> Result<()> {
     let right = XyzTile::new(10, 1024, 511)?;
     let side = XyzTile::SIDE;
     for (tile, offset, value) in [(left, side * side - 1, 9.), (right, (side - 1) * side, 4.)] {
-        let rgba = world
-            .tile_rgba_at(&before, "height", M500, tile, palette)
-            .await?;
-        assert_eq!(rgba.len(), 256 * 256 * 4);
-        assert_eq!(&rgba[0..4], &[0; 4]);
-        assert_eq!(&rgba[offset * 4..offset * 4 + 4], &palette(value));
+        let view = world.at(&before).await?;
+        let cells = view.sample("height", &tile.grid()?).await?;
+        assert_eq!(cells.len(), side * side);
+        assert!(cells[0].is_nan());
+        assert_eq!(cells[offset], value);
     }
-    let cleared = world
-        .tile_rgba_at(&after, "height", M500, left, palette)
-        .await?;
-    assert!(cleared.iter().all(|&byte| byte == 0));
-    assert!(matches!(
-        world
-            .tile_rgba_at(&after, "height", Km1, left, palette)
-            .await,
-        Err(Error::NoLevel(_, Km1))
-    ));
+    let view = world.at(&after).await?;
+    let cleared = view.sample("height", &left.grid()?).await?;
+    assert!(cleared.iter().all(|cell| cell.is_nan()));
     Ok(())
 }
 
@@ -144,11 +131,9 @@ async fn first_and_last_rows_sample_inside_the_polar_caps() -> Result<()> {
         let cell = Window::new(Zone::new(zone)?, Km1, row, 2000, 1, 1)?;
         let id = world.write("height", cell, &[1.]).await?;
         let tile = XyzTile::new(10, 512, y)?;
-        let rgba = world
-            .tile_rgba_at(&id, "height", Km1, tile, palette)
-            .await?;
-        let offset = pixel_row * XyzTile::SIDE * 4;
-        assert_eq!(&rgba[offset..offset + 4], &palette(1.));
+        let view = world.at(&id).await?;
+        let cells = view.sample("height", &tile.grid()?).await?;
+        assert_eq!(cells[pixel_row * XyzTile::SIDE], 1.);
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Web Mercator tiles on the standard north-origin XYZ grid.
 
-use crate::{Error, Level, MosaicGrid, Result, SnapshotId, World, metadata, mosaic::sample};
+use crate::{Error, Level, MosaicGrid, Result};
 
 const EARTH_RADIUS: f64 = 6_378_137.0;
 // A square centred on the origin, with the equatorial circumference as its side.
@@ -52,6 +52,9 @@ impl XyzTile {
 
     /// The north-up output grid for [`View::sample`](crate::View::sample). Pixel centres
     /// are half a step inside each edge, with no duplicated border samples.
+    ///
+    /// The [XYZ example](https://github.com/solomonsealed/Grid62/blob/main/examples/xyz.rs)
+    /// turns the sampled cells into a coloured image.
     pub fn grid(self) -> Result<MosaicGrid> {
         let [west, _, _, north] = self.bounds();
         let step = 2.0 * HALF_WORLD / f64::from(1_u32 << self.zoom) / Self::SIDE as f64;
@@ -84,42 +87,5 @@ impl XyzTile {
             .overviews()
             .take_while(|level| level.metres() <= pixel)
             .last()
-    }
-}
-
-impl World {
-    /// Render a single snapshot as a 256 × 256 tile of packed RGBA8 bytes.
-    ///
-    /// Each pixel centre selects the nearest cell in its primary zone at the
-    /// layer's native level. Other levels return [`Error::NoLevel`]. This
-    /// avoids stale overviews. At low zoom, sampling can skip small features
-    /// and touch many source chunks. To sample a stored overview instead, pass
-    /// [`XyzTile::grid`] to [`View::sample_overview`](crate::View::sample_overview).
-    ///
-    /// `colour` maps each non-NaN sample to unpremultiplied `[r, g, b, a]`
-    /// in row-major order from the northwest. NaN yields transparent black
-    /// without calling `colour`. For raw samples use [`XyzTile::grid`] with
-    /// [`View::sample`](crate::View::sample).
-    pub async fn tile_rgba_at(
-        &self,
-        id: &SnapshotId,
-        layer: &str,
-        native: Level,
-        tile: XyzTile,
-        mut colour: impl FnMut(f32) -> [u8; 4],
-    ) -> Result<Vec<u8>> {
-        let grid = tile.grid()?;
-        let store = self.at(id).await?.store;
-        let info = metadata::native_layer(&store, layer, native).await?;
-        let values = sample(&store, &info, native, None, (&grid).into()).await?;
-        let mut rgba = Vec::with_capacity(values.len() * 4);
-        for value in values {
-            rgba.extend(if value.is_nan() {
-                [0; 4]
-            } else {
-                colour(value)
-            });
-        }
-        Ok(rgba)
     }
 }
