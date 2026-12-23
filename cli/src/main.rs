@@ -2,9 +2,7 @@
 
 mod bundle;
 mod compare;
-#[path = "../../shared/comparison/mod.rs"]
 mod comparison;
-#[path = "../../examples/history/reader.rs"]
 mod history;
 mod sites;
 mod storage;

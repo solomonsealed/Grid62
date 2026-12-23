@@ -91,7 +91,7 @@ fn history_as_of_a_day_and_full_replay() -> Result<()> {
     assert_eq!(fs::read(scratch.0.join("replay/history.json"))?, original);
     assert_eq!(
         fs::read_to_string(scratch.0.join("replay/history.svg"))?,
-        include_str!("../../examples/history/history.svg")
+        include_str!("../src/history/history.svg")
     );
 
     refused(read("2024-02-30", day, "bad")?, "YYYY-MM-DD");

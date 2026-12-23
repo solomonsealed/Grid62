@@ -1,11 +1,8 @@
-//! Shared point history reader for the CLI and standalone example.
+//! Read one point through dated publications. The history example uses it too.
 
-#[path = "chart.rs"]
 mod chart;
-#[path = "manifest.rs"]
 mod manifest;
 #[cfg(test)]
-#[path = "tests.rs"]
 mod tests;
 
 use std::{

@@ -9,7 +9,7 @@ repository = "https://github.com/solomonsealed/Grid62"
 keywords = ["gis", "utm", "raster", "icechunk", "zarr"]
 categories = ["science::geo", "database"]
 include = [
-    "/src/**", "/examples/**", "/shared/comparison/**", "/tests/**",
+    "/src/**", "/examples/*.rs", "/examples/measure.md", "/tests/**",
     "/docs/guide.md", "/docs/zones.svg", "/docs/sierra.jpg",
     "/README.md", "/CHANGELOG.md", "/SPEC.md", "/LICENSE", "/NOTICE",
 ]
