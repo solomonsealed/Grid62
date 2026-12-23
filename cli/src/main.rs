@@ -79,13 +79,6 @@ fn data_type(text: &str) -> Result<DataType> {
     })
 }
 
-fn reduction_name(reduction: Reduction) -> &'static str {
-    match reduction {
-        Reduction::Mean => "mean",
-        Reduction::Mode => "mode",
-    }
-}
-
 fn id(text: &str) -> Result<SnapshotId> {
     SnapshotId::try_from(text).map_err(|_| format!("invalid snapshot ID {text:?}").into())
 }
@@ -161,7 +154,7 @@ async fn sample_overview(
     let origin = json!({
         "level": size.to_string(),
         "source": view.source.to_string(),
-        "reduction": reduction_name(view.reduction)
+        "reduction": view.reduction.name()
     });
     Ok((view.values, origin))
 }
@@ -341,7 +334,7 @@ async fn run(args: &[&str]) -> Result<Value> {
         ["overviews", dir, name, method, options @ ..] => {
             let method = [Reduction::Mean, Reduction::Mode]
                 .into_iter()
-                .find(|r| reduction_name(*r) == *method)
+                .find(|r| r.name() == *method)
                 .ok_or_else(|| format!("unknown reduction {method:?}, use mean or mode"))?;
             let world = open(dir).await?;
             let (native, _) = layer(&world, &world.latest().await?, name).await?;
@@ -360,7 +353,7 @@ async fn run(args: &[&str]) -> Result<Value> {
                 "snapshot": snapshot.to_string(),
                 "source": source.to_string(),
                 "layer": name,
-                "reduction": reduction_name(method),
+                "reduction": method.name(),
                 "levels": levels
             }))
         }
