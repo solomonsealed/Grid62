@@ -5,16 +5,22 @@ use std::{
     future::ready,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    pin::pin,
 };
 
-use futures_util::TryStreamExt;
+use futures_util::{
+    TryStreamExt,
+    future::{Either, select},
+};
 use icechunk::{
-    Repository, Store, conflicts::detector::ConflictDetector, repository::VersionInfo,
-    session::SessionErrorKind,
+    Repository, Store,
+    conflicts::detector::ConflictDetector,
+    repository::VersionInfo,
+    session::{Session, SessionErrorKind},
 };
-use tokio::sync::{Mutex, MutexGuard, oneshot};
+use tokio::sync::{Mutex, MutexGuard, OwnedRwLockWriteGuard, oneshot};
 
-use crate::{Result, SnapshotId};
+use crate::{Error, Result, SnapshotId};
 
 // Every failed try means that another writer saved, so this only stops a
 // writer that keeps losing.
@@ -51,43 +57,72 @@ async fn commit(
     if !session.has_uncommitted_changes() {
         return Ok(session.snapshot_id().clone());
     }
-    let base = session.snapshot_id().clone();
-    let mut turn = match folder {
-        Some(folder) => Some(turn(folder).await?),
-        None => None,
-    };
     let mut tries = 1;
     loop {
-        let message = message.to_owned();
-        // Dropping a commit does not stop a file write that has begun. A task
-        // keeps the folder locked until that write is done.
-        let task = tokio::spawn(async move {
-            let result = session.commit(message).execute().await;
-            (result, session, turn)
-        });
         let result;
-        (result, session, turn) = task.await.expect("the commit does not panic");
+        (result, session) = commit_once(folder, session, message).await;
         let conflict = match result {
-            Ok(id) => return Ok(id),
-            Err(e) => e,
+            Err(Error::Session(e)) => e,
+            result => return result,
         };
-        let moved = matches!(conflict.kind, SessionErrorKind::Conflict { .. });
-        let Some(repository) = merge.filter(|_| moved && tries < TRIES) else {
+        let tip = match &conflict.kind {
+            SessionErrorKind::Conflict { actual_parent, .. } => actual_parent.clone(),
+            _ => None,
+        };
+        let (Some(repository), Some(tip), true) = (merge, tip, tries < TRIES) else {
             return Err(conflict.into());
         };
-        session.rebase(&ConflictDetector).await?;
         // After a reset of the branch, the staged chunks can hold edits that
-        // are no longer part of its history.
-        let tip = VersionInfo::SnapshotId(session.snapshot_id().clone());
-        let history = std::pin::pin!(repository.ancestry(&tip).await?);
-        if !history
-            .try_any(|snapshot| ready(snapshot.id == base))
-            .await?
-        {
+        // are no longer part of its history. Move a copy, so that a refused or
+        // dropped commit leaves the session on the version it was made from.
+        let base = session.snapshot_id();
+        if !follows(repository, &tip, base).await? {
             return Err(conflict.into());
         }
+        let mut moved = session.clone();
+        moved.rebase(&ConflictDetector).await?;
+        if *moved.snapshot_id() != tip && !follows(repository, moved.snapshot_id(), base).await? {
+            return Err(conflict.into());
+        }
+        *session = moved;
         tries += 1;
     }
+}
+
+async fn follows(repository: &Repository, tip: &SnapshotId, base: &SnapshotId) -> Result<bool> {
+    let tip = VersionInfo::SnapshotId(tip.clone());
+    let history = pin!(repository.ancestry(&tip).await?);
+    Ok(history.try_any(|s| ready(s.id == *base)).await?)
+}
+
+type Guard = OwnedRwLockWriteGuard<Session>;
+
+// A task of its own holds the folder's lock. It always runs on, while the
+// caller may stop polling its save and wait for another one. Dropping a commit
+// does not stop a file write that has begun, so the task also finishes that.
+async fn commit_once(
+    folder: Option<&Path>,
+    mut session: Guard,
+    message: &str,
+) -> (Result<SnapshotId>, Guard) {
+    let folder = folder.map(Path::to_owned);
+    let message = message.to_owned();
+    let (mut sender, receiver) = oneshot::channel();
+    tokio::spawn(async move {
+        let turn = match &folder {
+            None => Ok(None),
+            Some(folder) => match select(pin!(turn(folder)), pin!(sender.closed())).await {
+                Either::Left((turn, _)) => turn.map(Some),
+                Either::Right(_) => return,
+            },
+        };
+        let result = match turn {
+            Ok(_turn) => session.commit(message).execute().await.map_err(Error::from),
+            Err(e) => Err(e.into()),
+        };
+        drop(sender.send((result, session)));
+    });
+    receiver.await.expect("the commit does not panic")
 }
 
 // Object stores replace the newest version only if it is still the one that was

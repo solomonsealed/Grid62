@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{TryStreamExt, future::join_all};
+use futures_util::{StreamExt, TryStreamExt, future::join_all, stream};
 use grid62::{
     Error,
     Level::{Km1, M100, M500},
@@ -144,9 +144,39 @@ async fn a_session_cannot_bring_back_edits_removed_by_a_reset() -> Result<()> {
     // The staged chunk holds both cells, and no commit in the new history
     // touches it.
     world.write(LAYER, cell(0, 1000), &[3.]).await?;
-    let error = world.commit(&store, "Too late").await.unwrap_err();
-    assert!(error.is_conflict());
-    assert!(world.read(LAYER, cell(0, 0)).await?[0].is_nan());
+    // The second try must not succeed either.
+    for _ in 0..2 {
+        let error = world.commit(&store, "Too late").await.unwrap_err();
+        assert!(error.is_conflict());
+        assert!(world.read(LAYER, cell(0, 0)).await?[0].is_nan());
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_starts_over_if_a_reset_replaced_its_layer() -> Result<()> {
+    let storage = new_in_memory_storage().await?;
+    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    let empty = world.latest().await?;
+    world.create_layer(LAYER, M100, "m").await?;
+    world.write(LAYER, cell(0, 0), &[1.]).await?;
+    let slow = open(&storage, SLOW).await?;
+    let reset = async {
+        tokio::time::sleep(Duration::from_millis(SLOW * 5 / 2)).await;
+        let main = world.repository();
+        main.reset_branch("main", &empty, None).await?;
+        world.create_layer(LAYER, M100, "m").await?;
+        world.write(LAYER, cell(0, 2), &[3.]).await
+    };
+    let (update, reset) = tokio::join!(slow.write(LAYER, cell(0, 1), &[2.]), reset);
+    let (update, reset) = (update?, reset?);
+    let info = world.repository().lookup_snapshot(&update).await?;
+    assert_eq!(info.parent_id, Some(reset));
+    let row = Window::new(Zone::new(10)?, M100, 0, 0, 1, 3)?;
+    let row = world.read(LAYER, row).await?;
+    assert!(row[0].is_nan());
+    assert_eq!(row[1..], [2., 3.]);
     Ok(())
 }
 
@@ -250,6 +280,29 @@ async fn a_refresh_covers_edits_saved_during_the_previous_one() -> Result<()> {
         BTreeSet::from([format::ChunkIndices(vec![0, 1])])
     );
     assert_eq!(world.refresh_overviews(LAYER, Mean).await?, refreshed);
+    Ok(())
+}
+
+// A task that runs several saves can stop polling them while it waits for
+// another one, for example in a loop over `buffer_unordered`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_save_does_not_block_others_in_a_local_folder() -> Result<()> {
+    let folder = env::temp_dir().join(format!("grid62-paused-{}", std::process::id()));
+    let world = create(local(&folder).await?).await?;
+    let world = &world;
+    let mut saves = stream::iter(0..8)
+        .map(|i| async move { world.write(LAYER, cell(i * 1000, 0), &[1.]).await })
+        .buffer_unordered(4);
+    let mut done = 0;
+    while let Some(id) = saves.next().await {
+        id?;
+        done += 1;
+        let record = world.write(LAYER, cell(0, 1000 + done), &[1.]);
+        tokio::time::timeout(Duration::from_secs(60), record).await??;
+    }
+    drop(saves);
+    assert_eq!(done, 8);
+    fs::remove_dir_all(folder)?;
     Ok(())
 }
 

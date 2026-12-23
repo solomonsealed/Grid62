@@ -109,13 +109,16 @@ since it began.
   [documentation](https://docs.rs/grid62/latest/grid62/struct.World.html#method.commit)
   has an example. Only chunks that you write are checked. If you read one
   chunk to compute another, a simultaneous change to the first goes unnoticed.
+- **Values that stay the same.** Only chunks with a changed value are saved. If
+  you write an area and someone else edits a part of it where your values were
+  already stored, their edit stays. The snapshot you get back then holds it too.
 - **Speed.** All saves share one history, so they finish one after another. On
   object storage, expect a few per second in total. Put many edits into one
   `update`.
 - **Local folders.** Programs take turns by locking the file `grid62.lock` in
-  the repository. The lock ends when a program exits or crashes. Commits made
-  with Icechunk directly do not use it, and neither does Grid62 0.1.3 or
-  earlier. Some network drives have no file locks. In these cases, let your
+  the repository. The lock ends when a program exits or crashes. Changes made
+  with Icechunk directly do not use it, including tags, branches and resets.
+  Neither does Grid62 0.1.3 or earlier. Some network drives have no file locks. In these cases, let your
   programs take turns, or one of two saves can be lost without an error.
 - **Object storage.** The store must support conditional writes, as Amazon S3
   and Cloudflare R2 do. Keep them turned on in Icechunk's settings.
