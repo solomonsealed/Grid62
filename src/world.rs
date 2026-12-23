@@ -11,7 +11,11 @@ use icechunk::{
 };
 use tokio::sync::RwLock;
 
-use crate::{DataType, Error, LayerInfo, Level, Result, SnapshotId, Window, chunks, metadata};
+use crate::{
+    DataType, Error, LayerInfo, Level, Result, SnapshotId, Window, chunks,
+    commit::{TRIES, commit_alone, commit_merged, folder},
+    metadata,
+};
 
 /// A versioned grid on the `main` branch of an Icechunk repository.
 #[derive(Debug)]
@@ -42,7 +46,7 @@ impl World {
         }
         let store = store(session).await;
         metadata::initialize(&store).await?;
-        commit(&store, "Initialize Grid62").await?;
+        commit_alone(folder(&repository).as_deref(), &store, "Initialize Grid62").await?;
         Ok(Self(repository))
     }
 
@@ -83,9 +87,15 @@ impl World {
         units: &str,
         data_type: DataType,
     ) -> Result<SnapshotId> {
-        let store = self.writer().await?;
-        metadata::create_layer(&store, name, level, units, data_type).await?;
-        commit(&store, format!("Create layer {name}")).await
+        let message = format!("Create layer {name}");
+        let mut tries = 0;
+        loop {
+            let store = self.writer().await?;
+            metadata::create_layer(&store, name, level, units, data_type).await?;
+            if let Some(id) = self.save(&store, &message, &mut tries).await? {
+                return Ok(id);
+            }
+        }
     }
 
     /// Look up one layer at a fixed snapshot without listing the catalog.
@@ -147,23 +157,101 @@ impl World {
     ///
     /// Overlapping edits apply in slice order. Consecutive patches contained in
     /// the same chunk share one load and flush. Callers supply projected values
-    /// for each zone, including any overlap. Conflicting commits return an error.
-    /// Use [`Self::stage`] to include other Zarr data in the same commit.
+    /// for each zone, including any overlap. Use [`Self::stage`] to include
+    /// other Zarr data in the same commit.
+    ///
+    /// Several tasks and programs can save at the same time. Changes to
+    /// different chunks are combined. If another program changed one of the
+    /// same chunks, the patches are applied again on top of its version, so
+    /// the later save decides a cell that both changed. To compute new values
+    /// from the current ones, use [`Self::commit`].
     ///
     /// Chunks keep their stored data unless a patch changes one of their values.
     /// If none do, this returns the current snapshot without a commit.
+    /// If you drop the future during the commit, the save can still finish.
     pub async fn update(&self, patches: &[Patch<'_>]) -> Result<SnapshotId> {
-        let store = self.writer().await?;
-        stage_patches(&store, patches).await?;
-        commit(&store, "Update Grid62 raster data").await
+        let mut tries = 0;
+        loop {
+            let store = self.writer().await?;
+            stage_patches(&store, patches).await?;
+            let message = "Update Grid62 raster data";
+            if let Some(id) = self.save(&store, message, &mut tries).await? {
+                return Ok(id);
+            }
+        }
+    }
+
+    // None asks the caller to repeat its edit on the newest snapshot, because
+    // another writer changed the same chunks. Callers keep the loop, since the
+    // future of an async closure cannot move to a spawned task.
+    pub(crate) async fn save(
+        &self,
+        store: &Store,
+        message: &str,
+        tries: &mut usize,
+    ) -> Result<Option<SnapshotId>> {
+        *tries += 1;
+        match self.commit(store, message).await {
+            Err(e) if e.is_conflict() && *tries < TRIES => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    /// Save a session of this repository that was edited with [`Self::stage`],
+    /// including any other data in it.
+    ///
+    /// Changes that other programs saved since the session was opened are kept
+    /// if they touch other chunks and other Zarr metadata. If not, nothing is
+    /// saved and [`Error::is_conflict`] is true for the error. Open a new
+    /// session then and repeat the edit. A change to a chunk that you only
+    /// read goes unnoticed. Without changes, this returns the session's base
+    /// snapshot.
+    ///
+    /// Prefer this to Icechunk's own commit. In a local folder, Icechunk can
+    /// silently lose one of two simultaneous commits. Grid62 locks the folder.
+    ///
+    /// # Example
+    ///
+    /// Raise a cell by half a metre without undoing a change that another
+    /// program makes in the meantime.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use grid62::{Level, Patch, Window, World, icechunk::{self, Repository, Store}};
+    /// # use tokio::sync::RwLock;
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let storage = icechunk::new_in_memory_storage().await?;
+    /// # let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    /// # let world = World::create(repo).await?;
+    /// # world.create_layer("elevation", Level::M1, "m").await?;
+    /// # let window = Window::at_point(-122.3, 47.6, Level::M1)?;
+    /// # world.write("elevation", window, &[42.]).await?;
+    /// let saved = loop {
+    ///     let session = world.repository().writable_session("main").await?;
+    ///     let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+    ///     let height = World::read_in(&store, "elevation", window).await?[0];
+    ///     let patch = Patch { layer: "elevation", window, values: &[height + 0.5] };
+    ///     World::stage(&store, &[patch]).await?;
+    ///     match world.commit(&store, "Raise the cell").await {
+    ///         Err(e) if e.is_conflict() => continue,
+    ///         result => break result?,
+    ///     }
+    /// };
+    /// # assert_eq!(world.read_at(&saved, "elevation", window).await?, [42.5]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn commit(&self, store: &Store, message: &str) -> Result<SnapshotId> {
+        commit_merged(&self.0, store, message).await
     }
 
     /// Apply patches in order to the caller's writable Icechunk store without
     /// committing. Use [`Self::read_in`] to inspect the edits before publication.
     ///
     /// The store selects the repository and branch. Serialize edits to the
-    /// session and release any session lock before calling Grid62. Commit only
-    /// after all raster and application writes succeed.
+    /// session and release any session lock before calling Grid62. Save it with
+    /// [`Self::commit`] after all raster and application writes succeed.
     ///
     /// # Errors
     ///
@@ -239,13 +327,4 @@ async fn stage_patches(store: &Store, patches: &[Patch<'_>]) -> Result<()> {
         chunks::write_run(store, &path, first.window, first.values, &run[1..]).await?;
     }
     Ok(())
-}
-
-pub(crate) async fn commit(store: &Store, message: impl Into<String>) -> Result<SnapshotId> {
-    let session = store.session();
-    let mut session = session.write().await;
-    if !session.has_uncommitted_changes() {
-        return Ok(session.snapshot_id().clone());
-    }
-    Ok(session.commit(message).execute().await?)
 }

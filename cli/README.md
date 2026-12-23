@@ -74,7 +74,7 @@ For a self-contained check with a generated 2 × 2 survey, run
 
 Each success prints a JSON object with a `snapshot` field or, for a
 comparison, both `before` and `after` IDs. Errors go to stderr and return a nonzero exit status.
-Use UTF-8 arguments and **one writer at a time**.
+Use UTF-8 arguments. [Several programs can save at once](../docs/guide.md#save-from-several-programs).
 
 - `history demo NEW_DIR` and `history read REPO MANIFEST LON LAT FROM TO NEW_DIR`
   write a [point history](#check-the-height-published-on-a-given-day) as JSON and SVG.
@@ -94,7 +94,8 @@ Use UTF-8 arguments and **one writer at a time**.
   the ID you inspected before opening the input. After preparing the
   GeoTIFF, both import modes check the write session's base against that
   same ID before staging pixels. If either check fails, inspect `main`
-  before retrying. These checks do not lock the branch. Valid pixels
+  before retrying. The import also fails, without saving anything, if
+  another program saves before it finishes. Valid pixels
   replace samples in the named layer, including overlap copies. No-data
   pixels and NaN preserve prior measurements by default. Import reports
   the session's base as `previous` and the result as `snapshot`. The two

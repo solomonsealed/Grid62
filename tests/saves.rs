@@ -1,0 +1,321 @@
+//! Several writers save to one repository at the same time.
+
+use std::{
+    collections::{BTreeSet, HashSet},
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_util::{TryStreamExt, future::join_all};
+use grid62::{
+    Error,
+    Level::{Km1, M100, M500},
+    Patch,
+    Reduction::Mean,
+    SnapshotId, Window, World, Zone,
+};
+use icechunk::{
+    Repository, Storage, Store, format, new_in_memory_storage, new_local_filesystem_storage,
+    repository::VersionInfo, storage::latency::LatencyStorage,
+};
+use tokio::sync::RwLock;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Backend = Arc<dyn Storage + Send + Sync>;
+
+const LAYER: &str = "height";
+// A session opens after two requests at this delay. Whole saves by a fast
+// writer fit before the next one.
+const SLOW: u64 = 1000;
+
+async fn create(storage: Backend) -> Result<World> {
+    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let world = World::create(repo).await?;
+    world.create_layer(LAYER, M100, "m").await?;
+    Ok(world)
+}
+
+// Every writer has its own handle, as in separate programs. Requests take time,
+// so writers that start together read the same version.
+async fn open(storage: &Backend, delay: u64) -> Result<Arc<World>> {
+    let slow = Arc::new(LatencyStorage::new(storage.clone(), delay, delay));
+    let repo = Repository::open(None, slow, Default::default()).await?;
+    Ok(Arc::new(World::open(repo).await?))
+}
+
+fn cell(row: usize, col: usize) -> Window {
+    Window::new(Zone::new(10).unwrap(), M100, row, col, 1, 1).unwrap()
+}
+
+async fn history(world: &World) -> Result<HashSet<SnapshotId>> {
+    let main = VersionInfo::BranchTipRef("main".into());
+    let history = world.repository().ancestry(&main).await?;
+    Ok(history.map_ok(|s| s.id).try_collect().await?)
+}
+
+async fn session(world: &World) -> Result<Store> {
+    let session = world.repository().writable_session("main").await?;
+    Ok(Store::from_session(Arc::new(RwLock::new(session))).await)
+}
+
+async fn stage(store: &Store, window: Window, value: f32) -> Result<()> {
+    let values = &[value];
+    let patch = Patch {
+        layer: LAYER,
+        window,
+        values,
+    };
+    Ok(World::stage(store, &[patch]).await?)
+}
+
+#[tokio::test(start_paused = true)]
+async fn simultaneous_updates_keep_every_change() -> Result<()> {
+    let storage = new_in_memory_storage().await?;
+    let world = create(storage.clone()).await?;
+    // Six writers share a chunk. Two more have one of their own.
+    let cells: Vec<_> = (0..6)
+        .map(|i| cell(0, i))
+        .chain([cell(0, 1000), cell(1000, 0)])
+        .collect();
+    let mut runs = Vec::new();
+    for &window in &cells {
+        let world = open(&storage, 10).await?;
+        runs.push(tokio::spawn(async move {
+            let mut saved = Vec::new();
+            for value in 1..=3 {
+                saved.push(world.write(LAYER, window, &[value as f32]).await.unwrap());
+            }
+            saved
+        }));
+    }
+    let mut saved = HashSet::new();
+    for run in runs {
+        saved.extend(run.await?);
+    }
+    assert_eq!(saved.len(), 24);
+    assert!(saved.is_subset(&history(&world).await?));
+    for window in cells {
+        assert_eq!(world.read(LAYER, window).await?, [3.]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_committed_session_keeps_other_chunks_and_refuses_the_same_one() -> Result<()> {
+    let world = create(new_in_memory_storage().await?).await?;
+    let [apart, same] = [session(&world).await?, session(&world).await?];
+    stage(&apart, cell(0, 1000), 1.).await?;
+    stage(&same, cell(0, 1), 2.).await?;
+    let newer = world.write(LAYER, cell(0, 0), &[42.]).await?;
+
+    let merged = world.commit(&apart, "Another chunk").await?;
+    let info = world.repository().lookup_snapshot(&merged).await?;
+    assert_eq!(info.parent_id, Some(newer));
+    assert_eq!(info.message, "Another chunk");
+
+    let error = world.commit(&same, "The same chunk").await.unwrap_err();
+    assert!(error.is_conflict());
+    assert!(!Error::NotEmpty.is_conflict());
+    assert_eq!(world.latest().await?, merged);
+    let row = Window::new(Zone::new(10)?, M100, 0, 0, 1, 1001)?;
+    let row = world.read(LAYER, row).await?;
+    assert_eq!([row[0], row[1000]], [42., 1.]);
+    assert!(row[1].is_nan());
+
+    let idle = session(&world).await?;
+    assert_eq!(world.commit(&idle, "Nothing").await?, merged);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_cannot_bring_back_edits_removed_by_a_reset() -> Result<()> {
+    let world = create(new_in_memory_storage().await?).await?;
+    let before = world.latest().await?;
+    let undone = world.write(LAYER, cell(0, 0), &[1.]).await?;
+    let store = session(&world).await?;
+    stage(&store, cell(0, 1), 2.).await?;
+    world
+        .repository()
+        .reset_branch("main", &before, Some(&undone))
+        .await?;
+    // The staged chunk holds both cells, and no commit in the new history
+    // touches it.
+    world.write(LAYER, cell(0, 1000), &[3.]).await?;
+    let error = world.commit(&store, "Too late").await.unwrap_err();
+    assert!(error.is_conflict());
+    assert!(world.read(LAYER, cell(0, 0)).await?[0].is_nan());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_import_keeps_other_chunks_and_refuses_the_same_one() -> Result<()> {
+    let storage = new_in_memory_storage().await?;
+    let world = create(storage.clone()).await?;
+    let bounds = [-123.01, 47.6, -122.99, 47.61];
+    let zone = Zone::new(10)?;
+    let inside = Window::at_point(-123., 47.605, M100)?;
+    let outside = Window::new(zone, M100, inside.row() + 1000, inside.col(), 1, 1)?;
+    for (window, kept) in [(outside, true), (inside, false)] {
+        let [importer, editor] = [open(&storage, SLOW).await?, open(&storage, 1).await?];
+        let before = world.latest().await?;
+        let import = importer.write_from(LAYER, bounds, M100, |_, _| Some(7.));
+        // Save in the middle of the import, after it opened its session.
+        let edit = async {
+            tokio::time::sleep(Duration::from_millis(SLOW * 5 / 2)).await;
+            editor.write(LAYER, window, &[1.]).await
+        };
+        let (import, edit) = tokio::join!(import, edit);
+        let edit = edit?;
+        let info = world.repository().lookup_snapshot(&edit).await?;
+        assert_eq!(info.parent_id, Some(before));
+        assert_eq!(world.read(LAYER, window).await?, [1.]);
+        if kept {
+            assert_eq!(world.latest().await?, import?);
+            assert_eq!(world.read(LAYER, inside).await?, [7.]);
+            world.write(LAYER, inside, &[0.]).await?;
+        } else {
+            assert!(import.unwrap_err().is_conflict());
+            assert_eq!(world.latest().await?, edit);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_one_of_two_writers_creates_a_layer() -> Result<()> {
+    let storage = new_in_memory_storage().await?;
+    let world = create(storage.clone()).await?;
+    let writers = [
+        open(&storage, 10).await?,
+        open(&storage, 10).await?,
+        open(&storage, 10).await?,
+    ];
+    let names = ["cover", "cover", "slope"];
+    let runs = writers
+        .iter()
+        .zip(names)
+        .map(|(world, name)| world.create_layer(name, M100, "1"));
+    let results = join_all(runs).await;
+    assert!(results[2].is_ok());
+    assert!(results[0].is_ok() != results[1].is_ok());
+    let refused = results.into_iter().find_map(|r| r.err());
+    assert!(matches!(refused, Some(Error::AlreadyExists(name)) if name == "cover"));
+    world.layer_info_at(&world.latest().await?, "slope").await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_covers_edits_saved_during_the_previous_one() -> Result<()> {
+    let storage = new_in_memory_storage().await?;
+    let world = create(storage.clone()).await?;
+    let block = |col| Window::new(Zone::new(10).unwrap(), M100, 0, col, 10, 10);
+    world.write(LAYER, block(0)?, &[1.; 100]).await?;
+    world.write(LAYER, block(5000)?, &[2.; 100]).await?;
+    world.refresh_overviews(LAYER, Mean).await?;
+    let source = world.write(LAYER, block(0)?, &[3.; 100]).await?;
+
+    let [builder, editor] = [open(&storage, SLOW).await?, open(&storage, 1).await?];
+    let edit = async {
+        tokio::time::sleep(Duration::from_millis(SLOW * 5 / 2)).await;
+        editor.write(LAYER, block(5000)?, &[4.; 100]).await
+    };
+    let (built, edited) = tokio::join!(builder.refresh_overviews(LAYER, Mean), edit);
+    let (built, edited) = (built?, edited?);
+    let info = world.repository().lookup_snapshot(&built).await?;
+    assert_eq!(info.parent_id, Some(edited));
+
+    let coarse = Window::new(Zone::new(10)?, Km1, 0, 0, 1, 501)?;
+    let view = world.read_overview_at(&built, LAYER, coarse).await?;
+    assert_eq!(view.source, source);
+    assert_eq!([view.values[0], view.values[500]], [3., 2.]);
+
+    // The missed edit is found, and the chunk without edits is not rewritten.
+    let refreshed = world.refresh_overviews(LAYER, Mean).await?;
+    let view = world.read_overview_at(&refreshed, LAYER, coarse).await?;
+    assert_eq!(view.source, built);
+    assert_eq!([view.values[0], view.values[500]], [3., 4.]);
+    let diff = world
+        .repository()
+        .diff(
+            &VersionInfo::SnapshotId(built),
+            &VersionInfo::SnapshotId(refreshed.clone()),
+        )
+        .await?;
+    let middle = format::Path::try_from(format!("/10/{LAYER}/{M500}/{LAYER}").as_str())?;
+    assert_eq!(
+        diff.updated_chunks[&middle],
+        BTreeSet::from([format::ChunkIndices(vec![0, 1])])
+    );
+    assert_eq!(world.refresh_overviews(LAYER, Mean).await?, refreshed);
+    Ok(())
+}
+
+const FOLDER: &str = "GRID62_TEST_FOLDER";
+const WRITER: &str = "GRID62_TEST_WRITER";
+const SAVES: usize = 12;
+
+async fn local(folder: &Path) -> Result<Backend> {
+    Ok(new_local_filesystem_storage(folder).await?)
+}
+
+// The parent test below runs this in separate programs.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a helper process of programs_take_turns_in_a_local_folder"]
+async fn writer_program() -> Result<()> {
+    let folder = PathBuf::from(env::var(FOLDER)?);
+    let writer: usize = env::var(WRITER)?.parse()?;
+    let repo = Repository::open(None, local(&folder).await?, Default::default()).await?;
+    let world = Arc::new(World::open(repo).await?);
+    // Two tasks per program. One shares a chunk with all other programs.
+    let runs = [cell(0, writer), cell(0, (writer + 1) * 1000)].map(|window| {
+        let world = world.clone();
+        tokio::spawn(async move {
+            for value in 1..=SAVES {
+                let id = world.write(LAYER, window, &[value as f32]).await.unwrap();
+                println!("\nsaved {id}");
+            }
+        })
+    });
+    for run in runs {
+        run.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn programs_take_turns_in_a_local_folder() -> Result<()> {
+    let name = format!("grid62-saves-{}", std::process::id());
+    let folder = env::temp_dir().join(name);
+    let world = create(local(&folder).await?).await?;
+    let programs = (0..4)
+        .map(|writer| {
+            Command::new(env::current_exe()?)
+                .args(["--exact", "writer_program", "--ignored", "--nocapture"])
+                .env(FOLDER, &folder)
+                .env(WRITER, writer.to_string())
+                .stdout(Stdio::piped())
+                .spawn()
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut saved = HashSet::new();
+    for program in programs {
+        let output = program.wait_with_output()?;
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout)?;
+        for id in text.lines().filter_map(|l| l.strip_prefix("saved ")) {
+            saved.insert(SnapshotId::try_from(id)?);
+        }
+    }
+    assert_eq!(saved.len(), 4 * 2 * SAVES);
+    assert!(saved.is_subset(&history(&world).await?));
+    for writer in 0..4 {
+        for window in [cell(0, writer), cell(0, (writer + 1) * 1000)] {
+            assert_eq!(world.read(LAYER, window).await?, [SAVES as f32]);
+        }
+    }
+    fs::remove_dir_all(folder)?;
+    Ok(())
+}

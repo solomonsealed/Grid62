@@ -37,13 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     assert_eq!(World::read_in(&store, "height", window).await?, [42.5, 43.]);
     assert_eq!(world.latest().await?, before);
-    let after = store
-        .session()
-        .write()
-        .await
-        .commit("Flight 7")
-        .execute()
-        .await?;
+    let after = world.commit(&store, "Flight 7").await?;
     assert_eq!(world.read_at(&after, "cover", window).await?, [1., 2.]);
     println!("Published height, cover and survey together in {after}");
     Ok(())

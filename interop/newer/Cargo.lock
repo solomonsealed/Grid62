@@ -545,6 +545,7 @@ dependencies = [
 name = "grid62-newer-icechunk"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "grid62",
  "icechunk",
  "serde_json",

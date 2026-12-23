@@ -54,7 +54,8 @@ History uses YYYY-MM-DD publication dates. Set FROM and TO equal for one day.
 Use inspect to get the current snapshot ID. Import updates main in one commit.
 Overviews stores coarser levels for export --level. Run it again after an import.
 Compare accepts a WGS 84 UTM analysis grid. See cli/README.md for the request.
-Use one writer at a time. Compare, export, history and init require a new path.";
+Import fails if anything else is saved before it finishes.
+Compare, export, history and init require a new path.";
 
 fn level(text: &str) -> Result<Level> {
     Level::ALL

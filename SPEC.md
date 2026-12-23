@@ -96,6 +96,11 @@ count as equal, positive and negative zero do not in float32. An update that
 writes no chunk returns its base snapshot. Reads pin one snapshot for all
 the chunks in the requested window.
 
+A save may land on a newer snapshot than the one it started from if the
+snapshots in between touched neither its chunks nor its metadata. In a local
+folder, a writer holds an exclusive lock on the empty file `grid62.lock`, next
+to Icechunk's files, while it commits. Other writers should do the same.
+
 ## Computing an overview
 
 The main sequence is 10 cm → 50 cm → 1 m → 5 m → 10 m → 50 m → 100 m →
@@ -130,9 +135,10 @@ cells, and rejects sampled zones whose records differ.
 
 `World::refresh_overviews` reads the source snapshot recorded by the last
 build. It locates that build in the current history and asks Icechunk for
-changes since the build. A change in another layer alone causes no write.
-When this layer changes, all its derived levels record the same input
-snapshot in one new commit, including levels in zones with unchanged data.
+changes since the source, leaving out the build itself. A change in another
+layer alone causes no write. When this layer changes, all its derived levels
+record the same input snapshot in one new commit, including levels in zones
+with unchanged data.
 
 Both supported reduction factors divide the 1,000-cell chunk side. Each
 changed child therefore supplies one disjoint rectangle within a single

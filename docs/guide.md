@@ -80,11 +80,45 @@ and writes the record to `survey/zarr.json` in the same store. Before
 commit, `World::read_in(&store, "height", window)` sees the staged heights
 while readers of `main` still see the previous survey.
 
-Use one writer and commit only after all operations succeed. If a write
-fails, earlier patches may still be staged. Drop all handles to the session
-without committing, or call `store.session().write().await.discard_changes()?`
-to clear all pending changes, including your application data. For a batch
-of raster edits alone, `World::update` handles the commit for you.
+Save the session with `World::commit(&store, message)` after all operations
+succeed. If a write fails, earlier patches may still be staged. Drop all
+handles to the session without committing, or call
+`store.session().write().await.discard_changes()?` to clear all pending
+changes, including your application data. For a batch of raster edits alone,
+`World::update` handles the commit for you.
+
+### Save from several programs
+
+Tasks and programs can save to one repository at the same time, and reading
+never has to wait. What happens to a save depends on what the others changed
+since it began.
+
+| Call | Others changed other chunks | Others changed the same chunk |
+| --- | --- | --- |
+| `write`, `update` | Both changes are kept | The edit is applied again on top. The later save decides a cell that both changed. |
+| `create_layer` | Both changes are kept | A second layer of the same name returns `AlreadyExists` |
+| `rebuild_overviews`, `refresh_overviews` | Both changes are kept | The next refresh covers their edits. If they built the same overviews, the call starts over. |
+| `write_from`, `write_geotiff` | Both changes are kept | Error, nothing is saved |
+| `World::commit` on your own session | Both changes are kept | Error, nothing is saved |
+| `begin_import` | Error, nothing is saved | Error, nothing is saved |
+
+`Error::is_conflict` recognizes these errors. Repeat the whole operation then.
+
+- **New values that depend on current ones.** To raise a cell by half a metre,
+  read and write it in one session and save that with `World::commit`. Its
+  [documentation](https://docs.rs/grid62/latest/grid62/struct.World.html#method.commit)
+  has an example. Only chunks that you write are checked. If you read one
+  chunk to compute another, a simultaneous change to the first goes unnoticed.
+- **Speed.** All saves share one history, so they finish one after another. On
+  object storage, expect a few per second in total. Put many edits into one
+  `update`.
+- **Local folders.** Programs take turns by locking the file `grid62.lock` in
+  the repository. The lock ends when a program exits or crashes. Commits made
+  with Icechunk directly do not use it, and neither does Grid62 0.1.3 or
+  earlier. Some network drives have no file locks. In these cases, let your
+  programs take turns, or one of two saves can be lost without an error.
+- **Object storage.** The store must support conditional writes, as Amazon S3
+  and Cloudflare R2 do. Keep them turned on in Icechunk's settings.
 
 ## Layers, windows and edits
 
@@ -112,7 +146,6 @@ of raster edits alone, `World::update` handles the commit for you.
 - **Edits.** `World::update` commits a slice of `Patch` values together across
   layers and zones. Edits apply in order. Only intersecting chunks change.
   Rewriting equal values returns the current snapshot without a commit.
-  Use a single writer with local filesystem storage.
 
 A single window must fit its centre zone, including 5 km of overlap.
 Use `World::write` for already aligned cells. Use `World::write_from` to
