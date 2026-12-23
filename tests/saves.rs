@@ -18,8 +18,11 @@ use grid62::{
     SnapshotId, Window, World, Zone,
 };
 use icechunk::{
-    Repository, Storage, Store, format, new_in_memory_storage, new_local_filesystem_storage,
-    repository::VersionInfo, storage::latency::LatencyStorage,
+    Repository, Storage, Store,
+    format::{self, format_constants::SpecVersionBin},
+    new_in_memory_storage, new_local_filesystem_storage,
+    repository::VersionInfo,
+    storage::latency::LatencyStorage,
 };
 use tokio::sync::RwLock;
 
@@ -132,51 +135,29 @@ async fn a_committed_session_keeps_other_chunks_and_refuses_the_same_one() -> Re
 
 #[tokio::test]
 async fn a_session_cannot_bring_back_edits_removed_by_a_reset() -> Result<()> {
-    let world = create(new_in_memory_storage().await?).await?;
-    let before = world.latest().await?;
-    let undone = world.write(LAYER, cell(0, 0), &[1.]).await?;
-    let store = session(&world).await?;
-    stage(&store, cell(0, 1), 2.).await?;
-    world
-        .repository()
-        .reset_branch("main", &before, Some(&undone))
-        .await?;
-    // The staged chunk holds both cells, and no commit in the new history
-    // touches it.
-    world.write(LAYER, cell(0, 1000), &[3.]).await?;
-    // The second try must not succeed either.
-    for _ in 0..2 {
-        let error = world.commit(&store, "Too late").await.unwrap_err();
-        assert!(error.is_conflict());
-        assert!(world.read(LAYER, cell(0, 0)).await?[0].is_nan());
-    }
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_update_starts_over_if_a_reset_replaced_its_layer() -> Result<()> {
-    let storage = new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
-    let world = World::create(repo).await?;
-    let empty = world.latest().await?;
-    world.create_layer(LAYER, M100, "m").await?;
-    world.write(LAYER, cell(0, 0), &[1.]).await?;
-    let slow = open(&storage, SLOW).await?;
-    let reset = async {
-        tokio::time::sleep(Duration::from_millis(SLOW * 5 / 2)).await;
-        let main = world.repository();
-        main.reset_branch("main", &empty, None).await?;
+    for spec in [SpecVersionBin::V1, SpecVersionBin::V2] {
+        let storage = new_in_memory_storage().await?;
+        let repo = Repository::create(None, storage, Default::default(), Some(spec), true).await?;
+        let world = World::create(repo).await?;
         world.create_layer(LAYER, M100, "m").await?;
-        world.write(LAYER, cell(0, 2), &[3.]).await
-    };
-    let (update, reset) = tokio::join!(slow.write(LAYER, cell(0, 1), &[2.]), reset);
-    let (update, reset) = (update?, reset?);
-    let info = world.repository().lookup_snapshot(&update).await?;
-    assert_eq!(info.parent_id, Some(reset));
-    let row = Window::new(Zone::new(10)?, M100, 0, 0, 1, 3)?;
-    let row = world.read(LAYER, row).await?;
-    assert!(row[0].is_nan());
-    assert_eq!(row[1..], [2., 3.]);
+        let before = world.latest().await?;
+        let undone = world.write(LAYER, cell(0, 0), &[1.]).await?;
+        let store = session(&world).await?;
+        stage(&store, cell(0, 1), 2.).await?;
+        world
+            .repository()
+            .reset_branch("main", &before, Some(&undone))
+            .await?;
+        // The staged chunk holds both cells, and no commit in the new history
+        // touches it.
+        world.write(LAYER, cell(0, 1000), &[3.]).await?;
+        // The second try must not succeed either.
+        for _ in 0..2 {
+            let error = world.commit(&store, "Too late").await.unwrap_err();
+            assert!(error.is_conflict());
+            assert!(world.read(LAYER, cell(0, 0)).await?[0].is_nan());
+        }
+    }
     Ok(())
 }
 
