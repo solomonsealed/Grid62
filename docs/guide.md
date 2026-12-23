@@ -114,12 +114,18 @@ since it began.
   already stored, their edit stays. The snapshot you get back then holds it too.
 - **Speed.** All saves share one history, so they finish one after another. On
   object storage, expect a few per second in total. Put many edits into one
-  `update`.
+  `update`. A program that saves again and again should pause for about 300 ms
+  after each save there, or a save of another program can take over a minute.
+- **Lost connections.** If the connection breaks during a save, Grid62 checks
+  whether it worked. If that fails too, you get an error although the save may
+  be in the history. Look there before you repeat an edit.
 - **Local folders.** Programs take turns by locking the file `grid62.lock` in
-  the repository. The lock ends when a program exits or crashes. Changes made
-  with Icechunk directly do not use it, including tags, branches and resets.
-  Neither does Grid62 0.1.3 or earlier. Some network drives have no file locks. In these cases, let your
-  programs take turns, or one of two saves can be lost without an error.
+  the repository. The lock ends when a program exits or crashes, but the file
+  stays. Do not delete it while programs save. Changes made with Icechunk
+  directly do not use the lock, including tags, branches and resets. Neither
+  does Grid62 0.1.3 or earlier. Some network drives have no file locks. In
+  these cases, let your programs take turns, or one of two saves can be lost
+  without an error.
 - **Object storage.** The store must support conditional writes, as Amazon S3
   and Cloudflare R2 do. Keep them turned on in Icechunk's settings.
 

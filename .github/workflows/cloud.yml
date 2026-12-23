@@ -33,7 +33,7 @@ jobs:
       - run: cargo +stable fmt --manifest-path cloud/Cargo.toml --check
       - run: cargo +stable build --locked --manifest-path cloud/Cargo.toml
       - run: cargo +stable test --locked --manifest-path cli/Cargo.toml --features s3 --no-run
-      - name: Create a disposable bucket and compare both snapshots
+      - name: Create a disposable bucket, compare snapshots and save from eight programs
         shell: bash
         run: |
           set -eu
@@ -47,3 +47,8 @@ jobs:
           aws --endpoint-url "$GRID62_ENDPOINT" s3api create-bucket --bucket "$GRID62_BUCKET"
           cargo +stable run --locked --manifest-path cloud/Cargo.toml
           cargo +stable test --locked --manifest-path cli/Cargo.toml --features s3 -- --include-ignored --skip gdal
+          grid62=cli/target/debug/grid62
+          repo="s3://$GRID62_BUCKET/saves"
+          $grid62 init "$repo"
+          seq 8 | xargs -P 8 -I{} $grid62 create-layer "$repo" "layer{}" 1km m
+          $grid62 inspect "$repo" | jq -e '.layers | length == 8'

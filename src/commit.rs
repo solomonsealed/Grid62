@@ -1,12 +1,13 @@
 //! Save a session while other programs save to the same repository.
 
 use std::{
-    fs::{File, TryLockError},
-    future::ready,
+    fs::{self, File},
+    future::{pending, ready},
     io::{self, ErrorKind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, LazyLock},
+    thread,
 };
 
 use futures_util::{
@@ -18,41 +19,81 @@ use icechunk::{
     conflicts::detector::ConflictDetector,
     format::snapshot::{SnapshotInfo, SnapshotProperties},
     repository::VersionInfo,
-    session::{Session, SessionErrorKind},
+    session::{Session, SessionError, SessionErrorKind},
 };
 use serde_json::Value;
-use tokio::sync::{Mutex, MutexGuard, oneshot};
+use tokio::{
+    runtime::{Builder, Handle},
+    sync::{Mutex, MutexGuard, oneshot},
+    task::spawn_blocking,
+};
 
-use crate::{Result, SnapshotId};
+use crate::{Error, Result, SnapshotId};
 
 // Every failed try means that another writer saved, so this only stops a
 // writer that keeps losing.
 pub(crate) const TRIES: usize = 1000;
 
 const LOCK: &str = "grid62.lock";
+// "No locks available" has no `ErrorKind`.
+const ENOLCK: i32 = if cfg!(target_os = "linux") { 37 } else { 77 };
 // Every save stores a random value of its own under this name in its snapshot.
 const SAVE_ID: &str = "grid62_save_id";
 
+/// A repository and the folder that its writers lock.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub(crate) repository: Repository,
+    folder: Option<PathBuf>,
+}
+
+impl Shared {
+    pub(crate) fn new(repository: Repository) -> Arc<Self> {
+        let folder = folder(&repository);
+        Arc::new(Self { repository, folder })
+    }
+}
+
+// Object stores replace the newest version only if it is still the one that was
+// checked. In a local folder Icechunk checks and replaces it in two steps.
+fn folder(repository: &Repository) -> Option<PathBuf> {
+    let info = repository.storage().storage_info();
+    let (_, path) = info.fields.into_iter().find(|(name, _)| *name == "path")?;
+    // Like Icechunk, stay in this folder if the program changes its own.
+    let full = || fs::canonicalize(&path).unwrap_or(path.clone().into());
+    (info.backend_type == "local filesystem").then(full)
+}
+
+// Saves to folders run here. If the caller's runtime ended during a file write
+// or stopped running its tasks, the lock would be free too early or never.
+static FOLDERS: LazyLock<Handle> = LazyLock::new(|| {
+    let runtime = Builder::new_current_thread().enable_all().build();
+    let runtime = runtime.expect("the system can start a runtime");
+    let handle = runtime.handle().clone();
+    thread::spawn(move || runtime.block_on(pending::<()>()));
+    handle
+});
+
 /// Commit only if nothing was saved since the session was opened.
 pub(crate) async fn commit_alone(
-    repository: &Arc<Repository>,
+    shared: &Arc<Shared>,
     store: &Store,
     message: &str,
 ) -> Result<SnapshotId> {
-    commit(repository, store, message, 1).await
+    commit(shared, store, message, 1).await
 }
 
 /// Commit on top of other changes, unless they touch the same chunks or metadata.
 pub(crate) async fn commit_merged(
-    repository: &Arc<Repository>,
+    shared: &Arc<Shared>,
     store: &Store,
     message: &str,
 ) -> Result<SnapshotId> {
-    commit(repository, store, message, TRIES).await
+    commit(shared, store, message, TRIES).await
 }
 
 async fn commit(
-    repository: &Arc<Repository>,
+    shared: &Arc<Shared>,
     store: &Store,
     message: &str,
     tries: usize,
@@ -61,83 +102,89 @@ async fn commit(
     if !session.has_uncommitted_changes() {
         return Ok(session.snapshot_id().clone());
     }
-    let repository = repository.clone();
+    let shared = shared.clone();
     let message = message.to_owned();
-    let (mut caller, result) = oneshot::channel();
-    // A task of its own holds the folder's lock. It always runs on, while the
-    // caller may stop polling this save and wait for another one. Dropping a
-    // commit does not stop a file write that has begun, so the task also
-    // finishes that.
-    tokio::spawn(async move {
-        let save_id = SnapshotId::random().to_string().into();
-        let result = run(
-            &repository,
-            &mut session,
-            &message,
-            &save_id,
-            tries,
-            &mut caller,
-        )
-        .await;
-        drop(session);
-        drop(caller.send(result));
+    // Closes when the caller drops this future.
+    let (mut caller, _open) = oneshot::channel();
+    let runtime = match shared.folder {
+        Some(_) => FOLDERS.clone(),
+        None => Handle::current(),
+    };
+    // A task of its own always runs on, while the caller may stop polling this
+    // save and wait for another one.
+    let task = runtime.spawn(async move {
+        let id = SnapshotId::random().to_string().into();
+        run(&shared, &mut session, &message, &id, tries, &mut caller).await
     });
-    result.await.expect("the commit does not panic")
+    // The caller's runtime cancels the task when it ends.
+    let cancelled = |e| SessionError::capture(SessionErrorKind::ConcurrencyError(e));
+    task.await.map_err(cancelled)?
 }
 
 async fn run(
-    repository: &Repository,
+    Shared { repository, folder }: &Shared,
     session: &mut Session,
     message: &str,
     save_id: &Value,
     mut tries: usize,
-    caller: &mut oneshot::Sender<Result<SnapshotId>>,
+    caller: &mut oneshot::Sender<()>,
 ) -> Result<SnapshotId> {
-    let _turn = match select(pin!(caller.closed()), pin!(turn(folder(repository)))).await {
+    let _turn = match select(pin!(caller.closed()), pin!(turn(folder.clone()))).await {
         // The caller dropped this save before it began, and sees no error.
-        Either::Left(_) => return Err(io::Error::from(ErrorKind::Interrupted).into()),
-        Either::Right((turn, _)) => turn?,
+        Either::Left(_) => return Err(Error::Lock(ErrorKind::Interrupted.into())),
+        Either::Right((turn, _)) => turn.map_err(Error::Lock)?,
     };
     let properties = SnapshotProperties::from([(SAVE_ID.to_owned(), save_id.clone())]);
-    loop {
+    // The answer to a request can get lost after it saved. That looks like a
+    // conflict if another writer saves before the next try.
+    let (own, error) = loop {
         let commit = session.commit(message).properties(properties.clone());
-        let conflict = match commit.execute().await {
+        let error = match commit.execute().await {
             Ok(saved) => return Ok(saved),
             Err(e) => e,
         };
+        let base = session.snapshot_id();
         let SessionErrorKind::Conflict {
             actual_parent: Some(tip),
             ..
-        } = &conflict.kind
+        } = &error.kind
         else {
-            return Err(conflict.into());
+            break (newest_own(repository, session, save_id).await, error);
         };
-        let base = session.snapshot_id();
         let Some(own) = own_version(repository, tip, base, save_id).await? else {
-            return Err(conflict.into());
+            break (None, error);
         };
-        // The answer to a request can get lost after it saved. If another
-        // writer saves before the next try, that looks like a conflict.
         if own != *base {
-            let saved = VersionInfo::SnapshotId(own.clone());
-            *session = repository.readonly_session(&saved).await?;
-            return Ok(own);
+            break (Some(own), error);
         }
         tries -= 1;
         if tries == 0 || caller.is_closed() || !rebase(repository, session, tip, save_id).await? {
-            return Err(conflict.into());
+            break (None, error);
         }
+    };
+    let own = own.ok_or(error)?;
+    let saved = VersionInfo::SnapshotId(own.clone());
+    if let Ok(saved) = repository.readonly_session(&saved).await {
+        *session = saved;
     }
+    Ok(own)
 }
 
-// Move the session onto the newest version. False if the branch was reset
-// after `tip` was read.
+// Move the session onto the newest version. False if Icechunk cannot tell
+// whether that is safe, or if the branch was reset after `tip` was read.
 async fn rebase(
     repository: &Repository,
     session: &mut Session,
     tip: &SnapshotId,
     save_id: &Value,
 ) -> Result<bool> {
+    // Icechunk does not compare what this session moved or replaced.
+    let changes = session.status().await?;
+    let mut created = changes.new_groups.iter().chain(&changes.new_arrays);
+    let deleted = |p| changes.deleted_groups.contains(p) || changes.deleted_arrays.contains(p);
+    if !changes.moved_nodes.is_empty() || created.any(deleted) {
+        return Ok(false);
+    }
     // A failed rebase can stop halfway. Move a copy, so that a refused session
     // stays on the version it was made from.
     let mut moved = session.clone();
@@ -152,6 +199,18 @@ async fn rebase(
     }
     *session = moved;
     Ok(true)
+}
+
+// The version that this save made, if it did and can be found.
+async fn newest_own(
+    repository: &Repository,
+    session: &Session,
+    save_id: &Value,
+) -> Option<SnapshotId> {
+    let base = session.snapshot_id();
+    let tip = repository.lookup_branch(session.branch()?).await.ok()?;
+    let own = own_version(repository, &tip, base, save_id).await.ok()??;
+    (own != *base).then_some(own)
 }
 
 // The newest version in the history of `tip` that this save made or is based
@@ -170,18 +229,10 @@ async fn own_version(
     Ok(history.try_next().await?.map(|s| s.id))
 }
 
-// Object stores replace the newest version only if it is still the one that was
-// checked. In a local folder Icechunk checks and replaces it in two steps.
-fn folder(repository: &Repository) -> Option<PathBuf> {
-    let info = repository.storage().storage_info();
-    let (_, path) = info.fields.into_iter().find(|(name, _)| *name == "path")?;
-    (info.backend_type == "local filesystem").then(|| path.into())
-}
-
 /// The right to save to a folder, until it is dropped or the program ends.
 struct Turn {
-    _task: MutexGuard<'static, ()>,
     _program: File,
+    _task: MutexGuard<'static, ()>,
 }
 
 async fn turn(folder: Option<PathBuf>) -> io::Result<Option<Turn>> {
@@ -190,38 +241,36 @@ async fn turn(folder: Option<PathBuf>) -> io::Result<Option<Turn>> {
     let Some(folder) = folder else {
         return Ok(None);
     };
-    let task = TASKS.lock().await;
-    let path = folder.join(LOCK);
+    let _task = TASKS.lock().await;
+    let lock = move || {
+        let _program = lock(&folder.join(LOCK))?;
+        Ok(Some(Turn { _program, _task }))
+    };
+    spawn_blocking(lock).await?
+}
+
+fn lock(path: &Path) -> io::Result<File> {
     // Network drives lock only writable files. Another user's file may be
     // readable only, which is enough on a local disk.
     let file = File::options()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
-        .or_else(|e| File::open(&path).map_err(|_| e))?;
-    let file = match file.try_lock() {
-        Ok(()) => file,
-        Err(TryLockError::WouldBlock) => {
-            // The program that holds the lock may need all of tokio's blocking
-            // threads, and a program can exit while this one still waits.
-            let (sender, receiver) = oneshot::channel();
-            std::thread::spawn(move || sender.send(file.lock().map(|()| file)));
-            receiver.await.expect("the thread sends its result")?
-        }
+        .open(path)
+        .or_else(|e| File::open(path).map_err(|_| e))?;
+    match file.lock() {
         // Some network drives have no locks. Saving there works as before.
-        Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => file,
-        Err(TryLockError::Error(e)) => return Err(e),
-    };
-    Ok(Some(Turn {
-        _task: task,
-        _program: file,
-    }))
+        Err(e) if e.kind() == ErrorKind::Unsupported || e.raw_os_error() == Some(ENOLCK) => (),
+        result => result?,
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
 mod tests {
-    use icechunk::new_in_memory_storage;
+    use std::env;
+
+    use icechunk::{Storage, new_in_memory_storage, new_local_filesystem_storage};
     use tokio::sync::RwLock;
 
     use super::*;
@@ -233,8 +282,7 @@ mod tests {
         Window::new(Zone::new(10).unwrap(), M100, 0, col, 1, 1).unwrap()
     }
 
-    async fn create() -> World {
-        let storage = new_in_memory_storage().await.unwrap();
+    async fn create(storage: Arc<dyn Storage + Send + Sync>) -> World {
         let repo = Repository::create(None, storage, Default::default(), None, true);
         let world = World::create(repo.await.unwrap()).await.unwrap();
         world.create_layer(LAYER, M100, "m").await.unwrap();
@@ -256,27 +304,39 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_is_found_after_its_answer_got_lost() {
-        let world = create().await;
-        let mut session = edit(&world, 0).await;
-        // A copy saves, so the session itself never hears of it. Then another
-        // writer builds on the new value.
-        let id = Value::from("id");
-        let properties = SnapshotProperties::from([(SAVE_ID.to_owned(), id.clone())]);
-        let mut copy = session.clone();
-        let commit = copy.commit("Save").properties(properties);
-        let saved = commit.execute().await.unwrap();
-        let newer = world.write(LAYER, cell(0), &[2.]).await.unwrap();
-
-        let (mut caller, _result) = oneshot::channel();
-        let found = run(&world.0, &mut session, "Save", &id, TRIES, &mut caller).await;
-        assert_eq!(found.unwrap(), saved);
-        assert_eq!(*session.snapshot_id(), saved);
-        assert_eq!(world.latest().await.unwrap(), newer);
+        let folder = env::temp_dir().join(format!("grid62-lost-{}", std::process::id()));
+        let world = create(new_local_filesystem_storage(&folder).await.unwrap()).await;
+        let (mut caller, _open) = oneshot::channel();
+        let snapshots = folder.join("snapshots");
+        for broken in [false, true] {
+            let id = Value::from(broken);
+            let mut session = edit(&world, 0).await;
+            // A copy saves, so the session itself never hears of it. Then
+            // another writer builds on the new value.
+            let mut copy = session.clone();
+            let saved = run(&world.0, &mut copy, "Save", &id, TRIES, &mut caller).await;
+            let saved = saved.unwrap();
+            let newer = world.write(LAYER, cell(0), &[2.]).await.unwrap();
+            if broken {
+                // The next try fails before it can find a conflict.
+                fs::rename(&snapshots, folder.join("moved")).unwrap();
+                fs::write(&snapshots, "").unwrap();
+                let id = Value::from("not saved");
+                let mut other = session.clone();
+                let lost = run(&world.0, &mut other, "Save", &id, TRIES, &mut caller).await;
+                assert!(!lost.unwrap_err().is_conflict());
+            }
+            let found = run(&world.0, &mut session, "Save", &id, TRIES, &mut caller).await;
+            assert_eq!(found.unwrap(), saved);
+            assert_eq!(*session.snapshot_id(), saved);
+            assert_eq!(world.latest().await.unwrap(), newer);
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]
     async fn a_reset_right_before_the_merge_leaves_the_session_where_it_was() {
-        let world = create().await;
+        let world = create(new_in_memory_storage().await.unwrap()).await;
         let before = world.latest().await.unwrap();
         let undone = world.write(LAYER, cell(0), &[1.]).await.unwrap();
         let mut session = edit(&world, 1).await;
@@ -286,7 +346,7 @@ mod tests {
         reset.await.unwrap();
         world.write(LAYER, cell(1000), &[2.]).await.unwrap();
 
-        let moved = rebase(&world.0, &mut session, &tip, &Value::Null).await;
+        let moved = rebase(world.repository(), &mut session, &tip, &Value::Null).await;
         assert!(!moved.unwrap());
         assert_eq!(*session.snapshot_id(), undone);
     }
