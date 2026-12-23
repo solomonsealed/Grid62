@@ -17,9 +17,13 @@ use futures_util::{
 use icechunk::{
     Repository, Store,
     conflicts::detector::ConflictDetector,
-    format::snapshot::{SnapshotInfo, SnapshotProperties},
-    repository::VersionInfo,
+    format::{
+        IcechunkFormatErrorKind,
+        snapshot::{SnapshotInfo, SnapshotProperties},
+    },
+    repository::{RepositoryErrorKind, VersionInfo},
     session::{Session, SessionError, SessionErrorKind},
+    storage::StorageErrorKind,
 };
 use serde_json::Value;
 use tokio::{
@@ -188,7 +192,10 @@ async fn rebase(
     // A failed rebase can stop halfway. Move a copy, so that a refused session
     // stays on the version it was made from.
     let mut moved = session.clone();
-    moved.rebase(&ConflictDetector).await?;
+    match moved.rebase(&ConflictDetector).await {
+        Err(e) if history_changed(&e) => return Ok(false),
+        result => result?,
+    }
     let (newer, base) = (moved.snapshot_id(), session.snapshot_id());
     if newer != tip
         && own_version(repository, newer, base, save_id)
@@ -199,6 +206,25 @@ async fn rebase(
     }
     *session = moved;
     Ok(true)
+}
+
+// Whether a version or its changes were not found, because the branch was reset
+// or versions expired meanwhile. Icechunk then merges from the first version
+// on, which may not contain the array of a conflict yet.
+pub(crate) fn history_changed(error: &SessionError) -> bool {
+    use IcechunkFormatErrorKind::SnapshotIdNotFound;
+    use RepositoryErrorKind::{FormatError, SnapshotNotFound, StorageError};
+    use SessionErrorKind::{BadSnapshotChainForDiff, ConflictingPathNotFound, RepositoryError};
+    matches!(
+        error.kind,
+        BadSnapshotChainForDiff
+            | ConflictingPathNotFound(_)
+            | RepositoryError(
+                SnapshotNotFound { .. }
+                    | FormatError(SnapshotIdNotFound { .. })
+                    | StorageError(StorageErrorKind::ObjectNotFound)
+            )
+    )
 }
 
 // The version that this save made, if it did and can be found.
@@ -270,11 +296,13 @@ fn lock(path: &Path) -> io::Result<File> {
 mod tests {
     use std::env;
 
-    use icechunk::{Storage, new_in_memory_storage, new_local_filesystem_storage};
-    use tokio::sync::RwLock;
+    use icechunk::{
+        Storage, format::format_constants::SpecVersionBin, new_in_memory_storage,
+        new_local_filesystem_storage,
+    };
 
     use super::*;
-    use crate::{Level::M100, Patch, Window, World, Zone};
+    use crate::{DataType, Level::M100, Patch, Window, World, Zone, metadata::create_layer};
 
     const LAYER: &str = "height";
 
@@ -282,30 +310,39 @@ mod tests {
         Window::new(Zone::new(10).unwrap(), M100, 0, col, 1, 1).unwrap()
     }
 
-    async fn create(storage: Arc<dyn Storage + Send + Sync>) -> World {
-        let repo = Repository::create(None, storage, Default::default(), None, true);
+    // One version creates the layer together with the chunk of cell 2000.
+    async fn create(storage: Arc<dyn Storage + Send + Sync>, format: SpecVersionBin) -> World {
+        let repo = Repository::create(None, storage, Default::default(), Some(format), true);
         let world = World::create(repo.await.unwrap()).await.unwrap();
-        world.create_layer(LAYER, M100, "m").await.unwrap();
+        let store = world.writer().await.unwrap();
+        let layer = create_layer(&store, LAYER, M100, "m", DataType::Float32);
+        layer.await.unwrap();
+        stage(&store, 2000).await;
+        world.commit(&store, "Create").await.unwrap();
         world
     }
 
-    // A session on the newest version with one edited cell.
-    async fn edit(world: &World, col: usize) -> Session {
-        let session = world.repository().writable_session("main").await.unwrap();
-        let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+    async fn stage(store: &Store, col: usize) {
         let patch = Patch {
             layer: LAYER,
             window: cell(col),
             values: &[1.],
         };
-        World::stage(&store, &[patch]).await.unwrap();
+        World::stage(store, &[patch]).await.unwrap();
+    }
+
+    // A session on the newest version with one edited cell.
+    async fn edit(world: &World, col: usize) -> Session {
+        let store = world.writer().await.unwrap();
+        stage(&store, col).await;
         store.session().read().await.clone()
     }
 
     #[tokio::test]
     async fn a_save_is_found_after_its_answer_got_lost() {
         let folder = env::temp_dir().join(format!("grid62-lost-{}", std::process::id()));
-        let world = create(new_local_filesystem_storage(&folder).await.unwrap()).await;
+        let storage = new_local_filesystem_storage(&folder).await.unwrap();
+        let world = create(storage, SpecVersionBin::V2).await;
         let (mut caller, _open) = oneshot::channel();
         let snapshots = folder.join("snapshots");
         for broken in [false, true] {
@@ -336,18 +373,33 @@ mod tests {
 
     #[tokio::test]
     async fn a_reset_right_before_the_merge_leaves_the_session_where_it_was() {
-        let world = create(new_in_memory_storage().await.unwrap()).await;
-        let before = world.latest().await.unwrap();
-        let undone = world.write(LAYER, cell(0), &[1.]).await.unwrap();
-        let mut session = edit(&world, 1).await;
-        let tip = world.write(LAYER, cell(1000), &[1.]).await.unwrap();
-        // The commit has already found `undone` in the history of `tip`.
-        let reset = world.repository().reset_branch("main", &before, None);
-        reset.await.unwrap();
-        world.write(LAYER, cell(1000), &[2.]).await.unwrap();
+        for format in [SpecVersionBin::V1, SpecVersionBin::V2] {
+            let world = create(new_in_memory_storage().await.unwrap(), format).await;
+            let before = world.latest().await.unwrap();
+            let undone = world.write(LAYER, cell(0), &[1.]).await.unwrap();
+            let sessions = [edit(&world, 1).await, edit(&world, 2001).await];
+            let tip = world.write(LAYER, cell(1000), &[1.]).await.unwrap();
+            // The commit has already found `undone` in the history of `tip`.
+            let reset = world.repository().reset_branch("main", &before, None);
+            reset.await.unwrap();
+            world.write(LAYER, cell(1000), &[2.]).await.unwrap();
 
-        let moved = rebase(world.repository(), &mut session, &tip, &Value::Null).await;
-        assert!(!moved.unwrap());
-        assert_eq!(*session.snapshot_id(), undone);
+            for mut session in sessions {
+                let moved = rebase(world.repository(), &mut session, &tip, &Value::Null).await;
+                assert!(!moved.unwrap());
+                assert_eq!(*session.snapshot_id(), undone);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_version_means_that_the_history_changed() {
+        for format in [SpecVersionBin::V1, SpecVersionBin::V2] {
+            let world = create(new_in_memory_storage().await.unwrap(), format).await;
+            let versions = [SnapshotId::random(), world.latest().await.unwrap()];
+            let [gone, newest] = versions.map(VersionInfo::SnapshotId);
+            let missing = world.repository().diff(&gone, &newest).await;
+            assert!(history_changed(&missing.unwrap_err()));
+        }
     }
 }

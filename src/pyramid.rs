@@ -3,18 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::TryStreamExt;
-use icechunk::{
-    Store,
-    diff::Diff,
-    format::Path,
-    repository::{RepositoryErrorKind, VersionInfo},
-    session::SessionErrorKind,
-    storage::StorageErrorKind,
-};
+use icechunk::{Store, diff::Diff, format::Path, repository::VersionInfo};
 
 use crate::{
     Error, Level, Reduction, Result, SnapshotId, Window, World, Zone,
     chunks::{self, SIDE},
+    commit::history_changed,
     metadata::{self, ArrayPath, Layer},
 };
 
@@ -236,20 +230,7 @@ impl World {
         let [from, to] = [from, to].map(|id| VersionInfo::SnapshotId(id.clone()));
         let mut diff = match self.repository().diff(&from, &to).await {
             Ok(diff) => diff,
-            Err(e)
-                if matches!(
-                    e.kind,
-                    SessionErrorKind::BadSnapshotChainForDiff
-                        | SessionErrorKind::RepositoryError(
-                            RepositoryErrorKind::SnapshotNotFound { .. }
-                                | RepositoryErrorKind::StorageError(
-                                    StorageErrorKind::ObjectNotFound
-                                )
-                        )
-                ) =>
-            {
-                return Ok(None);
-            }
+            Err(e) if history_changed(&e) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         // Applications may also store groups like /app/height in this repository.
