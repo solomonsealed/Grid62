@@ -28,7 +28,7 @@ async fn read_both_zones_across_the_equator() -> Result<(), Box<dyn std::error::
         [12.5, -8., 37., -9999.],
     )?)?;
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let empty = world.create_layer("height", Km1, "m").await?;
     let imported = world
@@ -92,21 +92,20 @@ async fn read_both_zones_across_the_equator() -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-// The same checks run on a newer Icechunk in the separate `newer` package. Set
-// GRID62_HISTORY_DIR to a new path to leave the repository there for it.
+// Set GRID62_HISTORY_DIR to the path of a history from the `older` package to
+// continue that as well.
 #[tokio::test]
-async fn history_reads_and_updates_on_the_default_release() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn histories_read_and_update() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = env::var_os("GRID62_HISTORY_DIR").map(PathBuf::from) {
-        fs::create_dir(&dir)?;
+        let snapshots = serde_json::from_slice(&fs::read(dir.join("history.json"))?)?;
         let storage = icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?;
-        let repo = Repository::create(None, storage, Default::default(), None, true).await?;
-        let snapshots = history::publish(&World::create(repo).await?).await?;
-        serde_json::to_writer(fs::File::create_new(dir.join("history.json"))?, &snapshots)?;
+        let repo = Repository::open(storage).execute().await?;
+        history::check(&World::open(repo).await?, &snapshots).await?;
     }
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let snapshots = history::publish(&world).await?;
-    history::check(&world, &snapshots).await
+    history::check(&world, &snapshots).await?;
+    history::extend(&world).await
 }

@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 async fn generate(dir: &Path) -> Result<Comparison> {
     fs::create_dir(dir)?;
     let storage = icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let (before, after) =
         fixture::surveys(&world, common::LAYER, common::LEVEL, &common::grid()?).await?;
@@ -81,7 +81,7 @@ mod tests {
     #[tokio::test]
     async fn compare_primary_cells_in_both_directions() -> Result<()> {
         let storage = icechunk::new_in_memory_storage().await?;
-        let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+        let repo = Repository::create(storage).execute().await?;
         let world = World::create(repo).await?;
         let (before, after) =
             fixture::surveys(&world, common::LAYER, common::LEVEL, &common::grid()?).await?;
@@ -155,7 +155,7 @@ mod tests {
         }
         // Even a later write inside the analysis window cannot move the saved pair.
         let storage = icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?;
-        let repo = Repository::open(None, storage, Default::default()).await?;
+        let repo = Repository::open(storage).execute().await?;
         let world = World::open(repo).await?;
         let window =
             grid62::Window::new(grid62::Zone::new(32)?, common::LEVEL, 939_976, 73_387, 1, 1)?;

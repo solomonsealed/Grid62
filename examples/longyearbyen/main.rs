@@ -55,14 +55,14 @@ async fn main() -> Result<()> {
     let output = Path::new(output);
     fs::create_dir(output)?;
     let storage = icechunk::new_local_filesystem_storage(&output.join("icechunk")).await?;
-    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    let repo = Repository::create(storage.clone()).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer(LAYER, LEVEL, "m").await?;
     let before = world.write_geotiff(LAYER, LEVEL, &mut first).await?;
     let after = world.write_geotiff(LAYER, LEVEL, &mut second).await?;
     drop(world);
 
-    let world = World::open(Repository::open(None, storage, Default::default()).await?).await?;
+    let world = World::open(Repository::open(storage).execute().await?).await?;
     let window = site()?;
     let a = world.read_at(&before, LAYER, window).await?;
     let b = world.read_at(&after, LAYER, window).await?;

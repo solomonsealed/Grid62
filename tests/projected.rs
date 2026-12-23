@@ -6,7 +6,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn survey(cells: &[(u8, usize, usize, f32)]) -> Result<World> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", Km1, "m").await?;
     let mut patches = Vec::new();

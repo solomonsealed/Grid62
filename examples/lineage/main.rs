@@ -96,8 +96,7 @@ struct Mosaic {
 impl Mosaic {
     async fn new() -> Result<Self> {
         let storage = icechunk::new_in_memory_storage().await?;
-        let repo =
-            icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+        let repo = icechunk::Repository::create(storage).execute().await?;
         let world = World::create(repo).await?;
         world.create_layer(HEIGHT, LEVEL, "m").await?;
         world

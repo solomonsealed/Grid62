@@ -18,7 +18,7 @@ const RENDERER: &str = "native-grey-v1";
 
 async fn fixture() -> Result<(World, SnapshotId, SnapshotId)> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer(LAYER, NATIVE, "m").await?;
 

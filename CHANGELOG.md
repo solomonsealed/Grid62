@@ -51,7 +51,7 @@
 - The error for a rejected GeoTIFF says what was found and, if GDAL can convert
   the file, gives the command. `GeoTiffInfo::read` also describes 64-bit files.
 - An application can
-  [choose a newer Icechunk release](docs/guide.md#use-a-newer-icechunk-release)
+  [choose a newer Icechunk release](https://github.com/solomonsealed/Grid62/blob/v0.1.3/docs/guide.md#use-a-newer-icechunk-release)
   by turning off Grid62's default features.
 
 ### Command line tool

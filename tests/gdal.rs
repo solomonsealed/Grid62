@@ -327,7 +327,7 @@ async fn convert(dir: &Path, input: &Input, command: &str) -> Result<()> {
     }
 
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M10, "m").await?;
     world.write_geotiff("height", M10, &mut survey).await?;

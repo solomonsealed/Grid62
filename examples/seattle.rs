@@ -5,7 +5,7 @@ use grid62::{Level, Window, World, icechunk};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("elevation", Level::M1, "m").await?;
 

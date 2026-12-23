@@ -312,7 +312,7 @@ mod tests {
 
     // One version creates the layer together with the chunk of cell 2000.
     async fn create(storage: Arc<dyn Storage + Send + Sync>, format: SpecVersionBin) -> World {
-        let repo = Repository::create(None, storage, Default::default(), Some(format), true);
+        let repo = Repository::create(storage).spec_version(format).execute();
         let world = World::create(repo.await.unwrap()).await.unwrap();
         let store = world.writer().await.unwrap();
         let layer = create_layer(&store, LAYER, M100, "m", DataType::Float32);

@@ -494,7 +494,7 @@ mod tests {
         use tokio::sync::RwLock;
 
         let storage = icechunk::new_in_memory_storage().await?;
-        let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+        let repo = Repository::create(storage).execute().await?;
         let world = World::create(repo).await?;
         world.create_layer("height", Level::M10, "m").await?;
         let session = world.repository().writable_session("main").await?;
@@ -520,7 +520,7 @@ mod tests {
     #[tokio::test]
     async fn import_rechecks_the_writer_after_main_moves() -> Result<()> {
         let store = icechunk::new_in_memory_storage().await?;
-        let repo = Repository::create(None, store, Default::default(), None, true).await?;
+        let repo = Repository::create(store).execute().await?;
         let world = World::create(repo).await?;
         let expected = world.create_layer("height", Level::M10, "m").await?;
         check_expected(&expected, &world.latest().await?)?;

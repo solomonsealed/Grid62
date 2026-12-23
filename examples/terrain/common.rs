@@ -70,7 +70,7 @@ pub async fn read(dir: &Path) -> Result<Comparison> {
         return Err("missing survey repository".into());
     }
     let storage = icechunk::new_local_filesystem_storage(&path).await?;
-    let repo = Repository::open(None, storage, Default::default()).await?;
+    let repo = Repository::open(storage).execute().await?;
     let world = World::open(repo).await?;
     let comparison = Comparison::between(&world, before, after).await?;
     if meta != comparison.metadata() {

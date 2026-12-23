@@ -78,7 +78,7 @@ type TestResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn world() -> TestResult<World> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = Repository::create(storage).execute().await?;
     Ok(World::create(repo).await?)
 }
 

@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn new_world() -> Result<(World, Arc<dyn Storage + Send + Sync>)> {
     let storage = new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    let repo = Repository::create(storage.clone()).execute().await?;
     Ok((World::create(repo).await?, storage))
 }
 
@@ -202,7 +202,7 @@ async fn partial_writes_preserve_neighbors_and_old_snapshots() -> Result<()> {
     let after = world.write("ground", middle, &[21., 22., 23., 24.]).await?;
     drop(world);
 
-    let repo = Repository::open(None, storage, Default::default()).await?;
+    let repo = Repository::open(storage).execute().await?;
     let reopened = World::open(repo).await?;
     assert_eq!(reopened.latest().await?, after);
     assert_eq!(reopened.read_at(&before, "ground", area).await?, original);
@@ -279,7 +279,7 @@ async fn invalid_requests_leave_the_repository_unchanged() -> Result<()> {
     ));
     assert!(world.read("ground", area).await?.iter().all(|v| v.is_nan()));
 
-    let existing = Repository::open(None, storage, Default::default()).await?;
+    let existing = Repository::open(storage).execute().await?;
     assert!(matches!(
         World::create(existing).await,
         Err(Error::NotEmpty)
@@ -291,7 +291,7 @@ async fn invalid_requests_leave_the_repository_unchanged() -> Result<()> {
 #[tokio::test]
 async fn a_foreign_zarr_root_is_never_adopted_or_overwritten() -> Result<()> {
     let storage = new_in_memory_storage().await?;
-    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    let repo = Repository::create(storage.clone()).execute().await?;
     let mut session = repo.writable_session("main").await?;
     let root = r#"{"zarr_format":3,"node_type":"group","attributes":{"utm:grid":{"version":99}}}"#;
     session
@@ -300,12 +300,12 @@ async fn a_foreign_zarr_root_is_never_adopted_or_overwritten() -> Result<()> {
     let original = session.commit("Foreign grid").execute().await?;
     assert!(World::open(repo).await.is_err());
 
-    let existing = Repository::open(None, storage.clone(), Default::default()).await?;
+    let existing = Repository::open(storage.clone()).execute().await?;
     assert!(matches!(
         World::create(existing).await,
         Err(Error::NotEmpty)
     ));
-    let check = Repository::open(None, storage, Default::default()).await?;
+    let check = Repository::open(storage).execute().await?;
     assert_eq!(check.lookup_branch("main").await?, original);
     Ok(())
 }

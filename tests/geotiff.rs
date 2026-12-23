@@ -117,7 +117,7 @@ async fn import_both_zone_copies_and_skip_missing_pixels() -> Result<()> {
     let raster = GeoTiff::read(file.clone())?;
     let mut reader = GeoTiffReader::new(file, 8)?;
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
     let pair = Window::new(Zone::new(33)?, M100, 27447, 2326, 1, 2)?;
@@ -168,7 +168,7 @@ async fn import_both_zone_copies_and_skip_missing_pixels() -> Result<()> {
 #[tokio::test]
 async fn replacement_reports_lost_and_regained_coverage_in_both_zones() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
 
@@ -234,7 +234,7 @@ async fn replacement_reports_lost_and_regained_coverage_in_both_zones() -> Resul
 #[tokio::test]
 async fn replacement_excludes_centres_on_the_south_edge() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
     let pair = Window::new(Zone::new(32)?, M100, 27446, 5672, 2, 1)?;
@@ -399,7 +399,7 @@ async fn large_input_and_projected_extent_use_tiled_reads() -> Result<()> {
     assert_eq!(pixels, [253., 126., 254., 127., 127., 0.]);
 
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     // At one metre the bounds exceed 2²⁸ candidates. Stop at layer lookup
     // to test planning without actually visiting billions of cells.
@@ -415,7 +415,7 @@ async fn unreadable_tile_in_second_zone_cannot_publish_the_first() -> Result<()>
     // Tile 2 starts at 12.10°E, beyond zone 32's overlap at this latitude.
     let file = tiled(144, 8, 1. / 512., true)?;
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
     let left = Window::new(Zone::new(32)?, M100, 27447, 5672, 1, 1)?;
@@ -547,7 +547,7 @@ fn projected_envelopes_follow_curved_edges_and_wrap_the_date_line() -> Result<()
 #[tokio::test]
 async fn projected_partial_tiles_fill_overlap_and_southern_storage() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
     let before = world.latest().await?;
@@ -619,7 +619,7 @@ async fn compare_with_geographic_sampling(
     policy: NoDataPolicy,
 ) -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     let tagged = numbered(epsg, origin, shape, Some("-9999"))?;
     let mut reader = GeoTiffReader::new(tagged.clone(), 1 << 20)?;
@@ -802,7 +802,7 @@ fn nodata_past_the_float32_range_matches_its_largest_value_and_infinity() -> Res
 #[tokio::test]
 async fn ambiguous_nodata_cannot_clear_an_existing_observation() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
-    let repo = icechunk::Repository::create(None, storage, Default::default(), None, true).await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("height", M100, "m").await?;
     let cell = Window::new(Zone::new(32)?, M100, 27447, 5672, 1, 1)?;

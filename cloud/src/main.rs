@@ -59,7 +59,7 @@ async fn main() -> Result<()> {
     )?;
 
     // The final true asks Icechunk to refuse a nonempty prefix.
-    let repo = Repository::create(None, storage.clone(), Default::default(), None, true).await?;
+    let repo = Repository::create(storage.clone()).execute().await?;
     let world = World::create(repo).await?;
     world.create_layer("elevation", Level::Km1, "m").await?;
     let cell = Window::new(Zone::new(10)?, Level::Km1, 4120, 452, 1, 1)?;
@@ -67,7 +67,7 @@ async fn main() -> Result<()> {
     drop(world);
 
     // Open a fresh repository handle and correct the same cell on main.
-    let repo = Repository::open(None, storage, Default::default()).await?;
+    let repo = Repository::open(storage).execute().await?;
     let world = World::open(repo).await?;
     assert_eq!(world.latest().await?, original);
     let edited = world.write("elevation", cell, &[42.5]).await?;

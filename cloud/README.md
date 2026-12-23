@@ -5,7 +5,7 @@ The [Rust example](src/main.rs) creates an Icechunk repository, writes a
 the sample to 42.5 m and verifies both values. The two printed snapshot IDs
 identify the original survey and the edit.
 
-This unpublished package enables Icechunk 2.2.2's `s3` feature for the AWS
+This unpublished package enables Icechunk's `s3` feature for the AWS
 SDK backend. Cargo combines it with the features used by Grid62. The root
 crate and its usual examples keep their existing dependencies.
 
