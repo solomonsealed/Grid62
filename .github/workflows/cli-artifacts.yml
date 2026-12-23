@@ -57,6 +57,15 @@ jobs:
             echo "https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
             rustc +stable -vV
           } > BUILD.txt
+      - name: Save from eight programs at once
+        run: |
+          repo="$RUNNER_TEMP/saves"
+          "dist/$BIN" init "$repo"
+          for i in {1..8}; do
+            "dist/$BIN" create-layer "$repo" "layer$i" 1km m &
+          done
+          wait
+          "dist/$BIN" inspect "$repo" | jq -e '.layers | length == 8'
       - name: Checksum every file
         working-directory: dist
         run: |
