@@ -1,5 +1,6 @@
 //! Trace one point through published Grid62 snapshots. See README.md for the manifest.
 
+#[path = "../../cli/src/history/mod.rs"]
 mod reader;
 
 use std::path::Path;

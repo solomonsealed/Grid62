@@ -5,7 +5,7 @@ mod common;
 
 use std::{env, io::Write, path::Path};
 
-#[path = "../../shared/comparison/totals.rs"]
+#[path = "../../cli/src/comparison/totals.rs"]
 mod totals;
 use totals::integrate;
 

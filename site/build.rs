@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "site/style.css",
         "docs/sierra.jpg",
         "docs/zones.svg",
-        "shared/comparison/change.svg",
+        "cli/src/comparison/change.svg",
         "LICENSE",
         "NOTICE",
     ] {

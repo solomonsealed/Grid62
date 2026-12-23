@@ -5,7 +5,7 @@ The pad crosses the boundary between UTM zones 32 and 33. To compare two
 surveys, take the **later height minus the earlier height** at each output
 centre. The same location can have a stored copy in both zones.
 
-![Elevation differences and survey coverage on a 10 m grid](../../shared/comparison/change.svg)
+![Elevation differences and survey coverage on a 10 m grid](../../cli/src/comparison/change.svg)
 
 ## Make the comparison
 
@@ -39,11 +39,11 @@ The 32 × 20 grid covers 320 × 200 projected metres. Both surveys measured
 21 newly observed cells, 15 lost observations and 13 gaps common to both
 surveys. The smallest and largest changes are −2 m and +2 m.
 
-The [fixture](../../shared/comparison/fixture.rs) samples each zone
+The [fixture](../../cli/src/comparison/fixture.rs) samples each zone
 independently, including overlap. It explicitly clears lost observations
 with NaN. A patch that skips a missing sample would leave a previous height
 in place. The CLI and the [example reader](common.rs) use the same
-[sampler](../../shared/comparison/sample.rs). It builds one `MosaicPlan`
+[sampler](../../cli/src/comparison/sample.rs). It builds one `MosaicPlan`
 for both snapshots on an EPSG:32632 grid whose northwest corner is
 (833820, 300) m. Each output centre takes its nearest native value in the
 primary zone. For example, two adjacent centres at 833975 and 833985 m
