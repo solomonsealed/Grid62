@@ -99,11 +99,13 @@ the chunks in the requested window.
 A save may land on a newer snapshot than the one it started from if the
 snapshots in between touched neither its chunks nor its metadata. In a local
 folder, a writer holds an exclusive lock on the empty file `grid62.lock`, next
-to Icechunk's files, while it commits. Other writers should do the same.
+to Icechunk's files, while it commits. It locks with `flock` on Unix and
+`LockFileEx` on Windows, and never deletes the file. Other writers should do
+the same.
 
 Each save stores a random string as the property `grid62_save_id` of its
-snapshot. If the answer to a request gets lost, the writer finds its own save
-by it. Readers can ignore it.
+snapshot. By it, a writer recognizes its own save if the answer to a request
+got lost. Readers can ignore it.
 
 ## Computing an overview
 

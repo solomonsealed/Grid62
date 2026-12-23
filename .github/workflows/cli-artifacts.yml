@@ -62,10 +62,7 @@ jobs:
           for round in {1..10}; do
             repo="$RUNNER_TEMP/saves$round"
             "dist/$BIN" init "$repo"
-            for i in {1..8}; do
-              "dist/$BIN" create-layer "$repo" "layer$i" 1km m &
-            done
-            wait
+            seq 8 | xargs -P 8 -I{} "dist/$BIN" create-layer "$repo" "layer{}" 1km m
             "dist/$BIN" inspect "$repo" | jq -e '.layers | length == 8'
           done
       - name: Checksum every file

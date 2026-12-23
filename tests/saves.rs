@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     env, fs,
     path::{Path, PathBuf},
+    pin::pin,
     process::{Command, Stdio},
     sync::Arc,
     time::Duration,
@@ -24,7 +25,7 @@ use icechunk::{
     repository::VersionInfo,
     storage::latency::LatencyStorage,
 };
-use tokio::sync::RwLock;
+use tokio::{runtime::Builder, sync::RwLock};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Backend = Arc<dyn Storage + Send + Sync>;
@@ -130,6 +131,44 @@ async fn a_committed_session_keeps_other_chunks_and_refuses_the_same_one() -> Re
 
     let idle = session(&world).await?;
     assert_eq!(world.commit(&idle, "Nothing").await?, merged);
+    Ok(())
+}
+
+// Icechunk alone would save both and hide one of them.
+#[tokio::test]
+async fn a_session_that_moved_or_replaced_a_group_is_not_merged() -> Result<()> {
+    let group = |n| format!(r#"{{"zarr_format":3,"node_type":"group","attributes":{{"n":{n}}}}}"#);
+    for moved in [true, false] {
+        let world = create(new_in_memory_storage().await?).await?;
+        let first = session(&world).await?;
+        first.set("old/zarr.json", group(1).into()).await?;
+        world.commit(&first, "First").await?;
+
+        let (path, store) = if moved {
+            let mut mover = world.repository().rearrange_session("main").await?;
+            let [from, to] = ["/old", "/new"].map(|p| format::Path::try_from(p).unwrap());
+            mover.move_node(from, to).await?;
+            let store = Store::from_session(Arc::new(RwLock::new(mover))).await;
+            ("new", store)
+        } else {
+            let store = session(&world).await?;
+            store.delete_dir("old").await?;
+            store.set("old/zarr.json", group(2).into()).await?;
+            ("old", store)
+        };
+        let key = format!("{path}/zarr.json");
+        let other = session(&world).await?;
+        other.delete_dir(path).await?;
+        other.set(&key, group(3).into()).await?;
+        let newer = world.commit(&other, "Other").await?;
+
+        let error = world.commit(&store, "Too late").await.unwrap_err();
+        assert!(error.is_conflict());
+        assert_eq!(world.latest().await?, newer);
+        let latest = session(&world).await?;
+        let seen = latest.get(&key, &format::ByteRange::ALL).await?;
+        assert_eq!(seen, group(3));
+    }
     Ok(())
 }
 
@@ -287,6 +326,53 @@ async fn a_paused_save_does_not_block_others_in_a_local_folder() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_save_dropped_while_it_waits_saves_nothing() -> Result<()> {
+    let folder = env::temp_dir().join(format!("grid62-dropped-{}", std::process::id()));
+    let world = create(local(&folder).await?).await?;
+    // Another program saves for a while.
+    let other = fs::File::open(folder.join("grid62.lock"))?;
+    other.lock()?;
+    let save = world.write(LAYER, cell(0, 0), &[1.]);
+    let save = tokio::time::timeout(Duration::from_millis(300), save);
+    assert!(save.await.is_err());
+    drop(other);
+    world.write(LAYER, cell(0, 1), &[2.]).await?;
+    assert!(world.read(LAYER, cell(0, 0)).await?[0].is_nan());
+    fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+// A program without async code of its own can leave its runtime idle.
+#[test]
+fn a_save_goes_on_after_its_runtime_stops() -> Result<()> {
+    let folder = env::temp_dir().join(format!("grid62-idle-{}", std::process::id()));
+    let new = || Builder::new_current_thread().enable_all().build();
+    let (idle, other) = (new()?, new()?);
+    let world = other.block_on(async { create(local(&folder).await?).await })?;
+    let lock = fs::File::open(folder.join("grid62.lock"))?;
+    idle.block_on(async {
+        let world = open(&local(&folder).await?, 50).await?;
+        let mut save = pin!(world.write(LAYER, cell(0, 0), &[1.]));
+        // Give the save up in the middle, while it holds the lock.
+        while lock.try_lock().is_ok() {
+            lock.unlock()?;
+            let step = tokio::time::timeout(Duration::from_millis(5), &mut save);
+            assert!(step.await.is_err());
+        }
+        let step = tokio::time::timeout(Duration::from_millis(100), &mut save);
+        assert!(step.await.is_err());
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    other.block_on(async {
+        let save = world.write(LAYER, cell(0, 1), &[2.]);
+        tokio::time::timeout(Duration::from_secs(60), save).await??;
+        assert_eq!(world.read(LAYER, cell(0, 0)).await?, [1.]);
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    })
+}
+
 const FOLDER: &str = "GRID62_TEST_FOLDER";
 const WRITER: &str = "GRID62_TEST_WRITER";
 const SAVES: usize = 12;
@@ -303,6 +389,8 @@ async fn writer_program() -> Result<()> {
     let writer: usize = env::var(WRITER)?.parse()?;
     let repo = Repository::open(None, local(&folder).await?, Default::default()).await?;
     let world = Arc::new(World::open(repo).await?);
+    // The path of the repository is relative, but only for opening it.
+    env::set_current_dir("/")?;
     // Two tasks per program. One shares a chunk with all other programs.
     let runs = [cell(0, writer), cell(0, (writer + 1) * 1000)].map(|window| {
         let world = world.clone();
@@ -322,13 +410,14 @@ async fn writer_program() -> Result<()> {
 #[tokio::test]
 async fn programs_take_turns_in_a_local_folder() -> Result<()> {
     let name = format!("grid62-saves-{}", std::process::id());
-    let folder = env::temp_dir().join(name);
+    let folder = env::temp_dir().join(&name);
     let world = create(local(&folder).await?).await?;
     let programs = (0..4)
         .map(|writer| {
             Command::new(env::current_exe()?)
                 .args(["--exact", "writer_program", "--ignored", "--nocapture"])
-                .env(FOLDER, &folder)
+                .current_dir(env::temp_dir())
+                .env(FOLDER, &name)
                 .env(WRITER, writer.to_string())
                 .stdout(Stdio::piped())
                 .spawn()

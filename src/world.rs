@@ -13,13 +13,13 @@ use tokio::sync::RwLock;
 
 use crate::{
     DataType, Error, LayerInfo, Level, Result, SnapshotId, Window, chunks,
-    commit::{TRIES, commit_alone, commit_merged},
+    commit::{Shared, TRIES, commit_alone, commit_merged},
     metadata,
 };
 
 /// A versioned grid on the `main` branch of an Icechunk repository.
 #[derive(Debug)]
-pub struct World(pub(crate) Arc<Repository>);
+pub struct World(pub(crate) Arc<Shared>);
 
 /// One rectangular replacement in a batch of edits.
 #[derive(Debug, Clone, Copy)]
@@ -46,26 +46,26 @@ impl World {
         }
         let store = store(session).await;
         metadata::initialize(&store).await?;
-        let repository = Arc::new(repository);
-        commit_alone(&repository, &store, "Initialize Grid62").await?;
-        Ok(Self(repository))
+        let world = Self(Shared::new(repository));
+        commit_alone(&world.0, &store, "Initialize Grid62").await?;
+        Ok(world)
     }
 
     /// Open a Grid62 repository without making any changes.
     pub async fn open(repository: Repository) -> Result<Self> {
-        let world = Self(Arc::new(repository));
+        let world = Self(Shared::new(repository));
         world.reader(&world.latest().await?).await?;
         Ok(world)
     }
 
     /// Access the underlying Icechunk repository, for example to tag a snapshot.
     pub fn repository(&self) -> &Repository {
-        &self.0
+        &self.0.repository
     }
 
     /// Resolve `main` to an immutable snapshot ID.
     pub async fn latest(&self) -> Result<SnapshotId> {
-        Ok(self.0.lookup_branch("main").await?)
+        Ok(self.repository().lookup_branch("main").await?)
     }
 
     /// Create a sparse float32 layer in all zones. Use `"1"` for dimensionless data.
@@ -204,9 +204,15 @@ impl World {
     /// Changes that other programs saved since the session was opened are kept
     /// if they touch other chunks and other Zarr metadata. If not, nothing is
     /// saved and [`Error::is_conflict`] is true for the error. Open a new
-    /// session then and repeat the edit. A change to a chunk that you only
-    /// read goes unnoticed. Without changes, this returns the session's base
-    /// snapshot.
+    /// session then and repeat the edit. The same goes for any other save if
+    /// the session moved or replaced a group or an array. A change to a chunk
+    /// that you only read goes unnoticed. Without changes, this returns the
+    /// session's base snapshot.
+    ///
+    /// After another error, such as a lost connection, the save may still have
+    /// worked. Look for it in the history, and do not commit the same session
+    /// again. If you drop the future during the commit, the save can still
+    /// finish.
     ///
     /// Prefer this to Icechunk's own commit. In a local folder, Icechunk can
     /// silently lose one of two simultaneous commits. Grid62 locks the folder.
@@ -276,14 +282,14 @@ impl World {
 
     pub(crate) async fn reader(&self, id: &SnapshotId) -> Result<Store> {
         let session = self
-            .0
+            .repository()
             .readonly_session(&VersionInfo::SnapshotId(id.clone()))
             .await?;
         checked_store(session).await
     }
 
     pub(crate) async fn writer(&self) -> Result<Store> {
-        let session = self.0.writable_session("main").await?;
+        let session = self.repository().writable_session("main").await?;
         checked_store(session).await
     }
 }

@@ -2,12 +2,12 @@
 
 use std::{ops::Range, sync::Arc};
 
-use icechunk::{Repository, Store};
+use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
     Error, GridError, Level, Result, SnapshotId, Window, World, Zone, chunks,
-    commit::commit_alone,
+    commit::{Shared, commit_alone},
     grid::{longitude_span, wrap},
     metadata,
 };
@@ -40,11 +40,11 @@ impl<F: FnMut(f64, f64) -> Option<f32>> Source for F {
 /// A single geographic import pinned to a writable Icechunk session.
 ///
 /// Compare [`Self::base`] with the snapshot you inspected before writing.
-/// Dropping the import publishes nothing. If anything else was saved since,
-/// the import saves nothing and [`Error::is_conflict`] is true for the error.
-/// A no-op returns the original base.
+/// Dropping the import before its commit begins publishes nothing. If anything
+/// else was saved since, the import saves nothing and [`Error::is_conflict`]
+/// is true for the error. A no-op returns the original base.
 pub struct Import {
-    repository: Arc<Repository>,
+    shared: Arc<Shared>,
     store: Store,
     base: SnapshotId,
 }
@@ -70,7 +70,7 @@ impl World {
         let store = self.writer().await?;
         let base = store.session().read().await.snapshot_id().clone();
         Ok(Import {
-            repository: self.0.clone(),
+            shared: self.0.clone(),
             store,
             base,
         })
@@ -131,7 +131,7 @@ impl Import {
         source: impl Source,
     ) -> Result<SnapshotId> {
         stage_samples(&self.store, layer, bounds, level, limit, source).await?;
-        commit_alone(&self.repository, &self.store, &message(layer)).await
+        commit_alone(&self.shared, &self.store, &message(layer)).await
     }
 }
 

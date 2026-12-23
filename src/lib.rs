@@ -139,6 +139,9 @@ pub enum Error {
     /// A chunk could not be encoded or decoded.
     #[error("chunk codec error: {0}")]
     Codec(#[from] std::io::Error),
+    /// The folder of a local repository could not be locked for a save.
+    #[error("cannot lock grid62.lock in the repository: {0}")]
+    Lock(std::io::Error),
     /// The grid address is invalid.
     #[error(transparent)]
     Grid(#[from] GridError),
