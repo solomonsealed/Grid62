@@ -1,10 +1,10 @@
 //! Compare synthetic elevation surveys on a projected grid across 12°E.
 
 mod common;
-#[path = "../../shared/comparison/fixture.rs"]
+#[path = "../../cli/src/comparison/fixture.rs"]
 mod fixture;
 mod map;
-#[path = "../../shared/comparison/raster.rs"]
+#[path = "../../cli/src/comparison/raster.rs"]
 mod raster;
 
 use std::{env, fs, path::Path};
@@ -115,7 +115,7 @@ mod tests {
         }
         assert_eq!(
             map::render(&forward),
-            include_str!("../../shared/comparison/change.svg")
+            include_str!("../../cli/src/comparison/change.svg")
         );
         Ok(())
     }

@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-#[path = "../../shared/comparison/regions.rs"]
+#[path = "../../cli/src/comparison/regions.rs"]
 mod regions;
 use regions::export;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
