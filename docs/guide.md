@@ -100,7 +100,11 @@ still read and update them. Your code needs these changes:
 - `World::tile_rgba_at` is gone. Sample `&tile.grid()?` with `View::sample` and
   copy `render` from the [XYZ example](../examples/xyz.rs) to colour the cells.
 
-If your `Cargo.toml` names Icechunk, change its version to 2.6 as well.
+- Add a `_` arm where you `match` a `Reduction` or a `NoDataPolicy`. Later
+  releases can add more of them. `Reduction::name` returns `"mean"` or `"mode"`.
+
+If your `Cargo.toml` names Icechunk, change its version to 2.6 as well. The
+feature `icechunk-2-2` is now called `icechunk-2-6`.
 
 ### Publish rasters and application data together
 
