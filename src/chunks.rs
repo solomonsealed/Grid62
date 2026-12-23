@@ -9,7 +9,7 @@ use icechunk::{
     store::{KeyNotFoundError, StoreErrorKind},
 };
 
-use crate::{DataType, Error, Patch, Result, Window, metadata::ArrayPath};
+use crate::{DataType, Error, Patch, Result, Window, metadata::ArrayPath, task::run};
 
 pub(crate) const SIDE: usize = Window::CHUNK_SIDE;
 const CELLS: usize = SIDE * SIDE;
@@ -94,18 +94,22 @@ impl Chunk {
     // Compressed bytes, or None for a chunk that is absent from the snapshot.
     async fn fetch(&self, store: &Store) -> Result<Option<impl Deref<Target = [u8]> + use<>>> {
         count!(loads);
-        match store.get(&self.key, &ByteRange::ALL).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e)
-                if matches!(
-                    e.kind,
-                    StoreErrorKind::NotFound(KeyNotFoundError::ChunkNotFound { .. })
-                ) =>
-            {
-                Ok(None)
+        let (store, key) = (store.clone(), self.key.clone());
+        run(async move {
+            match store.get(&key, &ByteRange::ALL).await {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(e)
+                    if matches!(
+                        e.kind,
+                        StoreErrorKind::NotFound(KeyNotFoundError::ChunkNotFound { .. })
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e.into()),
             }
-            Err(e) => Err(e.into()),
-        }
+        })
+        .await
     }
 
     fn decode(&self, encoded: &[u8]) -> Result<Vec<u8>> {

@@ -39,6 +39,7 @@ mod grid;
 mod metadata;
 mod overview;
 mod pyramid;
+mod task;
 mod world;
 mod write_from;
 mod xyz;
