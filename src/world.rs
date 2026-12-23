@@ -15,6 +15,7 @@ use crate::{
     DataType, Error, LayerInfo, Level, Result, SnapshotId, Window, chunks,
     commit::{Shared, TRIES, commit_alone, commit_merged},
     metadata,
+    task::run,
 };
 
 /// A versioned grid on the `main` branch of an Icechunk repository.
@@ -281,11 +282,9 @@ impl World {
     }
 
     pub(crate) async fn reader(&self, id: &SnapshotId) -> Result<Store> {
-        let session = self
-            .repository()
-            .readonly_session(&VersionInfo::SnapshotId(id.clone()))
-            .await?;
-        checked_store(session).await
+        let (shared, version) = (self.0.clone(), VersionInfo::SnapshotId(id.clone()));
+        let session = run(async move { Ok(shared.repository.readonly_session(&version).await?) });
+        checked_store(session.await?).await
     }
 
     pub(crate) async fn writer(&self) -> Result<Store> {

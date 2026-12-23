@@ -7,6 +7,7 @@ use crate::{
     Error, Result, SnapshotId, Window, World, Zone, chunks,
     metadata::{self, Layer},
     pyramid::{take_native_chunks, tile},
+    task::run,
 };
 
 /// A change in one native cell of the requested zone.
@@ -68,25 +69,27 @@ impl World {
             return Ok(Vec::new());
         }
 
-        let repo = self.repository();
+        let (shared, start) = (self.0.clone(), before.clone());
         let end = VersionInfo::SnapshotId(after.clone());
-        // Icechunk can skip a missing transaction log for a pruned ancestor.
-        // Refuse a potentially incomplete footprint.
-        let mut ancestors = std::pin::pin!(repo.ancestry(&end).await?);
-        while let Some(snap) = ancestors.try_next().await? {
-            if !snap.pruned_ancestor_tx_logs.is_empty() {
-                return Err(Error::Incompatible(format!(
-                    "pruned history at {}",
-                    snap.id
-                )));
+        let mut diff = run(async move {
+            // Icechunk can skip a missing transaction log for a pruned ancestor.
+            // Refuse a potentially incomplete footprint.
+            let mut ancestors = std::pin::pin!(shared.repository.ancestry(&end).await?);
+            while let Some(snap) = ancestors.try_next().await? {
+                if !snap.pruned_ancestor_tx_logs.is_empty() {
+                    return Err(Error::Incompatible(format!(
+                        "pruned history at {}",
+                        snap.id
+                    )));
+                }
+                if snap.parent_id.as_ref() == Some(&start) {
+                    break;
+                }
             }
-            if snap.parent_id.as_ref() == Some(before) {
-                break;
-            }
-        }
-        let mut diff = repo
-            .diff(&VersionInfo::SnapshotId(before.clone()), &end)
-            .await?;
+            let start = VersionInfo::SnapshotId(start);
+            Ok(shared.repository.diff(&start, &end).await?)
+        })
+        .await?;
         let mut windows = Vec::new();
         for (id, coords) in take_native_chunks(&mut diff, &info)? {
             let zone = Zone::new(id)?;

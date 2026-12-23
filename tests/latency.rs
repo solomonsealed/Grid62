@@ -1,13 +1,21 @@
 //! Count rounds of storage requests with simulated latency and a paused clock.
 
-use std::{sync::Arc, time::Duration};
+use std::{pin::pin, sync::Arc, time::Duration};
 
-use grid62::{DataType, Error, Level, MosaicGrid, SnapshotId, Window, World, Zone};
+use grid62::{
+    DataType, Error, Level, MosaicGrid, Reduction::Mean, SnapshotId, Window, World, Zone,
+};
 use icechunk::{
-    Repository, RepositoryConfig, Storage, Store, new_in_memory_storage,
+    Repository, RepositoryConfig, Storage, Store,
+    config::{ManifestConfig, ManifestPreloadConfig},
+    format::format_constants::SpecVersionBin,
+    new_in_memory_storage,
     storage::latency::LatencyStorage,
 };
-use tokio::{sync::RwLock, time::Instant};
+use tokio::{
+    sync::RwLock,
+    time::{Instant, timeout},
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Backend = Arc<dyn Storage + Send + Sync>;
@@ -21,20 +29,34 @@ fn code(chunk: usize) -> f32 {
     chunk as f32 + 1.
 }
 
-// One row of cells across 40 chunks. The seventh was never written.
-async fn survey() -> Result<(Backend, SnapshotId)> {
+async fn create(format: SpecVersionBin) -> Result<(Backend, World)> {
     let backend = new_in_memory_storage().await?;
     // These payloads are small enough to live inside a manifest by default.
-    // Keep them as separate objects so that reading one costs a request.
+    // Keep them as separate objects so that reading one costs a request. Load
+    // nothing ahead, since a task of Icechunk's own would do that.
+    let preload = ManifestPreloadConfig {
+        max_total_refs: Some(0),
+        ..Default::default()
+    };
     let config = RepositoryConfig {
         inline_chunk_threshold_bytes: Some(0),
+        manifest: Some(ManifestConfig {
+            preload: Some(preload),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let repo = Repository::create(backend.clone())
         .config(config)
+        .spec_version(format)
         .execute()
         .await?;
-    let world = World::create(repo).await?;
+    Ok((backend, World::create(repo).await?))
+}
+
+// One row of cells across 40 chunks. The seventh was never written.
+async fn survey() -> Result<(Backend, SnapshotId)> {
+    let (backend, world) = create(SpecVersionBin::V2).await?;
     world
         .create_layer_with_type(LAYER, Level::M1, "1", DataType::UInt8)
         .await?;
@@ -167,5 +189,48 @@ async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
     check(&read.await??, 1000);
     check(&mosaic.await??, 1);
     check(&planned.await??, 1);
+    Ok(())
+}
+
+// None of these calls saves anything, since the values are already stored and
+// the overviews are up to date.
+async fn run(world: &World, call: usize, [first, last]: &[SnapshotId; 2]) -> Result<()> {
+    let cell = Window::new(Zone::new(32)?, Level::M500, 0, 0, 1, 1)?;
+    match call {
+        0 => assert_eq!(world.read(LAYER, cell).await?, [1.]),
+        1 => assert_eq!(world.write(LAYER, cell, &[1.]).await?, *last),
+        2 => assert_eq!(world.refresh_overviews(LAYER, Mean).await?, *last),
+        3 => assert_eq!(world.changed_windows(first, last, LAYER).await?.len(), 1),
+        _ => assert_eq!(world.stored_chunks_at(last, LAYER, cell).await?, [[0, 0]]),
+    }
+    Ok(())
+}
+
+// A loop over buffered reads pauses them while it waits for anything else.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_is_not_polled_holds_up_no_other() -> Result<()> {
+    for format in [SpecVersionBin::V1, SpecVersionBin::V2] {
+        let (backend, world) = create(format).await?;
+        let first = world.create_layer(LAYER, Level::M500, "m").await?;
+        let cell = Window::new(Zone::new(32)?, Level::M500, 0, 0, 1, 1)?;
+        world.write(LAYER, cell, &[1.]).await?;
+        world.rebuild_overviews(LAYER, Mean).await?;
+        // The refresh compares with this version and finds the layer unchanged.
+        let versions = [first, world.create_layer("other", Level::M500, "m").await?];
+        for call in 0..5 {
+            for round in 0.. {
+                let world = remote(&backend).await?;
+                let mut paused = pin!(run(&world, call, &versions));
+                // Stop polling in the middle of this round of requests.
+                let half = ROUND * round + ROUND / 2;
+                if let Ok(end) = timeout(half, paused.as_mut()).await {
+                    end?;
+                    assert!(round > 0);
+                    break;
+                }
+                timeout(ROUND * 100, run(&world, call, &versions)).await??;
+            }
+        }
+    }
     Ok(())
 }

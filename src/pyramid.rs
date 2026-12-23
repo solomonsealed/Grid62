@@ -10,6 +10,7 @@ use crate::{
     chunks::{self, SIDE},
     commit::history_changed,
     metadata::{self, ArrayPath, Layer},
+    task::run,
 };
 
 type Coordinates = BTreeSet<(usize, usize)>;
@@ -179,27 +180,26 @@ impl World {
         previous: &SnapshotId,
         source: &SnapshotId,
     ) -> Result<Option<Changes>> {
-        let repo = self.repository();
-        let head = VersionInfo::SnapshotId(source.clone());
-        let mut ancestors = std::pin::pin!(repo.ancestry(&head).await?);
-        let message = build_message(layer, previous);
-        let mut build = None;
-        loop {
-            let Some(snap) = ancestors.try_next().await? else {
-                return Ok(None);
-            };
-            if snap.id == *previous {
-                break;
+        let (shared, message) = (self.0.clone(), build_message(layer, previous));
+        let (start, head) = (previous.clone(), VersionInfo::SnapshotId(source.clone()));
+        let build = run(async move {
+            let mut ancestors = std::pin::pin!(shared.repository.ancestry(&head).await?);
+            let mut build = None;
+            while let Some(snap) = ancestors.try_next().await? {
+                if snap.id == start {
+                    return Ok(build);
+                }
+                // Icechunk may omit missing logs of expired ancestors from a diff.
+                if !snap.pruned_ancestor_tx_logs.is_empty() {
+                    break;
+                }
+                if build.is_none() && snap.message == message {
+                    build = snap.parent_id.map(|parent| (parent, snap.id));
+                }
             }
-            // Icechunk may omit missing logs of expired ancestors from a diff.
-            if !snap.pruned_ancestor_tx_logs.is_empty() {
-                return Ok(None);
-            }
-            if build.is_none() && snap.message == message {
-                build = snap.parent_id.map(|parent| (parent, snap.id));
-            }
-        }
-        let Some((parent, build)) = build else {
+            Ok(None)
+        });
+        let Some((parent, build)) = build.await? else {
             return Ok(None);
         };
         // Skip the build itself. Its own writes to every overview must not mask
@@ -228,7 +228,9 @@ impl World {
         to: &SnapshotId,
     ) -> Result<Option<Changes>> {
         let [from, to] = [from, to].map(|id| VersionInfo::SnapshotId(id.clone()));
-        let mut diff = match self.repository().diff(&from, &to).await {
+        let shared = self.0.clone();
+        let diff = run(async move { Ok(shared.repository.diff(&from, &to).await) });
+        let mut diff = match diff.await? {
             Ok(diff) => diff,
             Err(e) if history_changed(&e) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -401,15 +403,18 @@ fn array_path(array: &ArrayPath) -> Result<Path> {
 // The index lives in memory for one zone and level. Pixel buffers are per chunk.
 async fn coordinates(store: &Store, array: &ArrayPath) -> Result<Coordinates> {
     let path = array_path(array)?;
-    let session = store.session();
-    let session = session.read().await;
-    let mut coords = std::pin::pin!(session.chunk_coordinates(&path).await?);
-    let mut result = BTreeSet::new();
-    while let Some(coord) = coords.try_next().await? {
-        let &[r, c] = coord.0.as_slice() else {
-            return Err(Error::Incompatible(array.key.clone()));
-        };
-        result.insert((r as usize, c as usize));
-    }
-    Ok(result)
+    let (session, key) = (store.session(), array.key.clone());
+    run(async move {
+        let session = session.read().await;
+        let mut coords = std::pin::pin!(session.chunk_coordinates(&path).await?);
+        let mut result = BTreeSet::new();
+        while let Some(coord) = coords.try_next().await? {
+            let &[r, c] = coord.0.as_slice() else {
+                return Err(Error::Incompatible(key));
+            };
+            result.insert((r as usize, c as usize));
+        }
+        Ok(result)
+    })
+    .await
 }

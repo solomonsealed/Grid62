@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{
     DataType, Error, Level, Reduction, Result, SnapshotId, Window, Zone, chunks::SIDE,
-    grid::OVERLAP_M,
+    grid::OVERLAP_M, task::run,
 };
 
 fn grid() -> Value {
@@ -46,9 +46,9 @@ pub(crate) async fn initialize(store: &Store) -> Result<()> {
 
 async fn metadata(store: &Store, key: &str) -> Result<Value> {
     count!(metadata_reads);
-    Ok(serde_json::from_slice(
-        &store.get(key, &ByteRange::ALL).await?,
-    )?)
+    let (store, key) = (store.clone(), key.to_owned());
+    let bytes = run(async move { Ok(store.get(&key, &ByteRange::ALL).await?) }).await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn is_v3_group(node: &Value) -> bool {
