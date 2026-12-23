@@ -32,6 +32,7 @@ mod measure;
 mod mosaic;
 
 mod chunks;
+mod commit;
 mod data_type;
 mod diff;
 mod grid;
@@ -141,6 +142,19 @@ pub enum Error {
     /// The grid address is invalid.
     #[error(transparent)]
     Grid(#[from] GridError),
+}
+
+impl Error {
+    /// Whether another program saved a change that this one cannot be combined with.
+    ///
+    /// Nothing was saved. Read the current values and repeat the edit.
+    ///
+    /// Methods such as [`World::update`] already repeat their edit, so this
+    /// concerns imports and [`World::commit`].
+    pub fn is_conflict(&self) -> bool {
+        use icechunk::session::SessionErrorKind::{Conflict, RebaseFailed};
+        matches!(self, Self::Session(e) if matches!(e.kind, Conflict { .. } | RebaseFailed { .. }))
+    }
 }
 
 type Result<T> = std::result::Result<T, Error>;

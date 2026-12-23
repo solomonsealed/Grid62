@@ -9,7 +9,10 @@ use std::{
 mod info;
 mod utm;
 
-use crate::{Import, Level, SnapshotId, World, Zone, write_from::Source};
+use crate::{
+    Import, Level, SnapshotId, World, Zone,
+    write_from::{Source, message, stage_samples},
+};
 pub use info::GeoTiffInfo;
 use info::{TO_FLOAT32, convert};
 use utm::Utm;
@@ -308,7 +311,8 @@ impl World {
     /// Like [`Self::write_from`], this samples each participating projection
     /// independently, including the 5 km overlaps. Missing samples preserve
     /// previous values. A no-op returns the base snapshot. A read or write
-    /// error before commit leaves the branch unchanged.
+    /// error before commit leaves the branch unchanged, and so does a change
+    /// that another program saves to one of the same chunks meanwhile.
     ///
     /// This path accepts more than 2²⁸ candidate cells. It visits one
     /// destination chunk at a time, so check the extent and resolution before
@@ -356,10 +360,18 @@ impl World {
         source: &mut GeoTiffReader<impl Read + Seek>,
         policy: NoDataPolicy,
     ) -> crate::Result<SnapshotId> {
-        self.begin_import()
-            .await?
-            .write_geotiff_with_policy(layer, level, source, policy)
-            .await
+        let store = self.writer().await?;
+        let bounds = source.bounds();
+        stage_samples(
+            &store,
+            layer,
+            bounds,
+            level,
+            None,
+            Survey { source, policy },
+        )
+        .await?;
+        self.commit(&store, &message(layer)).await
     }
 }
 

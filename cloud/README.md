@@ -80,8 +80,7 @@ cargo run --locked --manifest-path cloud/Cargo.toml
 - Even one sample involves metadata, snapshots and storage requests.
   Edits retain older data. Check storage, request and transfer charges
   before using a hosted bucket.
-- Run one writer per demonstration prefix. Keep Icechunk's conditional
-  writes enabled. Other writers can move `main` or cause a commit conflict.
+- Keep Icechunk's conditional writes enabled. Other programs can move `main`.
   Use `read_at` with a saved snapshot ID for repeatable reads.
 - The program never deletes the repository. After the last reader exits,
   inspect the exact test prefix and remove its objects with a separate

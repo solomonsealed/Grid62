@@ -9,6 +9,7 @@ name = "newer-icechunk"
 path = "main.rs"
 
 [dependencies]
+futures-util = "0.3"
 grid62 = { path = "../..", default-features = false }
 # Icechunk 2.3 to 2.6 do not compile with local storage alone. Any of the
 # network features works. This program only opens local files.

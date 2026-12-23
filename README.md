@@ -207,10 +207,9 @@ grid62 --help
 
 ## Good to know
 
-- **Save one change at a time.** Grid62 doesn't merge simultaneous saves yet.
-  On S3, the second save fails with an error and you can repeat it. In a local
-  folder, one of the two can be lost without an error, so let your programs
-  take turns. Reading is always safe.
+- **Several programs can save at once.** Grid62 combines their changes. If two
+  change the same cell, the later save counts. See the
+  [guide](docs/guide.md#save-from-several-programs) for the limits.
 - **Count each place once.** Neighbouring zones both store the overlap between
   them. For totals across a boundary, read a mosaic and add up its cells.
 - **Check the height reference.** Grid62 stores heights as you supply them.

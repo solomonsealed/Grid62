@@ -16,7 +16,6 @@ use crate::{
     Error, Level, Reduction, Result, SnapshotId, Window, World, Zone,
     chunks::{self, SIDE},
     metadata::{self, ArrayPath, Layer},
-    world::commit,
 };
 
 type Coordinates = BTreeSet<(usize, usize)>;
@@ -62,15 +61,35 @@ impl World {
         reduction: Reduction,
         incremental: bool,
     ) -> Result<SnapshotId> {
-        let store = self.writer().await?;
+        // Edits that others save meanwhile are kept. They are newer than the
+        // recorded source, so the next refresh covers them.
+        let mut tries = 0;
+        loop {
+            let store = self.writer().await?;
+            let message = self
+                .stage_overviews(&store, layer, reduction, incremental)
+                .await?;
+            if let Some(id) = self.save(&store, &message, &mut tries).await? {
+                return Ok(id);
+            }
+        }
+    }
+
+    async fn stage_overviews(
+        &self,
+        store: &Store,
+        layer: &str,
+        reduction: Reduction,
+        incremental: bool,
+    ) -> Result<String> {
         let source = store.session().read().await.snapshot_id().clone();
-        let info = metadata::layer(&store, layer).await?;
+        let info = metadata::layer(store, layer).await?;
         let (first, _) = info.native.parent().ok_or(Error::NoOverview(info.native))?;
         let mut changes = None;
         if incremental {
             // A Grid62 build writes every level of all 62 zones together. The
             // history check below invalidates this anchor on any metadata edit.
-            match info.provenance(&store, Zone::new(1)?, first).await {
+            match info.provenance(store, Zone::new(1)?, first).await {
                 Ok((previous, method)) if method == reduction => {
                     changes = self
                         .changed_chunks(layer, &info, &previous, &source)
@@ -80,24 +99,25 @@ impl World {
                 Err(e) => return Err(e),
             }
         }
+        let message = build_message(layer, &source);
         if changes.as_ref().is_some_and(BTreeMap::is_empty) {
-            return Ok(source);
+            return Ok(message);
         }
 
         for id in 1..=62 {
             let zone = Zone::new(id)?;
             let mut level = info.native;
-            let mut fine = info.array(&store, zone, level).await?;
+            let mut fine = info.array(store, zone, level).await?;
             let mut pending = match &mut changes {
-                None => coordinates(&store, &fine).await?,
+                None => coordinates(store, &fine).await?,
                 Some(by_zone) => by_zone.remove(&id).unwrap_or_default(),
             };
             while let Some((parent, factor)) = level.parent() {
                 let coarse = info
-                    .prepare_overview(&store, zone, parent, &source, reduction)
+                    .prepare_overview(store, zone, parent, &source, reduction)
                     .await?;
                 let mut obsolete = if changes.is_none() {
-                    coordinates(&store, &coarse).await?
+                    coordinates(store, &coarse).await?
                 } else {
                     Coordinates::new()
                 };
@@ -117,20 +137,20 @@ impl World {
                     if changes.is_some()
                         && let [child] = children.as_slice()
                     {
-                        let values = chunks::read(&store, &fine, *child).await?;
+                        let values = chunks::read(store, &fine, *child).await?;
                         let (part, block) = child.overview(&values, reduction)?;
-                        chunks::write(&store, &coarse, part, &block).await?;
+                        chunks::write(store, &coarse, part, &block).await?;
                         pending.insert((r, c));
                         continue;
                     }
                     let output = tile(zone, parent, r, c)?;
                     let mut cells = if changes.is_some() {
-                        chunks::read(&store, &coarse, output).await?
+                        chunks::read(store, &coarse, output).await?
                     } else {
                         vec![f32::NAN; output.rows() * output.cols()]
                     };
                     for child in children {
-                        let values = chunks::read(&store, &fine, child).await?;
+                        let values = chunks::read(store, &fine, child).await?;
                         let (part, block) = child.overview(&values, reduction)?;
                         for (i, row) in block.chunks_exact(part.cols()).enumerate() {
                             let start = (part.row() - output.row() + i) * output.cols()
@@ -141,7 +161,7 @@ impl World {
                     // During refresh, propagate deletions too. chunks::write
                     // removes a chunk once its last valid cell disappears.
                     if changes.is_some() || cells.iter().any(|v| !v.is_nan()) {
-                        chunks::write(&store, &coarse, output, &cells).await?;
+                        chunks::write(store, &coarse, output, &cells).await?;
                         pending.insert((r, c));
                         obsolete.remove(&(r, c));
                     }
@@ -154,7 +174,7 @@ impl World {
                 level = parent;
             }
         }
-        commit(&store, build_message(layer, &source)).await
+        Ok(message)
     }
 
     // None requires a full rebuild. An empty map means this layer is current.
@@ -168,27 +188,53 @@ impl World {
         let repo = self.repository();
         let head = VersionInfo::SnapshotId(source.clone());
         let mut ancestors = std::pin::pin!(repo.ancestry(&head).await?);
-        // Start the diff *after* the build. Its own writes to every overview
-        // must not mask a later, independent modification of derived data.
-        let build = loop {
+        let message = build_message(layer, previous);
+        let mut build = None;
+        loop {
             let Some(snap) = ancestors.try_next().await? else {
                 return Ok(None);
             };
+            if snap.id == *previous {
+                break;
+            }
             // Icechunk may omit missing logs of expired ancestors from a diff.
             if !snap.pruned_ancestor_tx_logs.is_empty() {
                 return Ok(None);
             }
-            if snap.parent_id.as_ref() == Some(previous) {
-                if snap.message != build_message(layer, previous) {
-                    return Ok(None);
-                }
-                break snap.id;
+            if build.is_none() && snap.message == message {
+                build = snap.parent_id.map(|parent| (parent, snap.id));
             }
-        };
-        if build == *source {
-            return Ok(Some(Changes::new()));
         }
-        let mut diff = match repo.diff(&VersionInfo::SnapshotId(build), &head).await {
+        let Some((parent, build)) = build else {
+            return Ok(None);
+        };
+        // Skip the build itself. Its own writes to every overview must not mask
+        // a later, independent modification of derived data. Edits saved while
+        // it ran come between its source and its parent.
+        let mut changes = Changes::new();
+        for (from, to) in [(previous, &parent), (&build, source)] {
+            if from == to {
+                continue;
+            }
+            let Some(more) = self.changed_between(layer, info, from, to).await? else {
+                return Ok(None);
+            };
+            for (zone, chunks) in more {
+                changes.entry(zone).or_default().extend(chunks);
+            }
+        }
+        Ok(Some(changes))
+    }
+
+    async fn changed_between(
+        &self,
+        layer: &str,
+        info: &Layer<'_>,
+        from: &SnapshotId,
+        to: &SnapshotId,
+    ) -> Result<Option<Changes>> {
+        let [from, to] = [from, to].map(|id| VersionInfo::SnapshotId(id.clone()));
+        let mut diff = match self.repository().diff(&from, &to).await {
             Ok(diff) => diff,
             Err(e)
                 if matches!(
