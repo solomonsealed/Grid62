@@ -134,6 +134,123 @@ async fn a_committed_session_keeps_other_chunks_and_refuses_the_same_one() -> Re
     Ok(())
 }
 
+// An application record must never appear without its raster, or the other way
+// round. Another writer saves in the middle of the commit.
+#[tokio::test(start_paused = true)]
+async fn a_raster_and_its_record_are_saved_together_or_not_at_all() -> Result<()> {
+    let record = |n| format!(r#"{{"zarr_format":3,"node_type":"group","attributes":{{"n":{n}}}}}"#);
+    let (first, survey, other) = ("first/zarr.json", "survey/zarr.json", "other/zarr.json");
+    for spec in [SpecVersionBin::V1, SpecVersionBin::V2] {
+        // The other writer changes other data, the same chunk or the same record.
+        for (col, key, kept) in [
+            (1000, other, true),
+            (1, other, false),
+            (1000, survey, false),
+        ] {
+            let storage = new_in_memory_storage().await?;
+            let repo = Repository::create(storage.clone()).spec_version(spec);
+            let world = World::create(repo.execute().await?).await?;
+            world.create_layer(LAYER, M100, "m").await?;
+
+            let slow = open(&storage, SLOW).await?;
+            let mine = session(&slow).await?;
+            stage(&mine, cell(0, 0), 1.).await?;
+            mine.set(first, record(1).into()).await?;
+            mine.set(survey, record(1).into()).await?;
+            let theirs = session(&world).await?;
+            stage(&theirs, cell(0, col), 2.).await?;
+            theirs.set(key, record(2).into()).await?;
+            let save = async {
+                tokio::time::sleep(Duration::from_millis(SLOW / 2)).await;
+                world.commit(&theirs, "Theirs").await
+            };
+            let (mine, theirs) = tokio::join!(slow.commit(&mine, "Mine"), save);
+            let theirs = theirs?;
+
+            let latest = session(&world).await?;
+            assert_eq!(World::read_in(&latest, LAYER, cell(0, col)).await?, [2.]);
+            let seen = latest.get(key, &format::ByteRange::ALL).await?;
+            assert_eq!(seen, record(2));
+            let value = World::read_in(&latest, LAYER, cell(0, 0)).await?[0];
+            if kept {
+                let mine = mine?;
+                let info = world.repository().lookup_snapshot(&mine).await?;
+                assert_eq!(info.parent_id, Some(theirs));
+                assert_eq!(value, 1.);
+                let seen = latest.get(survey, &format::ByteRange::ALL).await?;
+                assert_eq!(seen, record(1));
+            } else {
+                assert!(mine.unwrap_err().is_conflict());
+                assert_eq!(world.latest().await?, theirs);
+                assert!(value.is_nan());
+            }
+            assert_eq!(latest.exists(first).await?, kept);
+        }
+    }
+    Ok(())
+}
+
+// An application can prepare data on a branch of its own and tag the result.
+#[tokio::test]
+async fn a_branch_is_saved_and_tagged_without_moving_main() -> Result<()> {
+    for spec in [SpecVersionBin::V1, SpecVersionBin::V2] {
+        let storage = new_in_memory_storage().await?;
+        let repo = Repository::create(storage.clone()).spec_version(spec);
+        let world = World::create(repo.execute().await?).await?;
+        world.create_layer(LAYER, M100, "m").await?;
+        world.create_layer("snow", M100, "m").await?;
+        let main = world.latest().await?;
+        let repo = world.repository();
+        repo.create_branch("draft", &main).await?;
+        let draft = async || -> Result<Store> {
+            let session = repo.writable_session("draft").await?;
+            Ok(Store::from_session(Arc::new(RwLock::new(session))).await)
+        };
+
+        // Both sessions start from the same version, so the second one merges.
+        let (survey, other, dropped) = (draft().await?, draft().await?, draft().await?);
+        let window = cell(0, 0);
+        let patches = [(LAYER, &[1.]), ("snow", &[2.])].map(|(layer, values)| Patch {
+            layer,
+            window,
+            values,
+        });
+        World::stage(&survey, &patches).await?;
+        let record = r#"{"zarr_format":3,"node_type":"group","attributes":{"n":1}}"#;
+        survey.set("survey/zarr.json", record.into()).await?;
+        stage(&other, cell(0, 1000), 3.).await?;
+        World::stage(&dropped, &patches).await?;
+        dropped.session().write().await.discard_changes()?;
+        let empty = world.commit(&dropped, "Nothing").await?;
+        assert_eq!(empty, main);
+        world.commit(&other, "Other").await?;
+        let saved = world.commit(&survey, "Survey").await?;
+        repo.create_tag("survey-1", &saved).await?;
+
+        // Another program finds everything under the tag and nothing on `main`.
+        let reopened = open(&storage, 0).await?;
+        let tag = VersionInfo::TagRef("survey-1".into());
+        let session = reopened.repository().readonly_session(&tag).await?;
+        assert_eq!(*session.snapshot_id(), saved);
+        let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+        let seen = store
+            .get("survey/zarr.json", &format::ByteRange::ALL)
+            .await?;
+        assert_eq!(seen, record);
+        for (layer, window, value) in [
+            (LAYER, window, 1.),
+            ("snow", window, 2.),
+            (LAYER, cell(0, 1000), 3.),
+        ] {
+            assert_eq!(World::read_in(&store, layer, window).await?, [value]);
+            assert_eq!(reopened.read_at(&saved, layer, window).await?, [value]);
+            assert!(reopened.read(layer, window).await?[0].is_nan());
+        }
+        assert_eq!(reopened.latest().await?, main);
+    }
+    Ok(())
+}
+
 // Icechunk alone would save both and hide one of them.
 #[tokio::test]
 async fn a_session_that_moved_or_replaced_a_group_is_not_merged() -> Result<()> {
