@@ -24,7 +24,7 @@ use crate::{Error, Result, SnapshotId};
 
 // Every failed try means that another writer saved, so this only stops a
 // writer that keeps losing.
-pub(crate) const TRIES: usize = 100;
+pub(crate) const TRIES: usize = 1000;
 
 const LOCK: &str = "grid62.lock";
 
