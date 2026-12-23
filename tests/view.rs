@@ -11,18 +11,17 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LAYER: &str = "height";
 
 // The answers of all six methods.
-async fn answers(view: &View, area: Window, grid: &MosaicGrid) -> Result<String> {
+async fn answers(view: &View, area: Window, grid: &MosaicGrid) -> Result<[String; 6]> {
+    let chunk = Window::at_chunk(area.zone(), M500, [5, 1])?;
     let coarse = Window::new(area.zone(), Km1, area.row() / 2, area.col() / 2, 2, 2)?;
-    let overview = view.read_overview(LAYER, coarse).await?;
-    let sampled = view.sample_overview(LAYER, Km1, grid).await?;
-    Ok(format!(
-        "{:?} {:?} {:?} {overview:?} {:?} {sampled:?}",
-        view.layer_info(LAYER).await?,
-        view.stored_chunks(LAYER, Window::at_chunk(area.zone(), M500, [5, 1])?)
-            .await?,
-        view.read(LAYER, area).await?,
-        view.sample(LAYER, grid).await?,
-    ))
+    Ok([
+        format!("{:?}", view.layer_info(LAYER).await?),
+        format!("{:?}", view.stored_chunks(LAYER, chunk).await?),
+        format!("{:?}", view.read(LAYER, area).await?),
+        format!("{:?}", view.read_overview(LAYER, coarse).await?),
+        format!("{:?}", view.sample(LAYER, grid).await?),
+        format!("{:?}", view.sample_overview(LAYER, Km1, grid).await?),
+    ])
 }
 
 #[tokio::test]
@@ -41,10 +40,8 @@ async fn a_view_stays_the_same_while_main_moves_on() -> Result<()> {
     assert_eq!(*view.id(), id);
     let before = answers(&view, area, &grid).await?;
 
-    // Change every answer, and add a layer that the view does not know.
+    // Clear the only chunk and add a layer that the view does not know.
     world.write(LAYER, area, &[f32::NAN; 64]).await?;
-    let area2 = Window::new(area.zone(), M500, 5476, 1000, 1, 1)?;
-    world.write(LAYER, area2, &[2.]).await?;
     world.rebuild_overviews(LAYER, Reduction::Mode).await?;
     world
         .create_layer_with_type("cover", Km1, "1", DataType::UInt8)
@@ -57,7 +54,12 @@ async fn a_view_stays_the_same_while_main_moves_on() -> Result<()> {
     assert!(view.layer_info("cover").await.is_err());
     assert!(latest.layer_info("cover").await.is_ok());
     assert_eq!(answers(&view, area, &grid).await?, before);
-    assert_ne!(answers(&latest, area, &grid).await?, before);
+    // Everything but the description of the layer has changed since.
+    let now = answers(&latest, area, &grid).await?;
+    assert_eq!(now[0], before[0]);
+    for (now, before) in now.iter().zip(&before).skip(1) {
+        assert_ne!(now, before);
+    }
     let read = tokio::spawn(async move { copy.read(LAYER, area).await });
     assert_eq!(read.await??, [1.; 64]);
     assert_eq!(view.sample(LAYER, &grid).await?, [1.; 16]);

@@ -145,7 +145,8 @@ impl View {
     /// [`Overview::source`] with the snapshot that the output should show.
     /// All sampled zones must record the same source and reduction, otherwise
     /// this returns [`Error::Incompatible`]. The native level, and any level
-    /// without a stored overview, returns [`Error::NoLevel`].
+    /// without a stored overview, returns [`Error::NoLevel`]. A plan for
+    /// another level returns [`Error::PlanLevel`].
     ///
     /// ```
     /// # use grid62::{Level, Reduction, World, XyzTile, icechunk::{self, Repository}};
