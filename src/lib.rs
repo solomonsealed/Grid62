@@ -36,6 +36,7 @@ mod commit;
 mod data_type;
 mod diff;
 mod grid;
+mod index;
 mod metadata;
 mod overview;
 mod pyramid;
