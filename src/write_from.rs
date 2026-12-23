@@ -1,13 +1,13 @@
 //! Sample a geographic source into each participating projection in one session.
 
-use std::{ops::Range, path::PathBuf};
+use std::{ops::Range, sync::Arc};
 
-use icechunk::Store;
+use icechunk::{Repository, Store};
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
     Error, GridError, Level, Result, SnapshotId, Window, World, Zone, chunks,
-    commit::{commit_alone, folder},
+    commit::commit_alone,
     grid::{longitude_span, wrap},
     metadata,
 };
@@ -44,9 +44,9 @@ impl<F: FnMut(f64, f64) -> Option<f32>> Source for F {
 /// the import saves nothing and [`Error::is_conflict`] is true for the error.
 /// A no-op returns the original base.
 pub struct Import {
+    repository: Arc<Repository>,
     store: Store,
     base: SnapshotId,
-    folder: Option<PathBuf>,
 }
 
 impl World {
@@ -70,9 +70,9 @@ impl World {
         let store = self.writer().await?;
         let base = store.session().read().await.snapshot_id().clone();
         Ok(Import {
+            repository: self.0.clone(),
             store,
             base,
-            folder: folder(self.repository()),
         })
     }
 
@@ -131,7 +131,7 @@ impl Import {
         source: impl Source,
     ) -> Result<SnapshotId> {
         stage_samples(&self.store, layer, bounds, level, limit, source).await?;
-        commit_alone(self.folder.as_deref(), &self.store, &message(layer)).await
+        commit_alone(&self.repository, &self.store, &message(layer)).await
     }
 }
 

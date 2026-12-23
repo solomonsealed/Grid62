@@ -101,6 +101,10 @@ snapshots in between touched neither its chunks nor its metadata. In a local
 folder, a writer holds an exclusive lock on the empty file `grid62.lock`, next
 to Icechunk's files, while it commits. Other writers should do the same.
 
+Each save stores a random string as the property `grid62_save_id` of its
+snapshot. If the answer to a request gets lost, the writer finds its own save
+by it. Readers can ignore it.
+
 ## Computing an overview
 
 The main sequence is 10 cm → 50 cm → 1 m → 5 m → 10 m → 50 m → 100 m →

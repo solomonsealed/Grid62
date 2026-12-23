@@ -13,13 +13,13 @@ use tokio::sync::RwLock;
 
 use crate::{
     DataType, Error, LayerInfo, Level, Result, SnapshotId, Window, chunks,
-    commit::{TRIES, commit_alone, commit_merged, folder},
+    commit::{TRIES, commit_alone, commit_merged},
     metadata,
 };
 
 /// A versioned grid on the `main` branch of an Icechunk repository.
 #[derive(Debug)]
-pub struct World(Repository);
+pub struct World(pub(crate) Arc<Repository>);
 
 /// One rectangular replacement in a batch of edits.
 #[derive(Debug, Clone, Copy)]
@@ -46,13 +46,14 @@ impl World {
         }
         let store = store(session).await;
         metadata::initialize(&store).await?;
-        commit_alone(folder(&repository).as_deref(), &store, "Initialize Grid62").await?;
+        let repository = Arc::new(repository);
+        commit_alone(&repository, &store, "Initialize Grid62").await?;
         Ok(Self(repository))
     }
 
     /// Open a Grid62 repository without making any changes.
     pub async fn open(repository: Repository) -> Result<Self> {
-        let world = Self(repository);
+        let world = Self(Arc::new(repository));
         world.reader(&world.latest().await?).await?;
         Ok(world)
     }
