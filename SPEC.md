@@ -156,3 +156,44 @@ The first refresh performs a full rebuild. A different reduction, an
 unrecognized build commit, pruned history or changes to derived chunks
 also trigger a rebuild. Incompatible array or overview metadata still
 raises an error. Refresh and full rebuild use the same storage format.
+
+## Checking stored overviews
+
+Native writes leave stored overviews unchanged, so a snapshot can hold
+overviews that show old values. Its ID always differs from `source`, because
+a build is saved as a snapshot of its own. Only the history of the snapshot
+shows whether its overviews are still up to date. Any reader can check this
+without writing.
+
+1. Take `source` from the `grid62:overview` attribute. A build writes the same
+   record to all levels and zones of a layer. Different or malformed records are
+   an error. Missing ones are not, because the history shows a removal.
+2. Follow the history from the snapshot being read back to `source`.
+3. Find the build there. It is the newest snapshot with the message
+   `Rebuild LAYER overviews from SOURCE`. It changes nothing but overviews.
+4. Collect the changes of all other snapshots after `source`, up to and
+   including the one being read. Some can come before the build, because other
+   programs can save while it runs.
+
+| Overviews | What the history shows |
+| --- | --- |
+| Unknown | `source` or the build is missing, or snapshots after `source` were removed. Or the collected changes move any group or array, add, update or delete one of this layer, or touch any chunk of this layer that is not native. |
+| Stale | Otherwise, the changes write or delete a native chunk of this layer in any zone |
+| Fresh | None of the above |
+
+The groups and arrays of a layer are `layers/LAYER`, `ZONE/LAYER` and
+everything under them, even if another program stored it. Apart from moves,
+changes elsewhere do not count. A written chunk counts even if a later edit
+restored its values.
+
+Icechunk's `diff` lists the changes between two snapshots. Ask for those from
+`source` to the parent of the build and from the build to the snapshot being
+read. Groups and arrays that were added and removed again in between are not
+listed and do not count. The changes of removed snapshots can be missing too.
+Icechunk's `repo` file names them as `pruned_ancestor_tx_logs` of the next
+snapshot that remains.
+
+`View::overview_status` follows these steps, and `World::refresh_overviews` reads
+the history in the same way. With the same reduction, a refresh writes nothing if
+the overviews are fresh, updates the changed chunks if they are stale and
+rebuilds all levels if it cannot tell.

@@ -14,7 +14,7 @@ use futures_util::{StreamExt, TryStreamExt, future::join_all, stream};
 use grid62::{
     Error,
     Level::{Km1, M100, M500},
-    Patch,
+    OverviewStatus, Patch,
     Reduction::Mean,
     SnapshotId, Window, World, Zone,
 };
@@ -401,6 +401,8 @@ async fn a_refresh_covers_edits_saved_during_the_previous_one() -> Result<()> {
     let view = world.read_overview_at(&built, LAYER, coarse).await?;
     assert_eq!(view.source, source);
     assert_eq!([view.values[0], view.values[500]], [3., 2.]);
+    let status = world.at(&built).await?.overview_status(LAYER).await?;
+    assert_eq!(status, OverviewStatus::Stale);
 
     // The missed edit is found, and the chunk without edits is not rewritten.
     let refreshed = world.refresh_overviews(LAYER, Mean).await?;

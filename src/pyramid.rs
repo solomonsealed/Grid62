@@ -6,8 +6,8 @@ use futures_util::TryStreamExt;
 use icechunk::{Store, format::Path, repository::VersionInfo};
 
 use crate::{
-    Error, Reduction, Result, SnapshotId, Window, World, Zone, chunks,
-    commit::history_changed,
+    Error, Reduction, Result, SnapshotId, View, Window, World, Zone, chunks,
+    commit::{history_changed, not_found},
     index::{Changes, Coordinates, coordinates, take_native_chunks, tile},
     metadata::{self, Layer},
     task::run,
@@ -17,11 +17,26 @@ use crate::{
 #[derive(Debug)]
 pub struct Overview {
     /// Native snapshot used by the last rebuild or refresh that updated this overview.
+    /// [`View::overview_status`] finds out whether native cells changed since.
     pub source: SnapshotId,
     /// Operation applied at every step of the resolution sequence.
     pub reduction: Reduction,
     /// Cells in row-major order, with NaN for missing data.
     pub values: Vec<f32>,
+}
+
+/// Whether the stored overviews of a layer match its native cells.
+///
+/// Returned by [`View::overview_status`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverviewStatus {
+    /// No native cells were saved since the source of the overviews.
+    Fresh,
+    /// Native cells were saved since, so the overviews can show old values.
+    Stale,
+    /// The history does not tell, for example because snapshots were removed
+    /// from it or another program changed the overviews.
+    Unknown,
 }
 
 impl World {
@@ -196,7 +211,12 @@ impl World {
             }
             Ok(None)
         });
-        let Some((parent, build)) = build.await? else {
+        let build = match build.await {
+            // A view stays open after its snapshot left the history.
+            Err(Error::Repository(e)) if not_found(&e.kind) => None,
+            build => build?,
+        };
+        let Some((parent, build)) = build else {
             return Ok(None);
         };
         // Skip the build itself. Its own writes to every overview must not mask
@@ -272,6 +292,61 @@ impl World {
         window: Window,
     ) -> Result<Overview> {
         self.at(id).await?.read_overview(layer, window).await
+    }
+}
+
+impl View {
+    /// Check whether the stored overviews of a layer still match the native
+    /// cells of this snapshot. The answer covers all levels and zones.
+    ///
+    /// Comparing [`Overview::source`] with [`id`](Self::id) cannot tell, because
+    /// a build is saved as a snapshot of its own. This looks for native edits in
+    /// the history between the two, including those saved while the build ran.
+    /// Other layers and application data outside the groups of this layer do not
+    /// count, unless a group or array was moved. An edit counts even if a later
+    /// one undid it.
+    ///
+    /// Unless the answer is [`Fresh`](OverviewStatus::Fresh), read native cells,
+    /// or call [`World::refresh_overviews`] and open the snapshot it returns.
+    /// The check itself never writes.
+    ///
+    /// Reads do not run this check. It loads a small object for each snapshot
+    /// saved since the source, so run it once per view.
+    ///
+    /// A layer without stored overviews returns [`Error::NoLevel`]. A 1 km layer
+    /// has no coarser level and returns [`Error::NoOverview`]. Records that are
+    /// damaged or differ between levels or zones return [`Error::Incompatible`].
+    ///
+    /// ```
+    /// # use grid62::{Level, OverviewStatus, Reduction, Window, World, icechunk::{self, Repository}};
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let storage = icechunk::new_in_memory_storage().await?;
+    /// # let repo = Repository::create(storage).execute().await?;
+    /// # let world = World::create(repo).await?;
+    /// # world.create_layer("elevation", Level::M100, "m").await?;
+    /// # let window = Window::at_point(-122.3, 47.6, Level::M100)?;
+    /// # world.write("elevation", window, &[42.]).await?;
+    /// let built = world.rebuild_overviews("elevation", Reduction::Mean).await?;
+    /// let edited = world.write("elevation", window, &[43.]).await?;
+    ///
+    /// let status = world.at(&edited).await?.overview_status("elevation").await?;
+    /// assert_eq!(status, OverviewStatus::Stale);
+    /// let status = world.at(&built).await?.overview_status("elevation").await?;
+    /// assert_eq!(status, OverviewStatus::Fresh);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn overview_status(&self, layer: &str) -> Result<OverviewStatus> {
+        let info = metadata::layer(&self.store, layer).await?;
+        let (source, _) = info.common_provenance(&self.store).await?;
+        let world = World(self.shared.clone());
+        let changes = world.changed_chunks(layer, &info, &source, self.id());
+        Ok(match changes.await? {
+            None => OverviewStatus::Unknown,
+            Some(changes) if changes.is_empty() => OverviewStatus::Fresh,
+            Some(_) => OverviewStatus::Stale,
+        })
     }
 }
 

@@ -10,7 +10,7 @@ use std::{env, fs, path::PathBuf, sync::Arc};
 use grid62::{
     GeoTiff,
     Level::Km1,
-    World,
+    OverviewStatus, World,
     icechunk::{self, Repository, repository::VersionInfo},
 };
 use serde_json::json;
@@ -100,7 +100,12 @@ async fn histories_read_and_update() -> Result<(), Box<dyn std::error::Error>> {
         let snapshots = serde_json::from_slice(&fs::read(dir.join("history.json"))?)?;
         let storage = icechunk::new_local_filesystem_storage(&dir.join("icechunk")).await?;
         let repo = Repository::open(storage).execute().await?;
-        history::check(&World::open(repo).await?, &snapshots).await?;
+        let world = World::open(repo).await?;
+        // An edit followed the overviews that the older release stored.
+        let view = world.at(&world.latest().await?).await?;
+        let status = view.overview_status("height").await?;
+        assert_eq!(status, OverviewStatus::Stale);
+        history::check(&world, &snapshots).await?;
     }
     let storage = icechunk::new_in_memory_storage().await?;
     let repo = Repository::create(storage).execute().await?;

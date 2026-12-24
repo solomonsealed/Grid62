@@ -3,7 +3,8 @@
 use std::{pin::pin, sync::Arc, time::Duration};
 
 use grid62::{
-    DataType, Error, Level, MosaicGrid, Reduction::Mean, SnapshotId, Window, World, Zone,
+    DataType, Error, Level, MosaicGrid, OverviewStatus::Fresh, Reduction::Mean, SnapshotId, Window,
+    World, Zone,
 };
 use icechunk::{
     Repository, RepositoryConfig, Storage, Store,
@@ -188,6 +189,33 @@ async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
     Ok(())
 }
 
+// In this repository format, each step back in the history is a request.
+#[tokio::test(start_paused = true)]
+async fn only_the_status_of_overviews_waits_for_the_history() -> Result<()> {
+    let (backend, world) = create(SpecVersionBin::V1).await?;
+    world.create_layer(LAYER, Level::M500, "m").await?;
+    let zone = Zone::new(32)?;
+    let cell = Window::new(zone, Level::M500, 0, 0, 1, 1)?;
+    let coarse = Window::new(zone, Level::Km1, 0, 0, 1, 1)?;
+    world.write(LAYER, cell, &[1.]).await?;
+    let built = world.rebuild_overviews(LAYER, Mean).await?;
+    world.create_layer("a", Level::Km1, "m").await?;
+    let last = world.create_layer("b", Level::Km1, "m").await?;
+    let mut rounds = Vec::new();
+    for id in [built, last] {
+        let view = remote(&backend).await?.at(&id).await?;
+        let start = Instant::now();
+        view.read(LAYER, cell).await?;
+        view.read_overview(LAYER, coarse).await?;
+        let read = start.elapsed();
+        assert_eq!(view.overview_status(LAYER).await?, Fresh);
+        rounds.push([read, start.elapsed() - read]);
+    }
+    assert_eq!(rounds[0][0], rounds[1][0]);
+    assert!(rounds[0][1] < rounds[1][1]);
+    Ok(())
+}
+
 // None of these calls saves anything, since the values are already stored and
 // the overviews are up to date.
 async fn run(world: &World, call: usize, [first, last]: &[SnapshotId; 2]) -> Result<()> {
@@ -197,6 +225,7 @@ async fn run(world: &World, call: usize, [first, last]: &[SnapshotId; 2]) -> Res
         1 => assert_eq!(world.write(LAYER, cell, &[1.]).await?, *last),
         2 => assert_eq!(world.refresh_overviews(LAYER, Mean).await?, *last),
         3 => assert_eq!(world.changed_windows(first, last, LAYER).await?.len(), 1),
+        4 => assert_eq!(world.at(last).await?.overview_status(LAYER).await?, Fresh),
         _ => assert_eq!(world.stored_chunks_at(last, LAYER, cell).await?, [[0, 0]]),
     }
     Ok(())
@@ -213,7 +242,7 @@ async fn a_call_that_is_not_polled_holds_up_no_other() -> Result<()> {
         world.rebuild_overviews(LAYER, Mean).await?;
         // The refresh compares with this version and finds the layer unchanged.
         let versions = [first, world.create_layer("other", Level::M500, "m").await?];
-        for call in 0..5 {
+        for call in 0..6 {
             for round in 0.. {
                 let world = remote(&backend).await?;
                 let mut paused = pin!(run(&world, call, &versions));

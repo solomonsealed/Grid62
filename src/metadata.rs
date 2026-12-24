@@ -277,6 +277,26 @@ impl Layer<'_> {
         Ok(())
     }
 
+    // The record that all zones and levels share. If another program left out or
+    // removed some, the history shows it.
+    pub async fn common_provenance(&self, store: &Store) -> Result<(SnapshotId, Reduction)> {
+        let (first, _) = self.native.parent().ok_or(Error::NoOverview(self.native))?;
+        let mut common = None;
+        for id in 1..=62 {
+            let zone = Zone::new(id)?;
+            for level in self.native.overviews() {
+                let record = match self.provenance(store, zone, level).await {
+                    Err(Error::NoLevel(..)) => continue,
+                    record => record?,
+                };
+                if *common.get_or_insert_with(|| record.clone()) != record {
+                    return Err(Error::Incompatible(self.overview_key(zone, level)));
+                }
+            }
+        }
+        common.ok_or_else(|| Error::NoLevel(self.name.into(), first))
+    }
+
     pub async fn prepare_overview(
         &self,
         store: &Store,

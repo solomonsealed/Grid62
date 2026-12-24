@@ -212,18 +212,22 @@ async fn rebase(
 // or versions expired meanwhile. Icechunk then merges from the first version
 // on, which may not contain the array of a conflict yet.
 pub(crate) fn history_changed(error: &SessionError) -> bool {
+    use SessionErrorKind::{BadSnapshotChainForDiff, ConflictingPathNotFound, RepositoryError};
+    match &error.kind {
+        BadSnapshotChainForDiff | ConflictingPathNotFound(_) => true,
+        RepositoryError(kind) => not_found(kind),
+        _ => false,
+    }
+}
+
+pub(crate) fn not_found(error: &RepositoryErrorKind) -> bool {
     use IcechunkFormatErrorKind::SnapshotIdNotFound;
     use RepositoryErrorKind::{FormatError, SnapshotNotFound, StorageError};
-    use SessionErrorKind::{BadSnapshotChainForDiff, ConflictingPathNotFound, RepositoryError};
     matches!(
-        error.kind,
-        BadSnapshotChainForDiff
-            | ConflictingPathNotFound(_)
-            | RepositoryError(
-                SnapshotNotFound { .. }
-                    | FormatError(SnapshotIdNotFound { .. })
-                    | StorageError(StorageErrorKind::ObjectNotFound)
-            )
+        error,
+        SnapshotNotFound { .. }
+            | FormatError(SnapshotIdNotFound { .. })
+            | StorageError(StorageErrorKind::ObjectNotFound)
     )
 }
 

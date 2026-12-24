@@ -179,15 +179,30 @@ cause an error. Export holds the output raster in memory, so start
 with a small grid.
 
 With `--level` the object also contains `overview`, with the `level`, its
-`source` snapshot and its `reduction`. An overview shows an import only
-after the next `overviews` run, so `source` can be older than `snapshot`.
+`source` snapshot, its `reduction` and its `status`. An overview shows an
+import only after the next `overviews` run, so it can be out of date.
+
+| `status` | Meaning | `code` in `diagnostics` |
+| --- | --- | --- |
+| `fresh` | No native cells were saved since `source` | |
+| `stale` | Native cells were saved since, so the overview can show old values | `overview.stale` |
+| `unknown` | The history does not tell, for example after old snapshots were removed | `overview.unknown` |
+
+`diagnostics` is a list in the [same form](#read-the-diagnostics) as for a
+comparison, empty for a fresh overview. The facts are `level`, `source` and
+`snapshot`. The printed summary contains `overview` and `diagnostics` too.
+
+Unless the status is `fresh`, export without `--level`, or run `overviews` and
+export the new snapshot. Export itself never refreshes an overview or switches
+to another level. The status covers the whole layer, not only the exported area.
+If the zones or levels of the layer come from different builds, export fails.
 
 ## Raster GeoTIFF
 
 With a `.tif` or `.tiff` name, export writes the same grid and values as a
 Float32 GeoTIFF that desktop GIS tools open directly. It uses EPSG:4326,
 PixelIsArea registration and NaN as no-data. The image description contains
-`snapshot`, `layer`, `units` and any `overview` as JSON.
+`snapshot`, `layer`, `units` and any `overview` and `diagnostics` as JSON.
 
 ```sh
 gdalinfo -json height.tif | jq -r '.metadata[""].TIFFTAG_IMAGEDESCRIPTION'

@@ -53,7 +53,7 @@ pub use icechunk::{self, format::SnapshotId};
 pub use metadata::LayerInfo;
 pub use mosaic::{Centres, MosaicGrid, MosaicPlan};
 pub use overview::Reduction;
-pub use pyramid::Overview;
+pub use pyramid::{Overview, OverviewStatus};
 pub use view::View;
 pub use world::{Patch, World};
 pub use write_from::Import;

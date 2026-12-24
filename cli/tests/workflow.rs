@@ -5,13 +5,17 @@ mod geotiff;
 
 use std::{
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{self, Command, Output},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use grid62::GeoTiff;
+use grid62::{
+    GeoTiff,
+    icechunk::{self, ops::expiration::ExpiredRefAction},
+};
 use serde_json::{Value, json};
+use tiff::{decoder::Decoder, tags::Tag};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -53,6 +57,12 @@ impl Scratch {
 
     fn raster(&self, name: &str) -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(self.0.join(name))?)?)
+    }
+
+    fn description(&self, name: &str) -> Result<Value> {
+        let mut tiff = Decoder::new(fs::File::open(self.0.join(name))?)?;
+        let text = tiff.get_tag_ascii_string(Tag::ImageDescription)?;
+        Ok(serde_json::from_str(&text)?)
     }
 
     fn check_replay(&self, original: &str, replay: &str) -> Result<()> {
@@ -234,18 +244,34 @@ fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
         fs::write(cli.0.join("dem.tif"), file.into_inner())?;
         cli.success(&["import", "repo", "height", "dem.tif", "--expect", id])
     };
-    // One pixel per quadrant, so any mean or mode keeps its value.
+    // One pixel per quadrant, so any mean or mode keeps its value. A GeoTIFF of
+    // the same cells must say the same about them.
     let export = |output: &str, options: &[&str]| -> Result<Value> {
         let bounds = ["11.984375", "-0.015625", "12.015625", "0.015625"];
-        let mut args = vec!["export", "repo", "height"];
-        args.extend(bounds);
-        args.extend(["2", "2", output]);
-        args.extend(options);
-        let summary = cli.success(&args)?;
+        let save = |output: &str| {
+            let mut args = vec!["export", "repo", "height"];
+            args.extend(bounds);
+            args.extend(["2", "2", output]);
+            args.extend(options);
+            cli.success(&args)
+        };
+        let tiff = output.replace(".json", ".tif");
+        let found = [save(output)?, save(&tiff)?, cli.description(&tiff)?];
         let raster = cli.raster(output)?;
-        assert_eq!(summary["snapshot"], raster["snapshot"]);
-        assert_eq!(summary["overview"], raster["overview"]);
+        for name in ["snapshot", "overview", "diagnostics"] {
+            for fields in &found {
+                assert_eq!(fields.get(name), raster.get(name));
+            }
+        }
         Ok(raster)
+    };
+    // The only entry of an overview that is not fresh.
+    let finding = |raster: &Value| -> Value {
+        let entries = raster["diagnostics"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let message = entries[0]["message"].as_str().unwrap();
+        assert!(message.contains("without --level") && message.contains("grid62 overviews"));
+        json!([entries[0]["code"], entries[0]["facts"]])
     };
     let old = json!([12.5, -8.0, 37.0, null]);
     let new = json!([1.0, 2.0, 37.0, 4.0]);
@@ -287,23 +313,34 @@ fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
     assert_eq!(coarse["values"], old);
     assert_eq!(
         coarse["overview"],
-        json!({"level": "1km", "source": survey, "reduction": "mean"})
+        json!({"level": "1km", "source": survey, "reduction": "mean", "status": "fresh"})
     );
+    assert_eq!(coarse["diagnostics"], json!([]));
     let native = export("native.json", &["--level", "100m"])?;
     assert_eq!(native["values"], old);
-    assert!(native.get("overview").is_none());
+    assert!(native.get("overview").is_none() && native.get("diagnostics").is_none());
 
-    // The overview shows the first survey until the refresh.
+    // The overview shows the first survey until the refresh, and says so.
     let repeat = import([1., 2., -9999., 4.], other["snapshot"].as_str().unwrap())?;
     assert_eq!(export("latest.json", &[])?["values"], new);
     let stale = export("stale.json", &["--level", "500m"])?;
     assert_eq!(stale["values"], old);
     assert_eq!(stale["overview"]["source"], survey);
+    assert_eq!(stale["overview"]["status"], "stale");
+    let facts = json!({"level": "500m", "source": survey, "snapshot": repeat["snapshot"]});
+    assert_eq!(finding(&stale), json!(["overview.stale", facts]));
+    let first_build = export("first.json", &["--snapshot", first, "--level", "500m"])?;
+    assert_eq!(first_build["overview"]["status"], "fresh");
+    assert_eq!(
+        cli.success(&["inspect", "repo"])?["snapshot"],
+        repeat["snapshot"]
+    );
     let refreshed = cli.success(&mean)?;
     assert_eq!(refreshed["source"], repeat["snapshot"]);
     let fresh = export("fresh.json", &["--level", "500m"])?;
     assert_eq!(fresh["values"], new);
     assert_eq!(fresh["overview"]["source"], repeat["snapshot"]);
+    assert_eq!(fresh["overview"]["status"], "fresh");
     let pinned = ["--snapshot", first, "--level", "500m"];
     assert_eq!(export("pinned.json", &pinned)?["values"], old);
 
@@ -323,6 +360,7 @@ fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
     )?;
     assert_eq!(classes["values"], new);
     assert_eq!(classes["overview"]["reduction"], "mode");
+    assert_eq!(classes["overview"]["status"], "fresh");
 
     for (args, message) in [
         (
@@ -345,6 +383,34 @@ fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
         cli.success(&["inspect", "repo"])?["snapshot"],
         mode["snapshot"]
     );
+
+    // Without the history, nothing vouches for the same cells.
+    expire(&cli.0.join("repo"))?;
+    let unknown = export("unknown.json", &["--level", "500m"])?;
+    assert_eq!(unknown["values"], new);
+    assert_eq!(unknown["overview"]["status"], "unknown");
+    let facts =
+        json!({"level": "500m", "source": rebuilt["snapshot"], "snapshot": mode["snapshot"]});
+    assert_eq!(finding(&unknown), json!(["overview.unknown", facts]));
+    Ok(())
+}
+
+// Remove everything before the newest snapshot from the history.
+#[tokio::main(flavor = "current_thread")]
+async fn expire(repo: &Path) -> Result<()> {
+    let storage = icechunk::new_local_filesystem_storage(repo).await?;
+    let repo = icechunk::Repository::open(storage).execute().await?;
+    let newest = repo.lookup_branch("main").await?;
+    let config = repo.config();
+    icechunk::ops::expiration::expire(
+        repo.asset_manager().clone(),
+        repo.lookup_snapshot(&newest).await?.flushed_at,
+        ExpiredRefAction::Ignore,
+        ExpiredRefAction::Ignore,
+        config.repo_update_retries(),
+        config.num_updates_per_repo_info_file(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -369,8 +435,6 @@ fn export_survey(cli: &Scratch, outputs: &[&str]) -> Result<()> {
 
 #[test]
 fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
-    use tiff::{decoder::Decoder, tags::Tag};
-
     let cli = Scratch::new()?;
     export_survey(&cli, &["view.json", "view.tif", "view.TIFF"])?;
     let expected = cli.raster("view.json")?;
@@ -394,14 +458,9 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
         gaps += usize::from(sample.is_none());
     }
     assert_eq!(gaps, 2);
-    let describe = |name: &str| -> Result<Value> {
-        let mut tiff = Decoder::new(fs::File::open(cli.0.join(name))?)?;
-        let text = tiff.get_tag_ascii_string(Tag::ImageDescription)?;
-        Ok(serde_json::from_str(&text)?)
-    };
     let snapshot = &expected["snapshot"];
     let mut description = json!({"snapshot": snapshot, "layer": "height", "units": "m²"});
-    assert_eq!(describe("view.tif")?, description);
+    assert_eq!(cli.description("view.tif")?, description);
 
     // Each side of the date line has its own file. Rounding puts the last
     // column of the western one just past 180°.
@@ -426,9 +485,12 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
     };
     assert_eq!(bounds("west.tif")?, [179.9, -1., 180., 1.]);
     assert_eq!(bounds("east.tif")?, [-180., -1., -179.9, 1.]);
-    description["overview"] = west["overview"].clone();
+    for name in ["overview", "diagnostics"] {
+        description[name] = west[name].clone();
+    }
     assert_eq!(description["overview"]["level"], "1km");
-    assert_eq!(describe("west.tif")?, description);
+    assert_eq!(description["overview"]["status"], "fresh");
+    assert_eq!(cli.description("west.tif")?, description);
     Ok(())
 }
 

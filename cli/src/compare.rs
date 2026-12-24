@@ -271,7 +271,7 @@ impl Request {
 }
 
 // Scripts match on the code and read the facts. The message is for people.
-fn diagnostic(code: &str, message: &str, facts: Value) -> Value {
+pub(crate) fn diagnostic(code: &str, message: &str, facts: Value) -> Value {
     json!({"code": code, "message": message, "facts": facts})
 }
 
