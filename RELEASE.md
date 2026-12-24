@@ -126,13 +126,15 @@ cargo package --locked --list
 cargo package --locked
 ```
 
-Review the file list for the sources, tests, examples, specification,
-README, guide, release notes, license and notice. The CLI, cloud and
-interoperability packages stay in the repository. Keep local datasets
+Review the file list for the sources, tests, single-file examples,
+specification, README, guide, release notes, license and notice. The CLI,
+cloud and interoperability packages and the larger demonstrations stay in
+the repository. Cargo warns about each demonstration that it leaves out. Keep local datasets
 and credentials out of the archive. Cargo unpacks the archive and builds
 the library during verification.
 
-The package job then creates an independent Rust project in a temporary
+The package job runs the `seattle`, `session`, `changes` and `xyz` examples
+from the unpacked archive. It then creates an independent Rust project in a temporary
 directory. It copies the packaged Seattle example, depends on the
 unpacked library under `target/package/` and runs offline with the
 minimum compiler. This checks that a consumer can reproduce the snapshot
