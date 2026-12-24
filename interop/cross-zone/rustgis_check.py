@@ -146,18 +146,21 @@ compare("control, other zone", copies, snapshots["after"]["heights"])
 change, coverage = check_report(gis, "first read")
 
 volume = json.loads((report / "volume.json").read_text())
-for name in "raw", "selected":
-    area, threshold = volume[name]["cell_area_m2"], volume[name]["threshold_m"]
+# The report has to follow the request and the 10 m cells that check_place found.
+area, chosen = 10 * 10, json.loads(request.read_text())["threshold"]["metres"]
+for name, threshold in ("raw", 0), ("selected", chosen):
     large = [rise for rise in change if rise is not None and abs(rise) > threshold]
-    for key, found in {
+    for key, expected in {
+        "cell_area_m2": area,
+        "threshold_m": threshold,
         "measured_area_m2": area * coverage.count(0),
         "changed_area_m2": area * len(large),
         "fill_m3": area * sum(rise for rise in large if rise > 0),
         "cut_m3": -area * sum(rise for rise in large if rise < 0),
         "net_m3": area * sum(large),
     }.items():
-        if found != volume[name][key]:
-            sys.exit(f"{name} {key}: RustGIS {found}, report {volume[name][key]}")
+        if volume[name][key] != expected:
+            sys.exit(f"{name} {key}: report {volume[name][key]}, expected {expected}")
 
 # Show the report and the edge of the zones. Keep the surveys as hidden layers.
 edge = {"type": "LineString", "coordinates": [[12, 0.0008], [12, 0.0028]]}
