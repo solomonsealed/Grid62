@@ -36,17 +36,22 @@ profile, local files, Linux x86-64 and an AMD Ryzen 7 3700X. Other programs kept
 about 6 of its 16 threads busy, so take the times as examples.
 
 - **Edit** changes one native chunk, and **Refresh** one chunk in each of five
-  overview levels. All reads use the snapshot from before the edit.
-- **Open** opens the repository and that snapshot.
+  overview levels.
+- **Open** opens the repository, which loads the newest snapshot, and then the
+  snapshot from before the edit. All reads use this older one.
 - **Window** reads cells of zone 32, **Mosaic** the same area from both zones and
   **Overview** five times the width in 5 m cells. Each touches four chunks. One
   chunk of the window has no data and costs no request.
-- **Comparison** samples the mosaic before and after the edit, like
+- **Comparison** samples the mosaic in the older and in the newest snapshot, like
   `grid62 compare` without its regions and files.
 
-Each read runs three times with empty Icechunk caches (first) and once more right
-after (repeated). The times are medians. The edit and the refresh run once. A
-repeated read downloads its chunks again, because Icechunk keeps none by default.
+Each read runs on a repository that was just opened (first) and again right after
+(repeated). The example does this three times and reports the median times. The
+edit and the refresh run once. A repeated read downloads its chunks again,
+because Icechunk keeps none by default.
+
+All other rows leave out the requests of **Open**. A program that starts with the
+window sends 9 + 4 requests.
 
 The example fails if a read returns different cells the next time, or if
 requests or changed chunks differ from this table. CI runs it too.
@@ -60,7 +65,8 @@ requests or changed chunks differ from this table. CI runs it too.
   Icechunk's small `repo` file are missing, 3 kB for **Open**.
 - **Changed chunks** differ between the snapshots before and after a save.
 - **Peak memory** is the most resident memory of a process that runs only this
-  step. It includes the program and opening the repository. Only Linux reports it.
+  step. It includes the program and opening the repository. It can differ by
+  about 3 MB from run to run. Only Linux reports it.
 - **Longest poll** is the longest time that the step ran without waiting.
 
 Icechunk's `MeteringStorage` counts the requests and bytes. It sits in front of
@@ -81,17 +87,22 @@ cargo test --locked --lib viewport_operation_counts -- --ignored --nocapture
 ## Cancelled reads
 
 Drop the future of a read to cancel it. This test delays every request and drops
-a read of 40 chunks at each stage.
+a window and a mosaic of 40 chunks at each stage.
 
 ```sh
 cargo test --locked --test latency cancelled
 ```
 
-None of the waiting requests reaches storage, and no other request follows. The
-next read returns all cells. Two things can still go on for a while.
+All tasks of the read end. None of its waiting requests reaches storage, and no
+other request follows. The next read returns all cells. Two things can still go
+on for a while.
 
-- A read stops only where it waits. It decodes all chunks that have arrived in
-  one go. **Longest poll** shows how long that takes.
+- A read stops only where it waits. A mosaic projects up to 65,536 centres in one
+  go before it requests their chunks. This is the longest poll of **Mosaic**,
+  **Overview** and **Comparison**. Every read also decodes all arrived chunks in
+  one go. This is the longest poll of **Window**.
 - When you open a snapshot, Icechunk loads it in a task of its own. For layers
-  with names like `height` or `depth`, this task also loads the chunk index. It
-  goes on after you cancel.
+  with names like `height` or `depth`, this task can also load the chunk index.
+  It goes on after you cancel. The test turns this off with
+  `max_total_refs: Some(0)` in Icechunk's `ManifestPreloadConfig`. You can do the
+  same.
