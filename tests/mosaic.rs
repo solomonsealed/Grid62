@@ -366,6 +366,10 @@ async fn zones_from_different_overview_builds_never_mix() -> Result<()> {
             view.sample_overview("height", Km1, &plan).await,
             Err(Error::Incompatible(path)) if path == key
         ));
+        assert!(matches!(
+            view.overview_status("height").await,
+            Err(Error::Incompatible(path)) if path == key
+        ));
         // Each zone alone still says which build it came from.
         let (west, east) = (read(&west).await?, read(&east).await?);
         assert_eq!((&west.source, west.reduction), (&source, Reduction::Mean));

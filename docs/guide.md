@@ -418,6 +418,29 @@ Edits leave old overviews available until you refresh or rebuild. Check
 `overview.source` for the exact input snapshot. The normal read, mosaic
 and write methods still use the native resolution.
 
+To find out whether the overviews are up to date at a snapshot, ask its view.
+
+```rust
+use grid62::OverviewStatus;
+
+let view = world.at(&id).await?;
+if view.overview_status("elevation").await? != OverviewStatus::Fresh {
+    // Read native cells, or refresh and open the new snapshot.
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `Fresh` | No native cells of the layer were saved since `overview.source` |
+| `Stale` | Native cells were saved since, so the overviews can show old values |
+| `Unknown` | The history does not tell, for example because snapshots were removed from it or another program changed the overviews |
+
+The answer covers all zones and levels of the layer. The snapshot ID alone does
+not give it. A build is saved as a snapshot of its own, so even a new overview
+has another ID as its source. The check looks through the history since the
+source. Run it once per snapshot, not with every read. Other Zarr readers can
+follow the [same rule](../SPEC.md#checking-stored-overviews).
+
 `mosaic_overview_on_at` samples a stored level on any `MosaicGrid`, across
 zones. It returns the same source and reduction, and fails if the sampled
 zones disagree on them. `MosaicGrid::geographic(bounds, shape)` covers WGS 84

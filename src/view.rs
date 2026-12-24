@@ -1,10 +1,12 @@
 //! Read one snapshot any number of times, while `main` moves on.
 
+use std::sync::Arc;
+
 use icechunk::Store;
 
 use crate::{
     Centres, Error, LayerInfo, Level, Overview, Result, SnapshotId, Window, World, chunks,
-    index::coordinates, metadata, mosaic::sample,
+    commit::Shared, index::coordinates, metadata, mosaic::sample,
 };
 
 /// One snapshot, open for any number of reads.
@@ -36,14 +38,15 @@ use crate::{
 pub struct View {
     id: SnapshotId,
     pub(crate) store: Store,
+    pub(crate) shared: Arc<Shared>,
 }
 
 impl World {
     /// Open one snapshot for reading. Use [`Self::latest`] for the newest one.
     pub async fn at(&self, id: &SnapshotId) -> Result<View> {
         let store = self.reader(id).await?;
-        let id = id.clone();
-        Ok(View { id, store })
+        let (id, shared) = (id.clone(), self.0.clone());
+        Ok(View { id, store, shared })
     }
 }
 
@@ -141,8 +144,8 @@ impl View {
     /// [`XyzTile::overview_level`](crate::XyzTile::overview_level) to choose
     /// the level for a map tile.
     ///
-    /// Native edits leave stored overviews unchanged, so compare
-    /// [`Overview::source`] with the snapshot that the output should show.
+    /// Native edits leave stored overviews unchanged. To find out whether they
+    /// still match this snapshot, call [`overview_status`](Self::overview_status).
     /// All sampled zones must record the same source and reduction, otherwise
     /// this returns [`Error::Incompatible`]. The native level, and any level
     /// without a stored overview, returns [`Error::NoLevel`]. A plan for

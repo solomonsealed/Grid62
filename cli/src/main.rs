@@ -22,12 +22,12 @@ use std::{
 };
 
 use grid62::{
-    DataType, GeoTiff, GeoTiffReader, Import, Level, MosaicGrid, NoDataPolicy, Reduction,
-    SnapshotId, Window, World, Zone,
+    DataType, GeoTiff, GeoTiffReader, Import, Level, MosaicGrid, NoDataPolicy, OverviewStatus,
+    Reduction, SnapshotId, Window, World, Zone,
     icechunk::{format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tiff::encoder::colortype::Gray32Float;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -129,34 +129,51 @@ async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Leve
     }
 }
 
-// Returns the values and a description of the build they come from.
+// Returns the values and the fields that describe them in every output.
 async fn sample_overview(
     world: &World,
     snapshot: &SnapshotId,
     name: &str,
     size: Level,
     grid: &MosaicGrid,
-) -> Result<(Vec<f32>, Value)> {
-    let view = match world
-        .at(snapshot)
-        .await?
-        .sample_overview(name, size, grid)
-        .await
-    {
+) -> Result<(Vec<f32>, Map<String, Value>)> {
+    let view = world.at(snapshot).await?;
+    let overview = match view.sample_overview(name, size, grid).await {
         Err(grid62::Error::NoLevel(..)) => {
             return Err(format!(
                 "no {size} overview of {name:?} at {snapshot}, run grid62 overviews to store its levels"
             )
             .into());
         }
-        view => view?,
+        overview => overview?,
     };
-    let origin = json!({
-        "level": size.to_string(),
-        "source": view.source.to_string(),
-        "reduction": view.reduction.name()
-    });
-    Ok((view.values, origin))
+    let [level, source] = [size.to_string(), overview.source.to_string()];
+    let entry = |code, finding| {
+        let advice = "Export without --level, or run grid62 overviews and export the new snapshot.";
+        let message = format!("{finding} {advice}");
+        let facts = json!({"level": level, "source": source, "snapshot": snapshot.to_string()});
+        json!([compare::diagnostic(code, &message, facts)])
+    };
+    let (status, diagnostics) = match view.overview_status(name).await? {
+        OverviewStatus::Fresh => ("fresh", json!([])),
+        OverviewStatus::Stale => {
+            let finding = "Native cells were saved after the source of this overview, so it can show old values.";
+            ("stale", entry("overview.stale", finding))
+        }
+        OverviewStatus::Unknown => {
+            let finding =
+                "The history does not show whether this overview matches the native cells.";
+            ("unknown", entry("overview.unknown", finding))
+        }
+    };
+    let reduction = overview.reduction.name();
+    let mut fields = Map::new();
+    fields.insert(
+        "overview".into(),
+        json!({"level": level, "source": source, "reduction": reduction, "status": status}),
+    );
+    fields.insert("diagnostics".into(), diagnostics);
+    Ok((overview.values, fields))
 }
 
 fn check_expected(expected: &SnapshotId, actual: &SnapshotId) -> Result<()> {
@@ -185,8 +202,9 @@ struct Raster<'a> {
     crs: &'static str,
     bounds: [f64; 4],
     shape: [usize; 2],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    overview: Option<&'a Value>,
+    // The `overview` and its `diagnostics`, empty for native cells.
+    #[serde(flatten)]
+    origin: &'a Map<String, Value>,
     values: &'a [f32],
 }
 
@@ -212,8 +230,8 @@ impl Raster<'_> {
     fn save_geotiff(&self, path: &str, grid: &MosaicGrid) -> Result<()> {
         let mut fields =
             json!({"snapshot": self.snapshot, "layer": self.layer, "units": self.units});
-        if let Some(overview) = self.overview {
-            fields["overview"] = overview.clone();
+        for (name, value) in self.origin {
+            fields[name] = value.clone();
         }
         let mut description = String::new();
         for c in fields.to_string().chars() {
@@ -392,13 +410,11 @@ async fn run(args: &[&str]) -> Result<Value> {
             let (native, units) = layer(&world, &snapshot, name).await?;
             let grid = MosaicGrid::geographic(bounds, shape)?;
             let size = size.unwrap_or(native);
-            let (values, overview) = if size == native {
+            let (values, origin) = if size == native {
                 let values = world.at(&snapshot).await?.sample(name, &grid).await?;
-                (values, None)
+                (values, Map::new())
             } else {
-                let (values, origin) =
-                    sample_overview(&world, &snapshot, name, size, &grid).await?;
-                (values, Some(origin))
+                sample_overview(&world, &snapshot, name, size, &grid).await?
             };
             let raster = Raster {
                 snapshot: snapshot.to_string(),
@@ -407,7 +423,7 @@ async fn run(args: &[&str]) -> Result<Value> {
                 crs: "EPSG:4326",
                 bounds,
                 shape,
-                overview: overview.as_ref(),
+                origin: &origin,
                 values: &values,
             };
             if geotiff {
@@ -417,8 +433,8 @@ async fn run(args: &[&str]) -> Result<Value> {
             }
             let mut summary =
                 json!({"snapshot": snapshot.to_string(), "output": output, "shape": shape});
-            if let Some(overview) = overview {
-                summary["overview"] = overview;
+            for (name, value) in origin {
+                summary[name] = value;
             }
             Ok(summary)
         }
