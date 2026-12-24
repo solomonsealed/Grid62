@@ -66,6 +66,8 @@ jobs:
           path: ${{ runner.temp }}/preview/
           if-no-files-found: error
           retention-days: 14
+      - name: Count chunk loads, metadata reads and writes
+        run: cargo +stable test --locked --lib -- --ignored --nocapture operation_counts
       - run: cargo +stable run --locked --example seattle
       - run: cargo +stable test --locked --all-features --examples
       - run: cargo +stable doc --locked --all-features --no-deps
