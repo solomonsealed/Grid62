@@ -5,8 +5,8 @@ use icechunk::{Store, repository::VersionInfo};
 
 use crate::{
     Error, Result, SnapshotId, Window, World, Zone, chunks,
+    index::{take_native_chunks, tile},
     metadata::{self, Layer},
-    pyramid::{take_native_chunks, tile},
     task::run,
 };
 
