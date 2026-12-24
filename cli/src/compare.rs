@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use grid62::{MosaicGrid, MosaicPlan, SnapshotId};
+use grid62::{Level, MosaicGrid, MosaicPlan, SnapshotId, Zone};
 use proj4rs::{Proj, adaptors::transform_xy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -152,7 +152,66 @@ impl Request {
         )?)
     }
 
-    pub(crate) fn manifest(&self, survey: &Comparison, name: &str, level: grid62::Level) -> Value {
+    // Whether the output cell at a centre is a plain copy of a native cell. That
+    // takes the native cell size, edges at whole multiples of it and a centre in
+    // the UTM zone of the grid. The cells of two zones do not line up.
+    fn copies(&self, level: Level, (lon, lat): (f64, f64)) -> bool {
+        let size = level.metres();
+        let shift = |edge: f64| (edge - (edge / size).round() * size).abs();
+        let stretch = (self.cell_size_m - size).abs() * self.rows.max(self.cols) as f64;
+        // Ignore the rounding of a corner or a cell size that a script computed.
+        shift(self.west).max(shift(self.north)) + stretch < 1e-6
+            && Zone::at(lon, lat).is_ok_and(|zone| u32::from(zone.id()) == self.epsg % 100)
+    }
+
+    // What to check before relying on a report, always in this order. The entries
+    // need the request and totals, never single cells.
+    fn diagnostics(
+        &self,
+        manifest: &Value,
+        area: f64,
+        excluded: [usize; 2],
+        resampled: usize,
+    ) -> Vec<Value> {
+        let mut entries = Vec::new();
+        if self.vertical_reference.is_none() {
+            entries.push(diagnostic(
+                "vertical_reference.unknown",
+                "The request names no vertical reference. Check that both surveys use the same one.",
+                json!({}),
+            ));
+        }
+        if self.alignment.is_none() {
+            entries.push(diagnostic(
+                "alignment.unverified",
+                "The request does not say how the surveys were aligned. Check them on stable ground.",
+                json!({}),
+            ));
+        }
+        for (survey, cells) in ["before", "after"].into_iter().zip(excluded) {
+            if cells > 0 {
+                entries.push(diagnostic(
+                    "coverage.retained",
+                    &format!("The {survey} snapshot has stored heights outside its footprint. The comparison leaves them out."),
+                    json!({"survey": survey, "cells": cells, "area_m2": cells as f64 * area}),
+                ));
+            }
+        }
+        if resampled > 0 {
+            entries.push(diagnostic(
+                "sampling.resampled",
+                "Some output cells differ from the native cells in size or position. They use the nearest one.",
+                json!({
+                    "cells": resampled, "area_m2": resampled as f64 * area,
+                    "native": manifest["native"], "grid": manifest["grid"], "sampling": manifest["sampling"]
+                }),
+            ));
+        }
+        entries
+    }
+
+    pub(crate) fn manifest(&self, survey: &Comparison, name: &str, level: Level) -> Value {
+        // Existing readers rely on this text. New findings go into `diagnostics`.
         let warning = if self.vertical_reference.is_none() || self.alignment.is_none() {
             "Unknown vertical reference or alignment. Verify both before interpreting surface differences."
         } else {
@@ -211,6 +270,11 @@ impl Request {
     }
 }
 
+// Scripts match on the code and read the facts. The message is for people.
+fn diagnostic(code: &str, message: &str, facts: Value) -> Value {
+    json!({"code": code, "message": message, "facts": facts})
+}
+
 pub(crate) fn save(path: &Path, value: &Value) -> Result<()> {
     let mut file = BufWriter::new(File::create_new(path)?);
     serde_json::to_writer_pretty(&mut file, value)?;
@@ -263,13 +327,18 @@ pub async fn run(
         return Err("both snapshots need the same native cell size and units m".into());
     }
 
+    let mut resampled = 0;
     let survey =
         Comparison::sample_with(&world, name, level, before, after, grid, |point, a, b| {
+            resampled += usize::from(!request.copies(level, point));
             masks.filter(point, a, b)
         })
         .await?;
     let mut volumes = request.volume_rows(&survey, masks.has_footprints())?;
     let mut manifest = request.manifest(&survey, name, level);
+    manifest["diagnostics"] = request
+        .diagnostics(&manifest, survey.cell_area(), masks.excluded(), resampled)
+        .into();
     eprintln!("{}", manifest["warning"].as_str().unwrap());
     // Atomically reserve a new directory even if another writer raced us.
     // Leave any incomplete files for diagnosis. The manifest is written last.
@@ -296,7 +365,8 @@ pub async fn run(
     save(&output.join("manifest.json"), &manifest)?;
     let mut summary = json!({
         "before": manifest["before"], "after": manifest["after"], "output": output,
-        "net_m3": volumes["selected"]["net_m3"], "measured_area_m2": volumes["selected"]["measured_area_m2"]
+        "net_m3": volumes["selected"]["net_m3"], "measured_area_m2": volumes["selected"]["measured_area_m2"],
+        "diagnostics": manifest["diagnostics"]
     });
     if masks.has_footprints() {
         summary["observations"] = manifest["observations"].clone();
@@ -304,4 +374,57 @@ pub async fn run(
         summary["excluded_area_m2"] = volumes["selected"]["excluded_area_m2"].clone();
     }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grid62::Window;
+
+    #[test]
+    fn a_plain_copy_has_the_corners_of_the_native_cell_at_its_centre() -> Result<()> {
+        for case @ (epsg, west, north, size, level, resampled) in [
+            (32632, 500_000., 300., 10., Level::M10, 0),
+            (32732, 500_000.3, 9_999_999.9, 0.1, Level::Cm10, 0),
+            // Computed values that miss 816,136.7 and 0.1 by their rounding.
+            (32632, 810_878.9 + 52_578. * 0.1, 300., 0.1, Level::Cm10, 0),
+            (32632, 816_136.7, 300., 0.3 - 0.2, Level::Cm10, 0),
+            // Half of each grid lies in the next zone, at 12°E and at 180°.
+            (32632, 833_820., 300., 10., Level::M10, 320),
+            (32633, 165_860., 300., 10., Level::M10, 320),
+            (32760, 833_820., 9_999_910., 10., Level::M10, 320),
+            // Coarser, finer, and shifted to the east or to the south.
+            (32632, 500_000., 400., 20., Level::M10, 640),
+            (32632, 500_000., 300., 5., Level::M10, 640),
+            (32632, 500_005., 300., 10., Level::M10, 640),
+            (32632, 500_000., 299.9, 10., Level::M10, 640),
+        ] {
+            let request: Request = serde_json::from_value(json!({
+                "epsg": epsg, "west": west, "north": north, "cell_size_m": size,
+                "rows": 20, "cols": 32
+            }))?;
+            let false_northing = if epsg > 32700 { 1e7 } else { 0. };
+            let mut count = 0;
+            for (i, &(lon, lat)) in request.grid()?.plan(level)?.centres().iter().enumerate() {
+                let native = Window::at_point(lon, lat, level)?;
+                let [side, _, x, _, _, y] = native.transform();
+                let (col, row) = ((i % 32) as f64, (i / 32) as f64);
+                let same = u32::from(native.zone().id()) == epsg % 100
+                    && [0., 1.].iter().all(|corner| {
+                        let dx = x + corner * side - (west + (col + corner) * size);
+                        let dy =
+                            y - corner * side + false_northing - (north - (row + corner) * size);
+                        dx.abs().max(dy.abs()) < 1e-6
+                    });
+                assert_eq!(
+                    request.copies(level, (lon, lat)),
+                    same,
+                    "{case:?}, cell {i}"
+                );
+                count += usize::from(!same);
+            }
+            assert_eq!(count, resampled, "{case:?}");
+        }
+        Ok(())
+    }
 }
