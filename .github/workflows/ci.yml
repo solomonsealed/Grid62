@@ -106,10 +106,14 @@ jobs:
           package="$PWD/target/package/grid62-$version"
           consumer=$(mktemp -d)
           awk -v v="$version" '$1=="##" {found=($2==v); exit} END {exit !found}' "$package/CHANGELOG.md"
-          for file in SPEC.md LICENSE NOTICE docs/guide.md examples/history/history.svg shared/comparison/mod.rs \
-              shared/comparison/sample.rs shared/comparison/totals.rs shared/comparison/regions.rs \
-              shared/comparison/fixture.rs shared/comparison/raster.rs shared/comparison/change.svg; do
+          for file in SPEC.md LICENSE NOTICE docs/guide.md; do
             test -s "$package/$file"
+          done
+          test ! -e "$package/cli"
+          # The archive holds the small examples only. They must run without the repository.
+          for example in seattle session changes xyz; do
+            cargo +1.95.0 run --offline --locked --manifest-path "$package/Cargo.toml" --target-dir target --example "$example" > "$RUNNER_TEMP/$example.txt"
+            test -s "$RUNNER_TEMP/$example.txt"
           done
           jq -e --arg sha "$GITHUB_SHA" '.git.sha1 == $sha and (.git.dirty != true)' "$package/.cargo_vcs_info.json"
           mkdir "$consumer/src"

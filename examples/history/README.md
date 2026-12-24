@@ -5,7 +5,7 @@ published **3.00 m**. Both answers came from flight C on May 2. The second
 answer reflects a processing correction. On May 20, a reader would have
 seen the corrected value.
 
-![Eight synthetic publications. A zero elevation leads to two new surveys, a correction, a return to survey B, a gap, then two surveys measuring 2.25 m.](history.svg)
+![Eight synthetic publications. A zero elevation leads to two new surveys, a correction, a return to survey B, a gap, then two surveys measuring 2.25 m.](../../cli/src/history/history.svg)
 
 ## Try the example
 
@@ -104,7 +104,7 @@ source layer the report leaves provenance null.
 
 ```sh
 cargo test --locked --example history
-cmp "$work/site/history.svg" examples/history/history.svg
+cmp "$work/site/history.svg" cli/src/history/history.svg
 ```
 
 Fresh runs create different snapshot IDs and reproduce the same SVG.
