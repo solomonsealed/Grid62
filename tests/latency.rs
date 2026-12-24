@@ -11,11 +11,13 @@ use icechunk::{
     config::{ManifestConfig, ManifestPreloadConfig},
     format::format_constants::SpecVersionBin,
     new_in_memory_storage,
-    storage::latency::LatencyStorage,
+    storage::{latency::LatencyStorage, metering::MeteringStorage},
 };
 use tokio::{
+    runtime::Handle,
     sync::RwLock,
-    time::{Instant, timeout},
+    task::yield_now,
+    time::{Instant, sleep, timeout},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -186,6 +188,51 @@ async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
     check(&read.await??, 1000);
     check(&mosaic.await??, 1);
     check(&planned.await??, 1);
+    Ok(())
+}
+
+// Each chunk loads in a task of its own. Dropping a read has to end them all.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_read_sends_no_more_requests() -> Result<()> {
+    let (backend, id) = survey().await?;
+    // Opening loads the newest snapshot. Read an older one that is still to load.
+    let world = World::open(Repository::open(backend.clone()).execute().await?).await?;
+    world.create_layer("later", Level::M1, "m").await?;
+    // Count behind the delay, so that a waiting request counts once it goes on.
+    let meter = Arc::new(MeteringStorage::new(backend));
+    let backend: Backend = meter.clone();
+    let requests = || -> u64 {
+        let operations = meter.snapshot().per_op;
+        operations.values().map(|op| op.requests).sum()
+    };
+    // A window has 1000 cells in each chunk, the mosaic has one.
+    for cells in [1000, 1] {
+        for round in 0.. {
+            let world = remote(&backend).await?;
+            let read = || async {
+                let view = world.at(&id).await?;
+                Result::Ok(match cells {
+                    1 => view.sample(LAYER, &grid(40)?).await?,
+                    _ => view.read(LAYER, window(40)?).await?,
+                })
+            };
+            // Drop the read in the middle of this round of requests.
+            let half = ROUND * round + ROUND / 2;
+            if let Ok(end) = timeout(half, read()).await {
+                check(&end?, cells);
+                // The `repo` file, the snapshot, the chunk index and three
+                // rounds of chunks.
+                assert_eq!(round, 6);
+                break;
+            }
+            let before = requests();
+            yield_now().await;
+            assert_eq!(Handle::current().metrics().num_alive_tasks(), 0);
+            sleep(ROUND * 100).await;
+            assert_eq!(requests(), before);
+            check(&timeout(ROUND * 100, read()).await??, cells);
+        }
+    }
     Ok(())
 }
 

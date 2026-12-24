@@ -1,14 +1,17 @@
 //! Count Grid62 operations for one future, independently of committed keys.
 //! Run the workload with the command in examples/measure.md.
 
+mod viewport;
+
 use std::{cell::Cell, time::Instant};
 
 use icechunk::{Repository, repository::VersionInfo};
 
 use crate::{
-    Level::{Km1, M1, M10, M100, M500},
+    Level::{Km1, M1, M5, M10, M100, M500},
     MosaicGrid, Patch, Reduction, Result, SnapshotId, Window, World, XyzTile, Zone,
 };
+use viewport::LAYER;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Counts {
@@ -236,5 +239,30 @@ async fn operation_counts() -> TestResult<()> {
         .await?;
     assert_eq!(overview.values, [3.5]);
     assert_eq!(overview.source, edit);
+    Ok(())
+}
+
+// The same reads and saves as in examples/viewport, which counts what reaches storage.
+#[tokio::test]
+#[ignore = "opt-in in-memory workload, see examples/viewport/README.md"]
+async fn viewport_operation_counts() -> TestResult<()> {
+    let world = world().await?;
+    let view = world.at(&viewport::survey(&world, 256).await?).await?;
+    let read = view.read(LAYER, viewport::window(256)?);
+    let (_, window) = measure("Window", read).await?;
+    let grid = viewport::grid(M1, 256)?;
+    let (_, mosaic) = measure("Mosaic", view.sample(LAYER, &grid)).await?;
+    let grid = viewport::grid(M5, 256)?;
+    let read = view.sample_overview(LAYER, M5, &grid);
+    let (_, overview) = measure("Overview", read).await?;
+    let edit = world.write(LAYER, viewport::cell()?, &[300.]);
+    let edit = write(&world, "Edit", edit, 1).await?;
+    let refresh = world.refresh_overviews(LAYER, Reduction::Mean);
+    let refresh = write(&world, "Refresh", refresh, 5).await?;
+    let counts = [window, mosaic, overview, edit, refresh].map(|c| [c.loads, c.decodes, c.encodes]);
+    assert_eq!(
+        counts,
+        [[4, 3, 0], [4, 4, 0], [4, 4, 0], [1, 1, 1], [12, 11, 5]]
+    );
     Ok(())
 }

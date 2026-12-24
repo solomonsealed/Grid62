@@ -77,6 +77,7 @@ version. Check the examples again after the final merges.
 | Real elevation | Follow the [Sierra Nevada walkthrough](examples/survey/README.md) and record the source checksum. | For the recorded input, the western control point rises from 2073.248 m to 2073.748 m after a synthetic edit. The eastern one stays at 2057.375 m. |
 | Independent reader | `cargo test --locked --manifest-path interop/Cargo.toml --target-dir target` | A second Rust reader verifies CRS, transform and samples. The [sparse reader](interop/sparse.rs) checks key existence before range reads. Missing chunks yield fill and malformed chunks fail. |
 | Update cost | `cargo run --locked --example measure` | One native chunk changes. Compare counts with the [reference run](examples/measure.md) and record the resolution, backend and build profile with the timing. |
+| Map view cost | `cargo run --release --locked --example viewport` | Requests and changed chunks match the [reference run](examples/viewport/README.md), and the edit changes one native chunk. Compare the peak memory and record the printed versions and the machine. |
 
 The Sierra Nevada guide records an independent GDAL check of exported
 Zarr arrays. Repeat it if the storage layout or georeferencing changes.
