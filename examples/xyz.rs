@@ -26,6 +26,12 @@ fn palette(height: f32) -> [u8; 4] {
     ]
 }
 
+// Row-major RGBA bytes from the northwest. Missing cells are transparent.
+fn render(cells: &[f32], colour: impl Fn(f32) -> [u8; 4]) -> Vec<u8> {
+    let pixel = |&cell: &f32| if cell.is_nan() { [0; 4] } else { colour(cell) };
+    cells.iter().flat_map(pixel).collect()
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let storage = icechunk::new_in_memory_storage().await?;
@@ -38,9 +44,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     let tile = XyzTile::new(11, 341, 782)?;
-    let rgba = world
-        .tile_rgba_at(&id, "height", Level::M50, tile, palette)
-        .await?;
+    let cells = world.at(&id).await?.sample("height", &tile.grid()?).await?;
+    let rgba = render(&cells, palette);
 
     // PPM stores RGB, so give transparent pixels a midnight blue background.
     let mut out = BufWriter::new(io::stdout().lock());
@@ -54,4 +59,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     out.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_cells_are_transparent_and_never_coloured() {
+        let colour = |cell: f32| {
+            assert!(!cell.is_nan());
+            [cell as u8, 100, 200, 128]
+        };
+        let rgba = render(&[9., f32::NAN, 0.], colour);
+        assert_eq!(rgba, [9, 100, 200, 128, 0, 0, 0, 0, 0, 100, 200, 128]);
+    }
 }

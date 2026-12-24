@@ -193,7 +193,7 @@ grid62 --help
 | Save several edits or layers in one snapshot | [`World::update`][update] |
 | See what changed between two snapshots | [`World::changed_windows`][changed_windows], [example](examples/changes.rs) |
 | Store coarser copies for zooming out | [`World::rebuild_overviews`][rebuild_overviews], [guide](docs/guide.md#store-coarser-views) |
-| Draw tiles for a web map | [`World::tile_rgba_at`][tile_rgba_at], [example](examples/xyz.rs) |
+| Draw tiles for a web map | [`XyzTile`][xyz_tile], [example](examples/xyz.rs) |
 | Store your own data in the same snapshot | [`World::stage`][stage], [example](examples/session.rs) |
 | Keep the data on S3 or Cloudflare R2 | [Example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md) |
 | Read the data in Python | [Guide](docs/guide.md#read-from-python) |
@@ -202,7 +202,7 @@ grid62 --help
 [update]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.update
 [changed_windows]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.changed_windows
 [rebuild_overviews]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.rebuild_overviews
-[tile_rgba_at]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.tile_rgba_at
+[xyz_tile]: https://docs.rs/grid62/latest/grid62/struct.XyzTile.html
 [stage]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.stage
 
 ## Good to know

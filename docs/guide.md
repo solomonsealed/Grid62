@@ -97,6 +97,8 @@ still read and update them. Your code needs these changes:
   The values are the same. A plan for another cell size still returns
   `Error::NoLevel` for native cells. For an overview it now returns
   `Error::PlanLevel`.
+- `World::tile_rgba_at` is gone. Sample `&tile.grid()?` with `View::sample` and
+  copy `render` from the [XYZ example](../examples/xyz.rs) to colour the cells.
 
 If your `Cargo.toml` names Icechunk, change its version to 2.6 as well.
 
@@ -362,11 +364,11 @@ cargo run --example xyz > island.ppm
 Mercator square. Zoom runs from 0 to 24. Columns wrap at the date line.
 Rows increase south within `0..2^zoom`, clipping the map at ±85.05112878°.
 
-Pass the same snapshot ID and palette to `world.tile_rgba_at` for every
-tile in a map. It samples the native cell at each pixel centre, so stale
-overviews cannot affect the result. At low zoom this can skip small features
-and read many chunks. NaN becomes transparent black. The palette maps other
-values to RGBA bytes. For raw values pass `&tile.grid()?` to `View::sample`.
+Open the snapshot with `world.at(&id)` once and pass `&tile.grid()?` to
+`View::sample` for every tile in a map. It returns the native cell at each
+pixel centre, so stale overviews cannot affect the result. At low zoom this can
+skip small features and read many chunks. The example's `render` function turns
+the cells into RGBA bytes, with transparent pixels for missing cells.
 
 At low zoom, sample a [stored overview](#store-coarser-views) instead.
 `overview_level` picks the coarsest one whose cells are no larger than a
