@@ -87,6 +87,11 @@ corresponding areas in square metres.
 - `excluded_stored_cells` counts heights outside the supplied footprint.
 - `observed_cells` counts the remaining heights.
 
+If a footprint excludes stored heights, [`diagnostics`](README.md#read-the-diagnostics)
+has a `coverage.retained` entry with the survey, cells and area. The example
+reports 4 cells or 400 m² for the `after` survey. Without the footprint there
+is no such entry, although the heights in the east are equal.
+
 The report copies each supplied file byte for byte as
 `before-footprint.geojson` or `after-footprint.geojson`, including any
 private properties. Review these before sharing. Reuse the saved files

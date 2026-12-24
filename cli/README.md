@@ -250,7 +250,7 @@ With footprints, a grid lacking paired observations yields coverage and
 | `regions.geojson` | Selected cells in WGS 84 longitude and latitude, grouped by sign and shared sides into [regions](../examples/regions/README.md) |
 | `volume.json` | Raw, selected and sensitivity results with measured, excluded and detected areas and signed net volume |
 | `request.json` | Ready-to-use comparison request within the 64 KiB input limit |
-| `manifest.json` | Snapshot IDs, layer, grid, sampling, units, warnings and normalized request with defaults |
+| `manifest.json` | Snapshot IDs, layer, grid, sampling, units, warning, [diagnostics](#read-the-diagnostics) and normalized request with defaults |
 
 The manifest is written last. Only use a successful run. A failed write may
 leave partial files, and rerunning always requires a new directory. To
@@ -268,6 +268,40 @@ manifest's `request_file` names the replay input. Its `request` object
 includes defaults, so extracting it with `jq` can exceed 64 KiB. Grid62
 saves compact JSON when it fits and preserves every setting. Otherwise
 it copies the original request bytes.
+
+### Read the diagnostics
+
+`diagnostics` lists what to check before you rely on a report. The printed
+summary, `manifest.json` and the `comparison` in `volume.json` hold the same
+entries. They never change the results or the exit status.
+
+```sh
+jq -c '.diagnostics[] | [.code, .facts.cells]' "$work/report/manifest.json"
+```
+
+This example prints `["sampling.resampled",320]`. Match on `code` in a
+script. The wording of `message` can change, and new codes can be added.
+Entries keep the order of this table.
+
+| `code` | Applies when | `facts` |
+| --- | --- | --- |
+| `vertical_reference.unknown` | The request has no `vertical_reference` | `{}` |
+| `alignment.unverified` | The request has no `alignment` | `{}` |
+| `coverage.retained` | A [footprint](FOOTPRINTS.md) excludes stored heights, with one entry per survey | `survey` (`before` or `after`), `cells`, `area_m2` |
+| `sampling.resampled` | Some output cells are not plain copies of native cells | `cells`, `area_m2`, `native` cell size, output `grid`, `sampling` method |
+
+An empty list does not vouch for the surveys. A supplied vertical reference
+or alignment is your statement, and Grid62 neither checks nor applies it.
+
+An output cell is a plain copy if the grid has the native cell size, `west`
+and `north` are whole multiples of that size, and the zone of the grid is the
+[primary zone](../SPEC.md#cell-addresses) of the cell's centre. Any other cell
+takes the value of the native cell around its centre. A different cell size or
+a shifted corner affects the whole grid. A zone edge affects only the part
+beyond it, where the native cells do not line up with the grid. In this
+example that is the half east of 12°E, including the cells without a height.
+The entry does not cover an earlier import, which can resample the survey as
+well.
 
 ### Verify the totals
 

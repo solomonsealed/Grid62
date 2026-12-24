@@ -789,6 +789,23 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     assert_eq!(obs["after"]["stored_missing_cells"], 6);
     assert_eq!(obs["after"]["excluded_stored_cells"], 4);
     assert_eq!(obs["after"]["observed_cells"], 6);
+    assert_eq!(
+        diagnostic_codes(&masked),
+        [
+            "vertical_reference.unknown",
+            "alignment.unverified",
+            "coverage.retained",
+            "sampling.resampled"
+        ]
+    );
+    assert_eq!(
+        masked["diagnostics"][2]["facts"],
+        json!({"survey": "after", "cells": 4, "area_m2": 4_000_000.})
+    );
+    // The grid uses the native cells of zone 32, but half of it is in zone 33.
+    let facts = &masked["diagnostics"][3]["facts"];
+    assert_eq!(facts["cells"], 8);
+    assert_eq!(facts["area_m2"], 8_000_000.);
     let masked_sites = cli.raster("west/sites.json")?;
     let west = cli.raster("west/manifest.json")?;
     assert_eq!(masked_sites["comparison"], west);
@@ -838,6 +855,15 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
     )?;
     compare(before, after, "repeat")?;
     cli.check_replay("out", "repeat")
+}
+
+// The codes in a summary or manifest, in their order.
+fn diagnostic_codes(report: &Value) -> Vec<&str> {
+    let entries = report["diagnostics"].as_array().unwrap();
+    entries
+        .iter()
+        .map(|entry| entry["code"].as_str().unwrap())
+        .collect()
 }
 
 // Two rows of 10 m PixelIsArea cells at (500000, 100) in EPSG:32632.
@@ -1051,12 +1077,20 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
     };
     let stored = compare("stored", &[])?;
     assert!(stored.get("observations").is_none());
+    // Equal heights in the east alone do not show that the flight missed it.
+    let unstated = ["vertical_reference.unknown", "alignment.unverified"];
+    assert_eq!(diagnostic_codes(&stored), unstated);
     assert_eq!(stored["measured_area_m2"], 800.);
     assert_eq!(stored["net_m3"], 400.);
     let observed = compare("paired", &["--after-footprint", "west.geojson"])?;
     assert_eq!(observed["net_m3"], stored["net_m3"]);
     assert_eq!(observed["measured_area_m2"], 400.);
     assert_eq!(observed["excluded_area_m2"], 400.);
+    assert_eq!(diagnostic_codes(&observed)[2..], ["coverage.retained"]);
+    assert_eq!(
+        observed["diagnostics"][2]["facts"],
+        json!({"survey": "after", "cells": 4, "area_m2": 400.})
+    );
     let manifest = cli.raster("paired/manifest.json")?;
     assert_eq!(manifest["observations"], observed["observations"]);
     let obs = &manifest["observations"];
@@ -1102,7 +1136,7 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
         [[8.999,0],[9.001,0],[9.001,0.002],[8.999,0.002],[8.999,0]],
         [[9.00009,0.0006],[9.00018,0.0006],[9.00018,0.0009],[9.00009,0.0009],[9.00009,0.0006]]]}}"#,
     )?;
-    compare(
+    let hole = compare(
         "hole",
         &[
             "--before-footprint",
@@ -1111,6 +1145,13 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
             "hole.geojson",
         ],
     )?;
+    assert_eq!(diagnostic_codes(&hole)[2..], ["coverage.retained"; 2]);
+    for (i, facts) in [
+        (2, json!({"survey": "before", "cells": 4, "area_m2": 400.})),
+        (3, json!({"survey": "after", "cells": 2, "area_m2": 200.})),
+    ] {
+        assert_eq!(hole["diagnostics"][i]["facts"], facts);
+    }
     let hole = cli.raster("hole/volume.json")?;
     assert_eq!(hole["raw"]["net_m3"], 200.);
     assert_eq!(hole["selected"]["measured_area_m2"], 200.);
@@ -1120,6 +1161,14 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
         cli.raster("hole/regions.geojson")?["regions"][0]["area_m2"],
         200.
     );
+
+    // A footprint around all stored heights excludes none.
+    fs::write(
+        cli.0.join("all.geojson"),
+        br#"{"type":"Polygon","coordinates":[[[8.999,0],[9.001,0],[9.001,0.002],[8.999,0.002],[8.999,0]]]}"#,
+    )?;
+    let all = compare("all", &["--after-footprint", "all.geojson"])?;
+    assert_eq!(diagnostic_codes(&all), unstated);
 
     // Overlapping features describe one observation even without feature IDs.
     let east = json!({"type":"Feature","geometry":{"type":"MultiPolygon","coordinates":[[[
@@ -1174,7 +1223,7 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
 
     assert_eq!(cli.success(&["inspect", "repo"])?["snapshot"], after);
     assert_ne!(import("first.tif", after)?["snapshot"], after);
-    cli.success(&[
+    let replay = cli.success(&[
         "compare",
         "repo",
         "height",
@@ -1185,7 +1234,99 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
         "--after-footprint",
         "paired/after-footprint.geojson",
     ])?;
+    assert_eq!(replay["diagnostics"], observed["diagnostics"]);
     cli.check_replay("paired", "replay")
+}
+
+#[test]
+fn diagnostics_name_missing_statements_and_resampled_cells() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |height, previous: &Value| -> Result<Value> {
+        flat_survey(&cli, "survey.tif", 4, height)?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            "survey.tif",
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let before = import(10., &layer)?;
+    let after = import(11., &before)?;
+    // Returns the manifest once the other two places hold the same entries.
+    let compare = |dir: &str, request: &Value| -> Result<Value> {
+        fs::write(cli.0.join("grid.json"), request.to_string())?;
+        let output = cli.run(&[
+            "compare",
+            "repo",
+            "height",
+            before["snapshot"].as_str().unwrap(),
+            after["snapshot"].as_str().unwrap(),
+            "grid.json",
+            dir,
+        ])?;
+        assert!(output.status.success());
+        let manifest = cli.raster(&format!("{dir}/manifest.json"))?;
+        let summary: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(summary["diagnostics"], manifest["diagnostics"]);
+        let volume = cli.raster(&format!("{dir}/volume.json"))?;
+        assert_eq!(volume["comparison"], manifest);
+        let warning = manifest["warning"].as_str().unwrap();
+        assert_eq!(String::from_utf8(output.stderr)?, format!("{warning}\n"));
+        Ok(manifest)
+    };
+
+    // A grid on the native cells and both statements leave nothing to list.
+    let request = json!({
+        "epsg":32632, "west":500000, "north":100, "cell_size_m":10, "rows":2, "cols":4,
+        "vertical_reference":"EGM2008", "alignment":"fitted to the access road"
+    });
+    let supplied = compare("supplied", &request)?;
+    assert_eq!(supplied["diagnostics"], json!([]));
+    assert_eq!(
+        supplied["warning"],
+        "Vertical reference and alignment supplied by caller. Grid62 has not verified either."
+    );
+    let [vertical, alignment] = ["vertical_reference.unknown", "alignment.unverified"];
+    for (dir, missing, expected) in [
+        ("vertical", vec!["vertical_reference"], vec![vertical]),
+        ("alignment", vec!["alignment"], vec![alignment]),
+        (
+            "neither",
+            vec!["alignment", "vertical_reference"],
+            vec![vertical, alignment],
+        ),
+    ] {
+        let mut request = request.clone();
+        for field in missing {
+            request.as_object_mut().unwrap().remove(field);
+        }
+        let manifest = compare(dir, &request)?;
+        assert_eq!(diagnostic_codes(&manifest), expected);
+        assert_eq!(
+            manifest["warning"],
+            "Unknown vertical reference or alignment. Verify both before interpreting surface differences."
+        );
+    }
+
+    // Another resolution or a shifted grid resamples all eight cells.
+    for (field, value, area) in [("cell_size_m", 5, 200.), ("west", 500_002, 800.)] {
+        let mut request = request.clone();
+        request[field] = json!(value);
+        let manifest = compare(field, &request)?;
+        assert_eq!(diagnostic_codes(&manifest), ["sampling.resampled"]);
+        assert_eq!(
+            manifest["diagnostics"][0]["facts"],
+            json!({
+                "cells": 8, "area_m2": area, "native": "10m",
+                "grid": manifest["grid"], "sampling": manifest["sampling"]
+            })
+        );
+    }
+    Ok(())
 }
 
 #[test]

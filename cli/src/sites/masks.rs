@@ -42,6 +42,11 @@ impl Masks {
         self.before.footprint.is_some() || self.after.footprint.is_some()
     }
 
+    /// Number of stored heights outside the footprint, for `before` and `after`.
+    pub fn excluded(&self) -> [usize; 2] {
+        [self.before.excluded, self.after.excluded]
+    }
+
     pub fn filter(&mut self, point: (f64, f64), before: f32, after: f32) -> (f32, f32) {
         // Only site summaries need the centres after the sampling pass.
         if self.sites.is_some() {
