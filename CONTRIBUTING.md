@@ -101,3 +101,29 @@ The [Go reader](interop/cross-zone/main.go) shares no code with Grid62. It uses
 icechunk-go, zarr-go and geodesy-go at the versions in `go.mod`. The Python reader
 uses zarr-python and [PROJ](https://proj.org), but its Icechunk package contains
 the same Rust code as Grid62.
+
+## Open the survey in RustGIS
+
+This optional check reads the same survey in [RustGIS](https://rustgis.app), a
+desktop GIS, and leaves a map to [look at](RELEASE.md#reproduce-the-survey-reports).
+It needs Go 1.26 and Python 3.12 or newer. It opens no window, and CI does not run it.
+
+```sh
+work=$(mktemp -d)
+python3 -m venv my-rustgis
+my-rustgis/bin/pip install --only-binary :all: rustgis==0.12.0
+cargo build --locked --manifest-path cli/Cargo.toml --target-dir target
+cargo run --locked --manifest-path interop/Cargo.toml --target-dir target \
+  --example cross-zone-fixture -- "$work/survey"
+my-rustgis/bin/python interop/cross-zone/rustgis_check.py "$work/survey" target/debug/grid62
+```
+
+The script serves the repository to this computer only, with the read-only server
+of icechunk-go at the version in [go.mod](interop/cross-zone/go.mod). RustGIS reads
+the site from `/zarr/{snapshot}/` in both zones. Its position, units and cells must
+match in each snapshot of the fixture, and the differences must match `change.tif`,
+`coverage.tif` and the totals in `volume.json`.
+
+A saved map holds copies of the surveys, so it looks right whatever the repository
+holds. After a later import, the script therefore reopens the map, makes sure that
+RustGIS reads nothing while the server is stopped, and reads all snapshots again.
