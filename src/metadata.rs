@@ -307,11 +307,7 @@ impl Layer<'_> {
 }
 
 fn overview_attributes(source: &SnapshotId, reduction: Reduction) -> Value {
-    let method = match reduction {
-        Reduction::Mean => "mean",
-        Reduction::Mode => "mode",
-    };
-    json!({"grid62:overview": {"source": source.to_string(), "reduction": method}})
+    json!({"grid62:overview": {"source": source.to_string(), "reduction": reduction.name()}})
 }
 
 fn array_metadata(zone: Zone, level: Level, units: &str, data_type: DataType) -> Value {

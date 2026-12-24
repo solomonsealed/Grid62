@@ -61,6 +61,7 @@ use GeoTiffError::Unsupported;
 /// How [streaming imports](World::write_geotiff_with_policy) handle NaN
 /// and GDAL no-data pixels inside the GeoTIFF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NoDataPolicy {
     /// Keep the previous value when applying a patch.
     #[default]

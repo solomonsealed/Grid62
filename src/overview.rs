@@ -4,11 +4,22 @@ use crate::{Error, Level, Result, Window};
 
 /// How to combine cells when building an overview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Reduction {
     /// Arithmetic mean of the non-NaN cells, accumulated in f64.
     Mean,
     /// Most frequent non-NaN value. The first to reach the winning count wins a tie.
     Mode,
+}
+
+impl Reduction {
+    /// Name stored with each overview, `"mean"` or `"mode"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mean => "mean",
+            Self::Mode => "mode",
+        }
+    }
 }
 
 impl Level {

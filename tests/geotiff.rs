@@ -625,12 +625,12 @@ async fn compare_with_geographic_sampling(
     let mut reader = GeoTiffReader::new(tagged.clone(), 1 << 20)?;
     let source = GeoTiff::read(tagged)?;
     let codes = GeoTiff::read(numbered(epsg, origin, shape, None)?)?;
-    let sample = |lon, lat| match policy {
-        NoDataPolicy::Preserve => source.sample(lon, lat),
-        NoDataPolicy::Clear => {
-            let code = codes.sample(lon, lat)?;
-            Some(if code == -9999. { f32::NAN } else { code })
+    let sample = |lon, lat| {
+        if matches!(policy, NoDataPolicy::Preserve) {
+            return source.sample(lon, lat);
         }
+        let code = codes.sample(lon, lat)?;
+        Some(if code == -9999. { f32::NAN } else { code })
     };
     let bounds = source.bounds();
     let mut results = Vec::new();
