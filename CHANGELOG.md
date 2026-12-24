@@ -1,5 +1,56 @@
 # Grid62 release notes
 
+## 0.2.0
+
+Existing repositories open without a migration, and programs with Grid62 0.1.3
+can still read and update them.
+
+### Change your code
+
+The guide shows
+[each replacement](https://github.com/solomonsealed/Grid62/blob/v0.2.0/docs/guide.md#upgrade-from-grid62-01).
+
+- Grid62 needs Rust 1.95 and uses Icechunk 2.6, which opens repositories with
+  `Repository::create(storage).execute()` and
+  `Repository::open(storage).execute()`. The default feature `icechunk-2-2` is
+  now `icechunk-2-6`. Without it, an application can choose another 2.x release
+  from 2.5 on.
+- `World::at` opens a view of one snapshot for any number of reads. Its methods
+  `View::sample` and `View::sample_overview` replace all seven `World::mosaic`
+  methods. Both accept a `MosaicGrid` or a `MosaicPlan`.
+- `World::tile_rgba_at` is gone. The
+  [XYZ example](https://github.com/solomonsealed/Grid62/blob/v0.2.0/examples/xyz.rs)
+  has a short function that colours a tile.
+- A `match` on a `Reduction` or a `NoDataPolicy` needs a `_` arm.
+
+### Several programs can save at once
+
+- Changes to different chunks are combined. If two programs change the same
+  chunk, `World::write` and `World::update` apply the edit again on top, while
+  imports return an error and save nothing. The guide
+  [lists every call](https://github.com/solomonsealed/Grid62/blob/v0.2.0/docs/guide.md#save-from-several-programs).
+- `World::commit` saves a session that you edited yourself, with or without your
+  own data in it. Use it instead of Icechunk's commit.
+- `Error::is_conflict` recognizes a save that has to be repeated.
+- In a local folder, Grid62 locks the file `grid62.lock` while it saves. Grid62
+  0.1.3 and earlier do not use this lock. Update all programs that save to the
+  same folder, or let them take turns.
+- After a lost connection, Grid62 checks whether the save worked.
+- An overview refresh covers edits that were saved during the previous build.
+
+### Fixes
+
+- A loop over buffered reads could wait forever if its body called Grid62 again.
+
+### Good to know
+
+- With Icechunk 2.6, each save makes one more small request. With a simulated
+  delay of 30 ms per request, saving one cell takes 410 ms instead of 380 ms.
+- Icechunk 2.6 names the zone, layer and chunk in the `User-Agent` header of its
+  requests. The access logs of a bucket then show which areas a program reads.
+- The archive on crates.io holds only the small examples. The larger ones are in
+  the repository.
+
 ## 0.1.3
 
 ### Fixes
