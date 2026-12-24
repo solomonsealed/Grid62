@@ -113,9 +113,11 @@ two results.
 - **Samples:** the script prints `RustGIS 0.12.0 and Grid62 read the same 640 cells`.
 - **By eye:** look at `change.png` and `coverage.png`, or open `map.rgis` in RustGIS
   and show one raster at a time. In `change`, the raised pad crosses the line at 12°E
-  without a step, unchanged ground is dark blue and the three gaps are blank. In
-  `coverage`, the gap in the northwest is yellow for lost, the one in the southeast
-  purple for new and the one in the northeast grey for missing in both.
+  and its stepped outline matches the
+  [map of the terrain example](examples/terrain/README.md). Unchanged ground is dark
+  blue and the three gaps are blank. In `coverage`, the gap in the northwest is yellow
+  for lost, the one in the southeast purple for new and the one in the northeast grey
+  for missing in both.
 
 Repeat the comparison [with site boundaries](cli/SITES.md). Expect 137
 centres and +8,600 m³ on the pad. The two corners have 18 measured cells
