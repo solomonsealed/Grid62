@@ -53,7 +53,8 @@ The access logs of the bucket therefore show which areas a program uses.
 
 Window reads, mosaics and tiles request up to 16 chunks at a time and decode
 them one by one. On top of the returned values, allow for 16 compressed
-chunks and one decoded chunk of up to 4 MB.
+chunks and one decoded chunk of up to 4 MB. To cancel a read, drop its future.
+Its [requests stop](../examples/viewport/README.md#cancelled-reads) as well.
 
 ### Choose another Icechunk release
 
@@ -474,6 +475,9 @@ imports, aligned reads, cross-zone mosaics, a one-cell edit, selective
 refresh and full rebuild. The [reference results](../examples/measure.md) show how
 many compressed chunks each commit wrote. The example uses in-memory
 storage and needs no downloads beyond the Rust dependencies.
+
+The [map view example](../examples/viewport/README.md) counts the requests, bytes
+and memory that one view across two zones needs.
 
 ## Import a GeoTIFF
 

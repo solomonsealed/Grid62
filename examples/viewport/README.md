@@ -1,0 +1,97 @@
+# What does one map view cost?
+
+A map shows 256 × 256 cells of a saved snapshot at 12°E, where zones 32 and 33
+meet. This example counts the requests and bytes that such reads need, and the
+memory of the program. It also changes one cell and refreshes the overviews.
+
+Run it from the repository root. It builds a small synthetic survey in the
+temporary folder and removes it at the end.
+
+```sh
+cargo run --release --locked --example viewport
+```
+
+For a larger view, add the number of cells per side, for example `-- 1024`.
+Above 65,536 cells it skips the comparison, because `grid62 compare` takes no
+larger grid.
+
+## Reference run
+
+| Step | Requests | Changed chunks | Downloaded | Uploaded | Peak memory | Time | Longest poll |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Edit | 13 | 1 | 635 kB | 672 kB | 22.4 MB | 37.3ms | 27.5ms |
+| Refresh | 36 | 5 | 947 kB | 197 kB | 30.7 MB | 102.9ms | 11.6ms |
+| Open | 9 | 0 | 71 kB | 0 kB | 15.7 MB | 3.3ms | 137.9µs |
+| Window, first | 4 | 0 | 1935 kB | 0 kB | 24.0 MB | 10.1ms | 8.5ms |
+| Window, repeated | 3 | 0 | 1935 kB | 0 kB | 24.0 MB | 9.4ms | 5.3ms |
+| Mosaic, first | 6 | 0 | 1962 kB | 0 kB | 25.4 MB | 48.2ms | 33.2ms |
+| Mosaic, repeated | 4 | 0 | 1962 kB | 0 kB | 25.4 MB | 47.1ms | 34.3ms |
+| Overview, first | 6 | 0 | 328 kB | 0 kB | 25.7 MB | 38.9ms | 33.0ms |
+| Overview, repeated | 4 | 0 | 328 kB | 0 kB | 25.7 MB | 39.3ms | 32.4ms |
+| Comparison, first | 14 | 0 | 3925 kB | 0 kB | 27.3 MB | 64.9ms | 34.7ms |
+| Comparison, repeated | 11 | 0 | 3924 kB | 0 kB | 27.3 MB | 59.7ms | 33.3ms |
+
+This run used Grid62 0.2.0, Icechunk 2.6.0 and Rust 1.100.1 with the release
+profile, local files, Linux x86-64 and an AMD Ryzen 7 3700X. Other programs kept
+about 6 of its 16 threads busy, so take the times as examples.
+
+- **Edit** changes one native chunk, and **Refresh** one chunk in each of five
+  overview levels. All reads use the snapshot from before the edit.
+- **Open** opens the repository and that snapshot.
+- **Window** reads cells of zone 32, **Mosaic** the same area from both zones and
+  **Overview** five times the width in 5 m cells. Each touches four chunks. One
+  chunk of the window has no data and costs no request.
+- **Comparison** samples the mosaic before and after the edit, like
+  `grid62 compare` without its regions and files.
+
+Each read runs three times with empty Icechunk caches (first) and once more right
+after (repeated). The times are medians. The edit and the refresh run once. A
+repeated read downloads its chunks again, because Icechunk keeps none by default.
+
+The example fails if a read returns different cells the next time, or if
+requests or changed chunks differ from this table. CI runs it too.
+
+## What is counted
+
+- **Requests** are calls to Icechunk's storage. They include metadata and the
+  search for two files that do not exist here, `config.yaml` and
+  `refs/branch.main/ref.json`.
+- **Downloaded** and **Uploaded** are the bytes of these calls. Only downloads of
+  Icechunk's small `repo` file are missing, 3 kB for **Open**.
+- **Changed chunks** differ between the snapshots before and after a save.
+- **Peak memory** is the most resident memory of a process that runs only this
+  step. It includes the program and opening the repository. Only Linux reports it.
+- **Longest poll** is the longest time that the step ran without waiting.
+
+Icechunk's `MeteringStorage` counts the requests and bytes. It sits in front of
+the backend, so retries and HTTP headers do not show. Icechunk 2.5 gives the same
+counts. The other columns do not depend on it.
+
+Icechunk splits local files above 4 KiB into up to five requests. The example
+turns this off, because S3 also gets one request for a file of up to 12 MiB.
+
+The work inside Grid62 is [counted separately](../measure.md#count-work-inside-a-transaction).
+Each of the three views loads four chunks. The edit loads and encodes one, and
+the refresh loads 12 and encodes five.
+
+```sh
+cargo test --locked --lib viewport_operation_counts -- --ignored --nocapture
+```
+
+## Cancelled reads
+
+Drop the future of a read to cancel it. This test delays every request and drops
+a read of 40 chunks at each stage.
+
+```sh
+cargo test --locked --test latency cancelled
+```
+
+None of the waiting requests reaches storage, and no other request follows. The
+next read returns all cells. Two things can still go on for a while.
+
+- A read stops only where it waits. It decodes all chunks that have arrived in
+  one go. **Longest poll** shows how long that takes.
+- When you open a snapshot, Icechunk loads it in a task of its own. For layers
+  with names like `height` or `depth`, this task also loads the chunk index. It
+  goes on after you cancel.

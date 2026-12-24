@@ -60,6 +60,8 @@ jobs:
           "$RUNNER_TEMP/python/bin/python" interop/cross-zone/check.py "$RUNNER_TEMP/grid62-survey" target/debug/grid62
       - name: Compare refreshed and rebuilt overview payloads
         run: cargo +stable run --locked --example measure
+      - name: Count storage requests for one map view
+        run: cargo +stable run --locked --example viewport
       - name: Assemble the offline project site
         run: |
           rustfmt +stable --edition 2024 --check site/build.rs

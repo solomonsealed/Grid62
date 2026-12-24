@@ -96,7 +96,8 @@ scope. For a successful operation the columns mean the following.
   previous head. A read or unchanged snapshot contributes zero.
 
 The counts describe library operations. Icechunk caching, manifests and
-storage layout determine physical requests. Use elapsed time for local
+storage layout determine physical requests, which the
+[map view example](viewport/README.md) counts. Use elapsed time for local
 comparisons only. No timing threshold is asserted.
 
 ### Baseline before chunk reuse
