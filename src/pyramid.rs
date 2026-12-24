@@ -302,8 +302,9 @@ impl View {
     /// Comparing [`Overview::source`] with [`id`](Self::id) cannot tell, because
     /// a build is saved as a snapshot of its own. This looks for native edits in
     /// the history between the two, including those saved while the build ran.
-    /// Other layers and application data do not count. An edit counts even if a
-    /// later one undid it.
+    /// Other layers and application data outside the groups of this layer do not
+    /// count, unless a group or array was moved. An edit counts even if a later
+    /// one undid it.
     ///
     /// Unless the answer is [`Fresh`](OverviewStatus::Fresh), read native cells,
     /// or call [`World::refresh_overviews`] and open the snapshot it returns.
@@ -312,9 +313,9 @@ impl View {
     /// Reads do not run this check. It loads a small object for each snapshot
     /// saved since the source, so run it once per view.
     ///
-    /// A layer without stored overviews returns [`Error::NoLevel`]. Records that
-    /// are damaged or differ between levels or zones return
-    /// [`Error::Incompatible`].
+    /// A layer without stored overviews returns [`Error::NoLevel`]. A 1 km layer
+    /// has no coarser level and returns [`Error::NoOverview`]. Records that are
+    /// damaged or differ between levels or zones return [`Error::Incompatible`].
     ///
     /// ```
     /// # use grid62::{Level, OverviewStatus, Reduction, Window, World, icechunk::{self, Repository}};

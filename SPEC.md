@@ -177,18 +177,21 @@ without writing.
 
 | Overviews | What the history shows |
 | --- | --- |
-| Unknown | `source` or the build is missing, or snapshots after `source` were removed. Or the collected changes move any group or array, add, update or delete one of this layer, or touch a chunk of its overviews. |
+| Unknown | `source` or the build is missing, or snapshots after `source` were removed. Or the collected changes move any group or array, add, update or delete one of this layer, or touch any chunk of this layer that is not native. |
 | Stale | Otherwise, the changes write or delete a native chunk of this layer in any zone |
 | Fresh | None of the above |
 
-The groups and arrays of a layer are `layers/LAYER` and everything under
-`ZONE/LAYER`. Other layers and application data do not count. A written chunk
-counts even if a later edit restored its values.
+The groups and arrays of a layer are `layers/LAYER`, `ZONE/LAYER` and
+everything under them, even if another program stored it. Apart from moves,
+changes elsewhere do not count. A written chunk counts even if a later edit
+restored its values.
 
 Icechunk's `diff` lists the changes between two snapshots. Ask for those from
 `source` to the parent of the build and from the build to the snapshot being
-read. The changes of removed snapshots can be missing there. Icechunk's `repo`
-file names them as `pruned_ancestor_tx_logs` of the next snapshot that remains.
+read. Groups and arrays that were added and removed again in between are not
+listed and do not count. The changes of removed snapshots can be missing too.
+Icechunk's `repo` file names them as `pruned_ancestor_tx_logs` of the next
+snapshot that remains.
 
 `View::overview_status` follows these steps, and `World::refresh_overviews` reads
 the history in the same way. With the same reduction, a refresh writes nothing if

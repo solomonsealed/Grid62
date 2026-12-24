@@ -206,6 +206,24 @@ async fn unrelated_commits_are_noops_but_external_overview_edits_trigger_rebuild
     Ok(())
 }
 
+// SPEC.md counts everything under the groups of a layer, whoever stored it.
+#[tokio::test]
+async fn application_data_inside_a_layer_is_never_fresh() -> Result<()> {
+    let world = world().await?;
+    world.create_layer("height", M500, "m").await?;
+    let array = r#"{"zarr_format":3,"node_type":"array","shape":[1],"data_type":"uint8","fill_value":0,"chunk_grid":{"name":"regular","configuration":{"chunk_shape":[1]}},"chunk_key_encoding":{"name":"default"},"codecs":[{"name":"bytes"}],"attributes":{}}"#;
+    for group in ["layers/height", "10/height"] {
+        for (key, value) in [("zarr.json", array), ("c/0", "1")] {
+            let built = world.refresh_overviews("height", Mean).await?;
+            assert_eq!(status(&world, &built, "height").await?, Fresh);
+            let key = format!("{group}/quality/{key}");
+            let id = edit(&world, async |store| store.set(&key, value.into()).await).await?;
+            assert_eq!(status(&world, &id, "height").await?, Unknown, "{key}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn reduction_change_then_deletion_and_addition_across_zones() -> Result<()> {
     let world = world().await?;
