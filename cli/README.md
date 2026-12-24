@@ -294,13 +294,14 @@ An empty list does not vouch for the surveys. A supplied vertical reference
 or alignment is your statement, and Grid62 neither checks nor applies it.
 
 An output cell is a plain copy if the grid has the native cell size, `west`
-and `north` are whole multiples of that size, and its centre lies in the UTM
-zone of the grid. Any other cell takes the value of the native cell around
-its centre. A different cell size or a shifted corner affects the whole grid.
-A zone edge affects only the part beyond it, where the native cells are
-rotated. In this example that is the half east of 12°E, including the cells
-without a height. The entry does not cover an earlier import, which can
-resample the survey as well.
+and `north` are whole multiples of that size, and the zone of the grid is the
+[primary zone](../SPEC.md#cell-addresses) of the cell's centre. Any other cell
+takes the value of the native cell around its centre. A different cell size or
+a shifted corner affects the whole grid. A zone edge affects only the part
+beyond it, where the native cells do not line up with the grid. In this
+example that is the half east of 12°E, including the cells without a height.
+The entry does not cover an earlier import, which can resample the survey as
+well.
 
 ### Verify the totals
 

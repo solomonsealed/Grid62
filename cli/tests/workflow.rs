@@ -798,6 +798,10 @@ fn compare_partial_surveys_and_repeat_after_a_correction() -> Result<()> {
             "sampling.resampled"
         ]
     );
+    assert_eq!(
+        masked["diagnostics"][2]["facts"],
+        json!({"survey": "after", "cells": 4, "area_m2": 4_000_000.})
+    );
     // The grid uses the native cells of zone 32, but half of it is in zone 33.
     let facts = &masked["diagnostics"][3]["facts"];
     assert_eq!(facts["cells"], 8);

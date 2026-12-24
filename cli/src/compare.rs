@@ -153,8 +153,8 @@ impl Request {
     }
 
     // Whether the output cell at a centre is a plain copy of a native cell. That
-    // takes the native cell size, edges at whole multiples of it and a centre in
-    // the UTM zone of the grid. The cells of two zones do not line up.
+    // takes the native cell size, edges at whole multiples of it and a centre whose
+    // primary zone is the zone of the grid. The cells of two zones do not line up.
     fn copies(&self, level: Level, (lon, lat): (f64, f64)) -> bool {
         let size = level.metres();
         let shift = |edge: f64| (edge - (edge / size).round() * size).abs();
@@ -398,6 +398,8 @@ mod tests {
             (32632, 500_000., 300., 5., Level::M10, 640),
             (32632, 500_005., 300., 10., Level::M10, 640),
             (32632, 500_000., 299.9, 10., Level::M10, 640),
+            // Ten micrometres are more than rounding.
+            (32632, 500_000.000_01, 300., 0.1, Level::Cm10, 640),
         ] {
             let request: Request = serde_json::from_value(json!({
                 "epsg": epsg, "west": west, "north": north, "cell_size_m": size,
@@ -424,6 +426,15 @@ mod tests {
                 count += usize::from(!same);
             }
             assert_eq!(count, resampled, "{case:?}");
+        }
+        // Half a micrometre too much per cell adds up to 2 cm over 40,000 cells.
+        for (rows, cols) in [(1, 40_000), (40_000, 1)] {
+            let request: Request = serde_json::from_value(json!({
+                "epsg": 32632, "west": 500_000, "north": 5_000, "cell_size_m": 0.1 + 5e-7,
+                "rows": rows, "cols": cols
+            }))?;
+            let centre = request.grid()?.plan(Level::Cm10)?.centres()[0];
+            assert!(!request.copies(Level::Cm10, centre), "{rows} x {cols}");
         }
         Ok(())
     }
