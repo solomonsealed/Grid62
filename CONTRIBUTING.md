@@ -92,10 +92,10 @@ my-python/bin/python interop/cross-zone/check.py "$work/survey" target/debug/gri
 
 Both zones store the same heights, so the two surveys cannot show which copy a
 reader took. The fixture adds a control, a third snapshot that keeps the copy in
-the other zone and clears the primary one. All its cells must stay missing. After
-a first pass, the check imports other heights over the same cells and reads the
-three snapshots again. A failure names the snapshot, the row and column, and what
-each reader found.
+the other zone and clears the primary one. All its cells must stay missing, so
+`grid62 compare` has to refuse it. After a first pass, the check imports other
+heights over the same cells and reads the three snapshots again. A failure names
+the snapshot, the row and column, and what each reader found.
 
 The [Go reader](interop/cross-zone/main.go) shares no code with Grid62. It uses
 icechunk-go, zarr-go and geodesy-go at the versions in `go.mod`. The Python reader
