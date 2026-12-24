@@ -50,7 +50,7 @@ three replacements. A missed change fails the run.
    the cached images. For a large catalogue, store a spatial index of the
    footprints alongside the manifest. This small example checks each pair.
 
-Both styles request nearest native samples via `World::mosaic_on_at`.
+Both styles request nearest native samples via `View::sample`.
 Height takes one sample per pixel. Relief reads 258 × 258 samples for a
 256 × 256 output and uses the local maximum minus minimum in a 3 × 3
 neighbourhood. Missing centres are transparent, missing neighbours are
@@ -73,6 +73,6 @@ tile. Initial cache construction and the final verification are outside
 both timers. The full pass runs second and can benefit from warmed caches.
 
 `logical_read_bytes` counts the actual float32 samples returned by
-`mosaic_on_at`, including gaps and border pixels. Compressed storage traffic,
+`View::sample`, including gaps and border pixels. Compressed storage traffic,
 metadata, cache reads and output writes are outside this count. Timings
 vary by run and are never used as test thresholds.

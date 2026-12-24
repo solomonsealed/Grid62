@@ -1,6 +1,8 @@
 //! Projected output centres checked against independent PROJ (cs2cs) controls.
 
-use grid62::{Error, GridError, Level::Km1, MosaicGrid, Patch, Window, World, Zone, icechunk};
+use grid62::{
+    Error, GridError, Level::Km1, MosaicGrid, Patch, View, Window, World, Zone, icechunk,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -21,6 +23,10 @@ async fn survey(cells: &[(u8, usize, usize, f32)]) -> Result<World> {
     Ok(world)
 }
 
+async fn newest(world: &World) -> Result<View> {
+    Ok(world.at(&world.latest().await?).await?)
+}
+
 #[tokio::test]
 async fn web_mercator_uses_primary_zones_at_one_snapshot() -> Result<()> {
     // Centres (1332834, 8399738) and (1338834, 8399738) are at 11.97305°E
@@ -35,9 +41,9 @@ async fn web_mercator_uses_primary_zones_at_one_snapshot() -> Result<()> {
     let original = world.latest().await?;
     let east = Window::new(Zone::new(33)?, Km1, 2744, 234, 1, 1)?;
     world.write("height", east, &[f32::NAN]).await?;
-    let past = world.mosaic_on_at(&original, "height", Km1, &grid).await?;
+    let past = world.at(&original).await?.sample("height", &grid).await?;
     assert_eq!(past, [1., 2.]);
-    let current = world.mosaic_on("height", Km1, &grid).await?;
+    let current = newest(&world).await?.sample("height", &grid).await?;
     assert_eq!(current[0], 1.);
     assert!(current[1].is_nan());
     Ok(())
@@ -53,7 +59,10 @@ async fn geographic_and_utm_outputs_cross_the_date_line_and_equator() -> Result<
     ])
     .await?;
     let bounds = [179.99, -0.01, -179.99, 0.01];
-    let expected = world.mosaic("height", bounds, Km1, [2, 2]).await?;
+    let expected = newest(&world)
+        .await?
+        .sample("height", &MosaicGrid::geographic(bounds, [2, 2])?)
+        .await?;
     assert_eq!(expected, [1., 2., 3., 4.]);
     // In zone 60 the centres at E 833500 and 834500 m straddle 180°.
     // The eastern column maps to zone 1 at E 166542.89 m.
@@ -61,7 +70,10 @@ async fn geographic_and_utm_outputs_cross_the_date_line_and_equator() -> Result<
         MosaicGrid::new(4326, [0.01, 0., 179.99, 0., -0.01, 0.01], [2, 2])?,
         MosaicGrid::new(32660, [1000., 0., 833000., 0., -1000., 1000.], [2, 2])?,
     ] {
-        assert_eq!(world.mosaic_on("height", Km1, &grid).await?, expected);
+        assert_eq!(
+            newest(&world).await?.sample("height", &grid).await?,
+            expected
+        );
     }
     Ok(())
 }
@@ -83,7 +95,7 @@ async fn rotated_southern_utm_uses_standard_false_northing() -> Result<()> {
     assert_eq!(grid.transform(), transform);
     assert_eq!(grid.shape(), [2, 2]);
     assert_eq!(
-        world.mosaic_on("height", Km1, &grid).await?,
+        newest(&world).await?.sample("height", &grid).await?,
         [2., 4., 1., 3.]
     );
     Ok(())
@@ -104,7 +116,10 @@ async fn ups_output_switches_source_on_each_side_of_the_polar_limits() -> Result
         (5042, 2077000., 3113000., [3., 4.]),
     ] {
         let grid = MosaicGrid::new(epsg, [1000., 0., x, 0., -3000., y], [2, 1])?;
-        assert_eq!(world.mosaic_on("height", Km1, &grid).await?, expected);
+        assert_eq!(
+            newest(&world).await?.sample("height", &grid).await?,
+            expected
+        );
     }
     Ok(())
 }
@@ -153,14 +168,14 @@ async fn planned_reads_share_addresses_but_validate_each_snapshot() -> Result<()
     assert!(plan.centres()[0].0 < 12. && plan.centres()[1].0 > 12.);
     let east = Window::new(Zone::new(33)?, Km1, 2744, 234, 1, 1)?;
     let after = world.write("height", east, &[f32::NAN]).await?;
-    let latest = world.mosaic_from_plan_at(&after, "height", &plan).await?;
+    let latest = world.at(&after).await?.sample("height", &plan).await?;
     assert_eq!(latest[0], 0.);
     assert!(latest[1].is_nan());
-    let past = world.mosaic_from_plan_at(&before, "height", &plan).await?;
+    let past = world.at(&before).await?.sample("height", &plan).await?;
     assert_eq!(past, [0., 7.]);
     assert_eq!(
         past,
-        world.mosaic_on_at(&before, "height", Km1, &grid).await?
+        world.at(&before).await?.sample("height", &grid).await?
     );
 
     let session = world.repository().writable_session("main").await?;
@@ -178,11 +193,11 @@ async fn planned_reads_share_addresses_but_validate_each_snapshot() -> Result<()
         .execute()
         .await?;
     assert!(matches!(
-        world.mosaic_from_plan_at(&broken, "height", &plan).await,
+        world.at(&broken).await?.sample("height", &plan).await,
         Err(Error::Incompatible(path)) if path == key
     ));
     assert_eq!(
-        world.mosaic_from_plan_at(&before, "height", &plan).await?,
+        world.at(&before).await?.sample("height", &plan).await?,
         past
     );
     Ok(())
@@ -198,13 +213,13 @@ async fn plans_support_narrow_grids_up_to_the_limit() -> Result<()> {
     let plan = grid.plan(Km1)?;
     assert_eq!(plan.centres().len(), MosaicPlan::MAX_CELLS);
     assert!(plan.centres().iter().all(|&(_, lat)| lat < 0.));
-    let values = world.mosaic_from_plan_at(&id, "height", &plan).await?;
-    assert_eq!(values, world.mosaic_on_at(&id, "height", Km1, &grid).await?);
+    let values = world.at(&id).await?.sample("height", &plan).await?;
+    assert_eq!(values, world.at(&id).await?.sample("height", &grid).await?);
     assert!(values.iter().all(|&v| v == -2.));
     let larger = MosaicGrid::new(32756, north_up, [1, MosaicPlan::MAX_CELLS + 1])?;
     assert!(matches!(larger.plan(Km1), Err(Error::TooLarge)));
     assert_eq!(
-        world.mosaic_on_at(&id, "height", Km1, &larger).await?.len(),
+        world.at(&id).await?.sample("height", &larger).await?.len(),
         MosaicPlan::MAX_CELLS + 1
     );
     Ok(())

@@ -3,7 +3,7 @@
 use grid62::{
     DataType, Error, GridError,
     Level::{Km1, M500},
-    MosaicGrid, Patch, Reduction, SnapshotId, Window, World, Zone, icechunk,
+    MosaicGrid, Patch, Reduction, SnapshotId, View, Window, World, Zone, icechunk,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -28,6 +28,10 @@ async fn seed(world: &World, cells: &[(u8, usize, usize, f32)]) -> Result<Snapsh
         });
     }
     Ok(world.update(&patches).await?)
+}
+
+async fn newest(world: &World) -> Result<View> {
+    Ok(world.at(&world.latest().await?).await?)
 }
 
 #[tokio::test]
@@ -57,9 +61,16 @@ async fn primary_zone_wins_in_the_overlap_at_a_fixed_snapshot() -> Result<()> {
     )
     .await?;
     seed(&world, &[(32, 2742, 558, 11.), (33, 2742, 232, f32::NAN)]).await?;
-    let past = world.mosaic_at(&id, "depth", bounds, Km1, [2, 5]).await?;
+    let past = world
+        .at(&id)
+        .await?
+        .sample("depth", &MosaicGrid::geographic(bounds, [2, 5])?)
+        .await?;
     assert_eq!(past, [1., 2., 3., 4., 5., 6., 7., 8., 9., 10.]);
-    let latest = world.mosaic("depth", bounds, Km1, [2, 5]).await?;
+    let latest = newest(&world)
+        .await?
+        .sample("depth", &MosaicGrid::geographic(bounds, [2, 5])?)
+        .await?;
     assert_eq!(latest[0], 11.);
     assert!(latest[2].is_nan());
     Ok(())
@@ -82,8 +93,12 @@ async fn date_line_wraps_and_rows_cross_the_equator() -> Result<()> {
         ],
     )
     .await?;
-    let image = world
-        .mosaic("depth", [179.8, -0.1, -179.8, 0.1], Km1, [2, 4])
+    let image = newest(&world)
+        .await?
+        .sample(
+            "depth",
+            &MosaicGrid::geographic([179.8, -0.1, -179.8, 0.1], [2, 4])?,
+        )
         .await?;
     assert_eq!(image, [1., 2., 3., 4., 5., 6., 7., 8.]);
     Ok(())
@@ -100,7 +115,10 @@ async fn adjacent_tiles_distinguish_zones_missing_chunks_and_snapshots() -> Resu
     let shape = [1, 1024];
     let before = seed(&world, &[(60, 9399, 733, 0.), (1, 9399, 66, 7.)]).await?;
     seed(&world, &[(1, 9399, 66, f32::NAN)]).await?;
-    let latest = world.mosaic("depth", bounds, Km1, shape).await?;
+    let latest = newest(&world)
+        .await?
+        .sample("depth", &MosaicGrid::geographic(bounds, shape)?)
+        .await?;
     assert_eq!(latest[..512], [0.; 512]);
     assert!(latest[512..].iter().all(|x| x.is_nan()));
 
@@ -118,11 +136,13 @@ async fn adjacent_tiles_distinguish_zones_missing_chunks_and_snapshots() -> Resu
         .execute()
         .await?;
     assert!(matches!(
-        world.mosaic("depth", bounds, Km1, shape).await,
+        newest(&world).await?.sample("depth", &MosaicGrid::geographic(bounds, shape)?).await,
         Err(Error::Incompatible(path)) if path == key
     ));
     let past = world
-        .mosaic_at(&before, "depth", bounds, Km1, shape)
+        .at(&before)
+        .await?
+        .sample("depth", &MosaicGrid::geographic(bounds, shape)?)
         .await?;
     assert_eq!(past[..512], [0.; 512]);
     assert_eq!(past[512..], [7.; 512]);
@@ -143,7 +163,7 @@ async fn rotated_tiles_read_different_cells_in_one_integer_chunk() -> Result<()>
     // One tile per source row. Columns advance south and rows advance west.
     let transform = [0., -1000., 502000., -1000. / 256., 0., 6250000.];
     let grid = MosaicGrid::new(32756, transform, [2, 512])?;
-    let values = world.mosaic_on("cover", Km1, &grid).await?;
+    let values = newest(&world).await?.sample("cover", &grid).await?;
     assert_eq!(values[..256], [-100.; 256]);
     assert_eq!(values[256..512], [32767.; 256]);
     assert_eq!(values[512..768], [0.; 256]);
@@ -168,7 +188,13 @@ async fn north_and_south_caps_meet_their_respective_strips() -> Result<()> {
     .await?;
     for (lat, expected) in [(84., [1., 2., 3.]), (-80., [4., 5., 6.])] {
         let bounds = [3.99, lat - 0.15, 4.01, lat + 0.15];
-        assert_eq!(world.mosaic("depth", bounds, Km1, [3, 1]).await?, expected);
+        assert_eq!(
+            newest(&world)
+                .await?
+                .sample("depth", &MosaicGrid::geographic(bounds, [3, 1])?)
+                .await?,
+            expected
+        );
     }
     Ok(())
 }
@@ -177,37 +203,34 @@ async fn north_and_south_caps_meet_their_respective_strips() -> Result<()> {
 async fn output_tiles_include_the_last_row_and_column() -> Result<()> {
     let world = survey().await?;
     seed(&world, &[(1, 9394, 71, 7.)]).await?;
-    let image = world
-        .mosaic(
+    let image = newest(&world)
+        .await?
+        .sample(
             "depth",
-            [-179.9501, 0.0499, -179.9499, 0.0501],
-            Km1,
-            [257, 259],
+            &MosaicGrid::geographic([-179.9501, 0.0499, -179.9499, 0.0501], [257, 259])?,
         )
         .await?;
     assert_eq!(image, vec![7.; 257 * 259]);
     Ok(())
 }
 
-#[tokio::test]
-async fn invalid_and_oversized_requests_fail_before_allocating() -> Result<()> {
-    let world = survey().await?;
+#[test]
+fn invalid_and_oversized_grids_are_refused() {
     let bounds = [-180., -90., 180., 90.];
     for shape in [[1, (1 << 28) + 1], [usize::MAX, 2]] {
         assert!(matches!(
-            world.mosaic("depth", bounds, Km1, shape).await,
+            MosaicGrid::geographic(bounds, shape),
             Err(Error::TooLarge)
         ));
     }
     assert!(matches!(
-        world.mosaic("depth", bounds, Km1, [0, 2]).await,
+        MosaicGrid::geographic(bounds, [0, 2]),
         Err(Error::Grid(GridError::InvalidWindow))
     ));
     assert!(matches!(
-        world.mosaic("depth", [0., -91., 1., 0.], Km1, [1, 1]).await,
+        MosaicGrid::geographic([0., -91., 1., 0.], [1, 1]),
         Err(Error::Grid(GridError::InvalidBounds))
     ));
-    Ok(())
 }
 
 // Zones 32 and 33 both cover 12°E at 60°N. The thousands digits of every
@@ -231,7 +254,9 @@ async fn overview_mosaics_follow_primary_zones_and_name_their_source() -> Result
     let grid = MosaicGrid::new(4326, [0.025, 0., 11.9, 0., -0.025, 60.05], [4, 8])?;
     assert!(matches!(
         world
-            .mosaic_overview_on_at(&source, "height", Km1, &grid)
+            .at(&source)
+            .await?
+            .sample_overview("height", Km1, &grid)
             .await,
         Err(Error::NoLevel(_, Km1))
     ));
@@ -242,49 +267,54 @@ async fn overview_mosaics_follow_primary_zones_and_name_their_source() -> Result
 
     let plan = grid.plan(Km1)?;
     for id in [built, edited.clone()] {
-        let view = world
-            .mosaic_overview_on_at(&id, "height", Km1, &grid)
-            .await?;
+        let view = world.at(&id).await?;
+        let overview = view.sample_overview("height", Km1, &grid).await?;
         assert_eq!(
-            (view.source, view.reduction),
+            (overview.source, overview.reduction),
             (source.clone(), Reduction::Mean)
         );
-        for (i, (&(lon, lat), value)) in plan.centres().iter().zip(&view.values).enumerate() {
+        for (i, (&(lon, lat), value)) in plan.centres().iter().zip(&overview.values).enumerate() {
             let cell = Window::at_point(lon, lat, Km1)?;
-            let expected = world.read_overview_at(&id, "height", cell).await?;
+            let expected = view.read_overview("height", cell).await?;
             assert_eq!(expected.values, [*value]);
             let zone = if i % 8 < 4 { 32. } else { 33. };
             assert_eq!((value / 1000.).floor(), zone);
         }
-        let planned = world
-            .mosaic_overview_from_plan_at(&id, "height", &plan)
-            .await?;
+        let planned = view.sample_overview("height", Km1, &plan).await?;
         assert_eq!(planned.source, source);
-        assert_eq!(planned.values, view.values);
+        assert_eq!(planned.values, overview.values);
     }
 
     // Neither kind of read accepts the cells of the other.
     let native = grid.plan(M500)?;
+    let view = world.at(&edited).await?;
+    assert_eq!(
+        view.sample("height", &grid).await?,
+        view.sample("height", &native).await?
+    );
+    assert!(matches!(
+        view.sample("height", &plan).await,
+        Err(Error::NoLevel(_, Km1))
+    ));
     for result in [
-        world.mosaic_on_at(&edited, "height", Km1, &grid).await,
-        world.mosaic_from_plan_at(&edited, "height", &plan).await,
-    ] {
-        assert!(matches!(result, Err(Error::NoLevel(_, Km1))));
-    }
-    for result in [
-        world
-            .mosaic_overview_on_at(&edited, "height", M500, &grid)
-            .await,
-        world
-            .mosaic_overview_from_plan_at(&edited, "height", &native)
-            .await,
+        view.sample_overview("height", M500, &grid).await,
+        view.sample_overview("height", M500, &native).await,
     ] {
         assert!(matches!(result, Err(Error::NoLevel(_, M500))));
     }
+    assert!(matches!(
+        view.sample_overview("height", Km1, &native).await,
+        Err(Error::PlanLevel {
+            plan: M500,
+            level: Km1
+        })
+    ));
 
     let task = tokio::spawn(async move {
         world
-            .mosaic_overview_on_at(&edited, "height", Km1, &grid)
+            .at(&edited)
+            .await?
+            .sample_overview("height", Km1, &grid)
             .await
     });
     assert_eq!(task.await??.source, source);
@@ -304,7 +334,9 @@ async fn zones_from_different_overview_builds_never_mix() -> Result<()> {
     let west = MosaicGrid::new(4326, transform(11.97), [1, 300])?;
     let east = MosaicGrid::new(4326, transform(12.), [1, 100])?;
     let whole = world
-        .mosaic_overview_on_at(&built, "height", Km1, &both)
+        .at(&built)
+        .await?
+        .sample_overview("height", Km1, &both)
         .await?;
     assert_eq!(whole.source, source);
 
@@ -326,11 +358,12 @@ async fn zones_from_different_overview_builds_never_mix() -> Result<()> {
             .commit("Replace the record of one zone")
             .execute()
             .await?;
-        let read = |grid| world.mosaic_overview_on_at(&id, "height", Km1, grid);
+        let view = world.at(&id).await?;
+        let read = |grid| view.sample_overview("height", Km1, grid);
         assert!(matches!(read(&both).await, Err(Error::Incompatible(path)) if path == key));
         let plan = both.plan(Km1)?;
         assert!(matches!(
-            world.mosaic_overview_from_plan_at(&id, "height", &plan).await,
+            view.sample_overview("height", Km1, &plan).await,
             Err(Error::Incompatible(path)) if path == key
         ));
         // Each zone alone still says which build it came from.

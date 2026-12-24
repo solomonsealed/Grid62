@@ -57,8 +57,8 @@ impl Comparison {
         mut filter: impl FnMut((f64, f64), f32, f32) -> (f32, f32),
     ) -> Result<Self> {
         let plan = grid.plan(level)?;
-        let a = world.mosaic_from_plan_at(&before, layer, &plan).await?;
-        let b = world.mosaic_from_plan_at(&after, layer, &plan).await?;
+        let a = world.at(&before).await?.sample(layer, &plan).await?;
+        let b = world.at(&after).await?.sample(layer, &plan).await?;
         let cells = plan
             .centres()
             .iter()

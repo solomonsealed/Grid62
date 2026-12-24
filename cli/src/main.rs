@@ -138,7 +138,9 @@ async fn sample_overview(
     grid: &MosaicGrid,
 ) -> Result<(Vec<f32>, Value)> {
     let view = match world
-        .mosaic_overview_on_at(snapshot, name, size, grid)
+        .at(snapshot)
+        .await?
+        .sample_overview(name, size, grid)
         .await
     {
         Err(grid62::Error::NoLevel(..)) => {
@@ -391,7 +393,7 @@ async fn run(args: &[&str]) -> Result<Value> {
             let grid = MosaicGrid::geographic(bounds, shape)?;
             let size = size.unwrap_or(native);
             let (values, overview) = if size == native {
-                let values = world.mosaic_on_at(&snapshot, name, size, &grid).await?;
+                let values = world.at(&snapshot).await?.sample(name, &grid).await?;
                 (values, None)
             } else {
                 let (values, origin) =

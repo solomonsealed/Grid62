@@ -9,9 +9,9 @@ use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
-    Error, GridError, Level, Overview, Reduction, Result, SnapshotId, World, Zone, chunks,
+    Error, GridError, Level, Reduction, Result, SnapshotId, Zone, chunks,
     grid::{longitude_span, wrap},
-    metadata::{self, ArrayPath, Layer},
+    metadata::{ArrayPath, Layer},
 };
 
 // Group samples within one output tile so scratch space stays independent of image size.
@@ -24,9 +24,10 @@ type Groups = HashMap<ChunkKey, Vec<(usize, usize, usize)>>;
 /// Reusable coordinates for one output grid and one source resolution.
 ///
 /// Build once with [`MosaicGrid::plan`]. A plan stores cell addresses and
-/// geographic centres only. Each [`World::mosaic_from_plan_at`] or
-/// [`World::mosaic_overview_from_plan_at`] call opens its own snapshot and
-/// validates the layer and arrays there.
+/// geographic centres only, so one plan works for any number of snapshots.
+/// [`View::sample`](crate::View::sample) and
+/// [`View::sample_overview`](crate::View::sample_overview) validate the layer
+/// and arrays of their own snapshot.
 #[derive(Debug)]
 pub struct MosaicPlan {
     level: Level,
@@ -47,9 +48,10 @@ impl MosaicPlan {
 
 /// The shape, coordinate system and affine transform of a mosaic.
 ///
-/// Pass this grid to [`World::mosaic_on_at`] for native cells or
-/// [`World::mosaic_overview_on_at`] for a stored overview. The grid defines
-/// the output spacing independently of the source [`Level`].
+/// Pass this grid to [`View::sample`](crate::View::sample) for native cells or
+/// [`View::sample_overview`](crate::View::sample_overview) for a stored
+/// overview. The grid defines the output spacing independently of the source
+/// [`Level`].
 #[derive(Clone, Debug)]
 pub struct MosaicGrid {
     epsg: u32,
@@ -120,7 +122,7 @@ impl MosaicGrid {
     /// Divide WGS 84 bounds into `[rows, columns]` of equal size in degrees.
     ///
     /// Bounds are the outer edges `[west, south, east, north]`. East less
-    /// than west crosses the date line. [`World::mosaic_at`] samples this grid.
+    /// than west crosses the date line.
     ///
     /// ```
     /// use grid62::MosaicGrid;
@@ -164,7 +166,8 @@ impl MosaicGrid {
     /// Project the output centres once for repeated reads at `level`.
     ///
     /// Plans are limited to 65,536 cells to bound retained coordinates.
-    /// For larger grids, [`World::mosaic_on_at`] streams the addressing work
+    /// For larger grids, pass the grid itself to
+    /// [`View::sample`](crate::View::sample). It streams the addressing work
     /// one tile at a time.
     pub fn plan(&self, level: Level) -> Result<MosaicPlan> {
         let [rows, cols] = self.shape;
@@ -199,6 +202,70 @@ impl MosaicGrid {
     }
 }
 
+/// Where to sample: a [`MosaicGrid`] or a [`MosaicPlan`].
+///
+/// [`View::sample`](crate::View::sample) and
+/// [`View::sample_overview`](crate::View::sample_overview) accept a reference
+/// to either one.
+#[derive(Clone, Copy, Debug)]
+pub struct Centres<'a>(Source<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum Source<'a> {
+    Grid(&'a MosaicGrid),
+    Plan(&'a MosaicPlan),
+}
+
+impl<'a> From<&'a MosaicGrid> for Centres<'a> {
+    fn from(grid: &'a MosaicGrid) -> Self {
+        Self(Source::Grid(grid))
+    }
+}
+
+impl<'a> From<&'a MosaicPlan> for Centres<'a> {
+    fn from(plan: &'a MosaicPlan) -> Self {
+        Self(Source::Plan(plan))
+    }
+}
+
+impl Centres<'_> {
+    /// The level that a plan is limited to. A grid works with all of them.
+    pub(crate) fn level(self) -> Option<Level> {
+        match self.0 {
+            Source::Grid(_) => None,
+            Source::Plan(plan) => Some(plan.level),
+        }
+    }
+
+    pub(crate) fn first_zone(self) -> Result<Zone> {
+        let (lon, lat) = match self.0 {
+            Source::Grid(grid) => grid.centre(&geographic()?, 0, 0)?,
+            Source::Plan(plan) => plan.centres[0],
+        };
+        Ok(Zone::at(lon, lat)?)
+    }
+}
+
+/// Sample one level of a layer. All zones of an overview must record `provenance`.
+pub(crate) async fn sample(
+    store: &Store,
+    layer: &Layer<'_>,
+    level: Level,
+    provenance: Option<(&SnapshotId, Reduction)>,
+    centres: Centres<'_>,
+) -> Result<Vec<f32>> {
+    let mut read = MosaicRead::new(store, layer, level, provenance);
+    match centres.0 {
+        Source::Grid(grid) => read.gather_grid(Mapping::new(grid, level)?).await?,
+        Source::Plan(plan) => read.gather(&plan.groups, plan.centres.len()).await?,
+    }
+    Ok(read.output)
+}
+
+fn geographic() -> Result<Proj> {
+    Ok(Proj::from_proj_string("+proj=longlat +datum=WGS84").map_err(GridError::from)?)
+}
+
 fn check_shape([rows, cols]: [usize; 2]) -> Result<()> {
     if rows == 0 || cols == 0 {
         return Err(GridError::InvalidWindow.into());
@@ -207,204 +274,6 @@ fn check_shape([rows, cols]: [usize; 2]) -> Result<()> {
         return Err(Error::TooLarge);
     }
     Ok(())
-}
-
-impl World {
-    /// Sample the latest snapshot on a regular WGS 84 grid of `[rows, columns]`.
-    ///
-    /// Bounds are the outer edges `[west, south, east, north]` in degrees.
-    /// East less than west crosses the date line. Each output centre selects
-    /// the nearest cell at the layer's native `level` in its primary zone.
-    /// A missing value stays NaN, even when another zone overlaps the point.
-    /// The result runs north to south in row-major order, with at most 2²⁸ cells.
-    ///
-    /// ```no_run
-    /// # use grid62::{World, Level};
-    /// # async fn example(world: &World) -> Result<(), grid62::Error> {
-    /// // Read across zones 32 and 33 at 12°E.
-    /// let bounds = [11.8, 59.95, 12.2, 60.05];
-    /// let pixels = world.mosaic("elevation", bounds, Level::M25, [128, 256]).await?;
-    /// assert_eq!(pixels.len(), 128 * 256);
-    /// # Ok(()) }
-    /// ```
-    pub async fn mosaic(
-        &self,
-        layer: &str,
-        bounds: [f64; 4],
-        level: Level,
-        shape: [usize; 2],
-    ) -> Result<Vec<f32>> {
-        self.mosaic_at(&self.latest().await?, layer, bounds, level, shape)
-            .await
-    }
-
-    /// Read a [mosaic](Self::mosaic) from one fixed snapshot across all source zones.
-    pub async fn mosaic_at(
-        &self,
-        id: &SnapshotId,
-        layer: &str,
-        bounds: [f64; 4],
-        level: Level,
-        shape: [usize; 2],
-    ) -> Result<Vec<f32>> {
-        let grid = MosaicGrid::geographic(bounds, shape)?;
-        self.mosaic_on_at(id, layer, level, &grid).await
-    }
-
-    /// Sample the latest snapshot at the centres of an affine output grid.
-    ///
-    /// Each centre selects the nearest cell at the layer's native `level` in
-    /// the primary source zone. The result is row-major and missing cells
-    /// remain NaN. A centre that cannot be projected fails the whole read.
-    ///
-    /// Requests up to 16 source chunks at a time and decodes them one by one.
-    ///
-    /// ```no_run
-    /// # use grid62::{Level, MosaicGrid, World};
-    /// # async fn example(world: &World) -> Result<(), grid62::Error> {
-    /// // A north-up Web Mercator grid spanning the prime meridian.
-    /// let grid = MosaicGrid::new(3857, [100., 0., -6400., 0., -100., 3200.], [64, 128])?;
-    /// let values = world.mosaic_on("elevation", Level::M50, &grid).await?;
-    /// assert_eq!(values.len(), 64 * 128);
-    /// # Ok(()) }
-    /// ```
-    pub async fn mosaic_on(
-        &self,
-        layer: &str,
-        level: Level,
-        grid: &MosaicGrid,
-    ) -> Result<Vec<f32>> {
-        self.mosaic_on_at(&self.latest().await?, layer, level, grid)
-            .await
-    }
-
-    /// Read a [projected or geographic mosaic](Self::mosaic_on) from a fixed snapshot.
-    pub async fn mosaic_on_at(
-        &self,
-        id: &SnapshotId,
-        layer: &str,
-        level: Level,
-        grid: &MosaicGrid,
-    ) -> Result<Vec<f32>> {
-        let store = self.reader(id).await?;
-        let layer = metadata::native_layer(&store, layer, level).await?;
-        let mut read = MosaicRead::new(&store, &layer, level, None);
-        read.gather_grid(Mapping::new(grid, level)?).await?;
-        Ok(read.output)
-    }
-
-    /// Sample a stored overview at the centres of an affine output grid.
-    ///
-    /// Addresses work as in [`mosaic_on_at`](Self::mosaic_on_at), with the
-    /// nearest cell of the overview in the primary zone of each centre. Use
-    /// [`XyzTile::overview_level`](crate::XyzTile::overview_level) to choose
-    /// the level for a map tile.
-    ///
-    /// Native edits leave stored overviews unchanged, so compare
-    /// [`Overview::source`] with the snapshot that the output should show.
-    /// All sampled zones must record the same source and reduction, otherwise
-    /// this returns [`Error::Incompatible`]. The native level, and any level
-    /// without a stored overview, returns [`Error::NoLevel`].
-    ///
-    /// ```
-    /// # use grid62::{Level, Reduction, World, XyzTile, icechunk::{self, Repository}};
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// # let storage = icechunk::new_in_memory_storage().await?;
-    /// # let repo = Repository::create(storage).execute().await?;
-    /// # let world = World::create(repo).await?;
-    /// # world.create_layer("elevation", Level::M100, "m").await?;
-    /// # let bounds = [-123.0, 47.0, -121.0, 48.0];
-    /// # let survey = world.write_from("elevation", bounds, Level::M100, |_, _| Some(9.)).await?;
-    /// let id = world.rebuild_overviews("elevation", Reduction::Mean).await?;
-    /// let tile = XyzTile::new(7, 20, 44)?;
-    /// if let Some(level) = tile.overview_level(Level::M100) {
-    ///     let view = world
-    ///         .mosaic_overview_on_at(&id, "elevation", level, &tile.grid()?)
-    ///         .await?;
-    ///     assert_eq!(level, Level::M500);
-    ///     assert_eq!(view.source, survey);
-    ///     assert_eq!(view.values.len(), 256 * 256);
-    /// #   assert!(view.values.contains(&9.));
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn mosaic_overview_on_at(
-        &self,
-        id: &SnapshotId,
-        layer: &str,
-        level: Level,
-        grid: &MosaicGrid,
-    ) -> Result<Overview> {
-        let mapping = Mapping::new(grid, level)?;
-        let (lon, lat) = grid.centre(&mapping.geographic, 0, 0)?;
-        let store = self.reader(id).await?;
-        let layer = metadata::layer(&store, layer).await?;
-        let (source, reduction) = layer.provenance(&store, Zone::at(lon, lat)?, level).await?;
-        let mut read = MosaicRead::new(&store, &layer, level, Some((&source, reduction)));
-        read.gather_grid(mapping).await?;
-        let values = read.output;
-        Ok(Overview {
-            source,
-            reduction,
-            values,
-        })
-    }
-
-    /// Sample one snapshot at the addresses in a [`MosaicPlan`].
-    ///
-    /// The layer must have the resolution used when building the plan.
-    /// Results follow [`MosaicPlan::centres`] in row-major order. Missing
-    /// values are NaN. No decoded data are shared between calls.
-    ///
-    /// ```no_run
-    /// # use grid62::{Level, MosaicGrid, SnapshotId, World};
-    /// # async fn compare(world: &World, before: &SnapshotId, after: &SnapshotId) -> Result<(), grid62::Error> {
-    /// let grid = MosaicGrid::new(32632, [10., 0., 500000., 0., -10., 100.], [10, 10])?;
-    /// let plan = grid.plan(Level::M10)?;
-    /// let a = world.mosaic_from_plan_at(before, "height", &plan).await?;
-    /// let b = world.mosaic_from_plan_at(after, "height", &plan).await?;
-    /// # Ok(()) }
-    /// ```
-    pub async fn mosaic_from_plan_at(
-        &self,
-        id: &SnapshotId,
-        layer: &str,
-        plan: &MosaicPlan,
-    ) -> Result<Vec<f32>> {
-        let store = self.reader(id).await?;
-        let layer = metadata::native_layer(&store, layer, plan.level).await?;
-        let mut read = MosaicRead::new(&store, &layer, plan.level, None);
-        read.gather(&plan.groups, plan.centres.len()).await?;
-        Ok(read.output)
-    }
-
-    /// Sample a stored overview at the addresses in a [`MosaicPlan`].
-    ///
-    /// Build the plan at the level of the overview. The result and the checks
-    /// match [`mosaic_overview_on_at`](Self::mosaic_overview_on_at).
-    pub async fn mosaic_overview_from_plan_at(
-        &self,
-        id: &SnapshotId,
-        layer: &str,
-        plan: &MosaicPlan,
-    ) -> Result<Overview> {
-        let (lon, lat) = plan.centres[0];
-        let store = self.reader(id).await?;
-        let layer = metadata::layer(&store, layer).await?;
-        let (source, reduction) = layer
-            .provenance(&store, Zone::at(lon, lat)?, plan.level)
-            .await?;
-        let mut read = MosaicRead::new(&store, &layer, plan.level, Some((&source, reduction)));
-        read.gather(&plan.groups, plan.centres.len()).await?;
-        let values = read.output;
-        Ok(Overview {
-            source,
-            reduction,
-            values,
-        })
-    }
 }
 
 // Share projection setup across the tiles of a normal read. A small reusable
@@ -421,8 +290,7 @@ impl<'a> Mapping<'a> {
         Ok(Self {
             grid,
             level,
-            geographic: Proj::from_proj_string("+proj=longlat +datum=WGS84")
-                .map_err(GridError::from)?,
+            geographic: geographic()?,
             projections: HashMap::new(),
         })
     }
@@ -570,7 +438,7 @@ fn source_cell(
 impl crate::Window {
     /// Select the single native cell containing a WGS 84 point in degrees.
     ///
-    /// As in [`World::mosaic_on_at`], longitude wraps at the date line and the
+    /// As in [`View::sample`](crate::View::sample), longitude wraps at the date line and the
     /// primary zone owns an overlap. Reuse this window for snapshots and
     /// layers at the same resolution.
     ///

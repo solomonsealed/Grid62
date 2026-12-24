@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::Path;
 
-use grid62::{GeoTiff, Level, Reduction, Window, World, Zone, icechunk};
+use grid62::{GeoTiff, Level, MosaicGrid, Reduction, Window, World, Zone, icechunk};
 
 const BOUNDS: [f64; 4] = [-120.30, 38.50, -119.70, 38.80];
 const LAYER: &str = "elevation";
@@ -57,7 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bounds = [-120.299, 38.501, -119.701, 38.799];
     let shape = [600, 940];
     let cells = world
-        .mosaic_at(&original, LAYER, bounds, Level::M50, shape)
+        .at(&original)
+        .await?
+        .sample(LAYER, &MosaicGrid::geographic(bounds, shape)?)
         .await?;
     // Local metres per degree at the midpoint (38.65°N).
     let spacing = [

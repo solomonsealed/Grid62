@@ -48,6 +48,15 @@ async fn measure<T>(
         .await
 }
 
+async fn sample(
+    world: &World,
+    id: &SnapshotId,
+    layer: &str,
+    grid: &MosaicGrid,
+) -> Result<Vec<f32>> {
+    world.at(id).await?.sample(layer, grid).await
+}
+
 async fn write(
     world: &World,
     label: &str,
@@ -118,9 +127,15 @@ async fn low_zoom_tiles_load_fewer_chunks_from_an_overview() -> TestResult<()> {
         let tile = XyzTile::new(zoom, x, y)?;
         assert_eq!(tile.overview_level(M1), Some(level));
         let grid = tile.grid()?;
-        let read = world.mosaic_on_at(&id, "z", M1, &grid);
+        let read = sample(&world, &id, "z", &grid);
         let (_, native) = measure(&format!("Zoom {zoom}, 1m"), read).await?;
-        let read = world.mosaic_overview_on_at(&id, "z", level, &grid);
+        let read = async {
+            world
+                .at(&id)
+                .await?
+                .sample_overview("z", level, &grid)
+                .await
+        };
         let (_, stored) = measure(&format!("Zoom {zoom}, {level}"), read).await?;
         loads.push([native.loads, stored.loads]);
     }
@@ -177,17 +192,18 @@ async fn operation_counts() -> TestResult<()> {
     let slope: Vec<_> = (0..512 * 512).map(|i| i as f32).collect();
     let id = world.write("z", dense, &slope).await?;
     let grid = MosaicGrid::new(32632, dense.transform(), [512; 2])?;
-    let (values, _) = measure("Dense grid", world.mosaic_on_at(&id, "z", M1, &grid)).await?;
+    let (values, _) = measure("Dense grid", sample(&world, &id, "z", &grid)).await?;
     assert_eq!(values, slope);
     let rotated = MosaicGrid::new(32632, [0., -1., 500_512., -1., 0., 512.], [512; 2])?;
-    let (values, _) = measure("Rotated grid", world.mosaic_on_at(&id, "z", M1, &rotated)).await?;
+    let (values, _) = measure("Rotated grid", sample(&world, &id, "z", &rotated)).await?;
     for (i, v) in values.into_iter().enumerate() {
         assert_eq!(v, slope[(i % 512) * 512 + 511 - i / 512]);
     }
 
     world.create_layer("seam", Km1, "m").await?;
     let grid = XyzTile::new(0, 0, 0)?.grid()?;
-    let (values, sparse) = measure("Empty XYZ z0", world.mosaic_on("seam", Km1, &grid)).await?;
+    let id = world.latest().await?;
+    let (values, sparse) = measure("Empty XYZ z0", sample(&world, &id, "seam", &grid)).await?;
     assert!(values.iter().all(|v| v.is_nan()));
     assert_eq!(sparse.decodes, 0);
 
@@ -196,8 +212,9 @@ async fn operation_counts() -> TestResult<()> {
         let cell = Window::new(Zone::new(zone)?, Km1, 9399, col, 1, 1)?;
         world.write("seam", cell, &[value]).await?;
     }
-    let bounds = [179.9999, 0., -179.9999, 0.001];
-    let (values, _) = measure("Date line", world.mosaic("seam", bounds, Km1, [1, 1024])).await?;
+    let grid = MosaicGrid::geographic([179.9999, 0., -179.9999, 0.001], [1, 1024])?;
+    let id = world.latest().await?;
+    let (values, _) = measure("Date line", sample(&world, &id, "seam", &grid)).await?;
     assert_eq!(values[..512], [0.; 512]);
     assert_eq!(values[512..], [7.; 512]);
 

@@ -144,8 +144,9 @@ impl Mosaic {
         y: f64,
     ) -> Result<Option<(f32, &'static Source)>> {
         let grid = MosaicGrid::new(32632, [10., 0., x - 5., 0., -10., y + 5.], [1, 1])?;
-        let z = self.world.mosaic_on_at(id, HEIGHT, LEVEL, &grid).await?[0];
-        let key = self.world.mosaic_on_at(id, WINNER, LEVEL, &grid).await?[0];
+        let view = self.world.at(id).await?;
+        let z = view.sample(HEIGHT, &grid).await?[0];
+        let key = view.sample(WINNER, &grid).await?[0];
         if z.is_nan() && key.is_nan() {
             return Ok(None);
         }

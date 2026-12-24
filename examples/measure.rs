@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use grid62::{Level, Reduction, SnapshotId, Window, World, Zone, icechunk};
+use grid62::{Level, MosaicGrid, Reduction, SnapshotId, Window, World, Zone, icechunk};
 use icechunk::{format::ByteRange, repository::VersionInfo};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -71,7 +71,9 @@ async fn main() -> Result<()> {
         let aligned = start.elapsed();
         let start = Instant::now();
         let mosaic = world
-            .mosaic_at(&original, LAYER, bounds, Level::M100, [32, 32])
+            .at(&original)
+            .await?
+            .sample(LAYER, &MosaicGrid::geographic(bounds, [32, 32])?)
             .await?;
         let across = start.elapsed();
         println!("{pass} aligned read: {aligned:.2?}, mosaic: {across:.2?}");

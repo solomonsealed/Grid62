@@ -115,16 +115,14 @@ async fn window_and_mosaic_requests_overlap_up_to_sixteen() -> Result<()> {
 
         let world = remote(&backend).await?;
         let start = Instant::now();
-        let values = world
-            .mosaic_on_at(&id, LAYER, Level::M1, &grid(chunks)?)
-            .await?;
+        let values = world.at(&id).await?.sample(LAYER, &grid(chunks)?).await?;
         let mosaic = start.elapsed();
         check(&values, 1);
 
         let plan = grid(chunks)?.plan(Level::M1)?;
         let world = remote(&backend).await?;
         let start = Instant::now();
-        let values = world.mosaic_from_plan_at(&id, LAYER, &plan).await?;
+        let values = world.at(&id).await?.sample(LAYER, &plan).await?;
         let planned = start.elapsed();
         check(&values, 1);
         rounds.push([read, mosaic, planned]);
@@ -159,9 +157,7 @@ async fn the_first_damaged_chunk_in_storage_order_decides_the_error() -> Result<
         .execute()
         .await?;
     let read = world.read_at(&damaged, LAYER, window(16)?).await;
-    let mosaic = world
-        .mosaic_on_at(&damaged, LAYER, Level::M1, &grid(16)?)
-        .await;
+    let mosaic = world.at(&damaged).await?.sample(LAYER, &grid(16)?).await;
     for result in [staged, read, mosaic] {
         assert!(matches!(result, Err(Error::Incompatible(path)) if path == key(304)));
     }
@@ -182,10 +178,10 @@ async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
     });
     let mosaic = tokio::spawn({
         let (world, id) = (world.clone(), id.clone());
-        async move { world.mosaic_on_at(&id, LAYER, Level::M1, &output).await }
+        async move { world.at(&id).await?.sample(LAYER, &output).await }
     });
     let plan = grid(3)?.plan(Level::M1)?;
-    let planned = tokio::spawn(async move { world.mosaic_from_plan_at(&id, LAYER, &plan).await });
+    let planned = tokio::spawn(async move { world.at(&id).await?.sample(LAYER, &plan).await });
     check(&read.await??, 1000);
     check(&mosaic.await??, 1);
     check(&planned.await??, 1);

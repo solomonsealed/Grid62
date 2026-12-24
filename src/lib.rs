@@ -41,6 +41,7 @@ mod metadata;
 mod overview;
 mod pyramid;
 mod task;
+mod view;
 mod world;
 mod write_from;
 mod xyz;
@@ -50,9 +51,10 @@ pub use diff::CellChange;
 pub use grid::{ChunkPart, GridError, Level, Projector, Window, Zone};
 pub use icechunk::{self, format::SnapshotId};
 pub use metadata::LayerInfo;
-pub use mosaic::{MosaicGrid, MosaicPlan};
+pub use mosaic::{Centres, MosaicGrid, MosaicPlan};
 pub use overview::Reduction;
 pub use pyramid::Overview;
+pub use view::View;
 pub use world::{Patch, World};
 pub use write_from::Import;
 pub use xyz::XyzTile;
@@ -90,6 +92,14 @@ pub enum Error {
     /// A window's cell size differs from the layer's native resolution.
     #[error("layer {0:?} has no level {1}")]
     NoLevel(String, Level),
+    /// A [`MosaicPlan`] was built for another cell size than the requested overview.
+    #[error("the plan is for {plan} cells, not {level}")]
+    PlanLevel {
+        /// Cell size of the plan.
+        plan: Level,
+        /// Requested cell size.
+        level: Level,
+    },
     /// An XYZ tile lies outside the zoom range or beyond the Mercator latitude limit.
     #[error(
         "expected XYZ zoom 0..={} and row 0..2^zoom, got zoom {zoom}, row {row}",

@@ -189,7 +189,7 @@ grid62 --help
 
 | Task | Start with |
 | --- | --- |
-| Read an area that spans several zones | [`World::mosaic`][mosaic] |
+| Read an area that spans several zones | [`View::sample`][sample] |
 | Save several edits or layers in one snapshot | [`World::update`][update] |
 | See what changed between two snapshots | [`World::changed_windows`][changed_windows], [example](examples/changes.rs) |
 | Store coarser copies for zooming out | [`World::rebuild_overviews`][rebuild_overviews], [guide](docs/guide.md#store-coarser-views) |
@@ -198,7 +198,7 @@ grid62 --help
 | Keep the data on S3 or Cloudflare R2 | [Example](https://github.com/solomonsealed/Grid62/blob/main/cloud/README.md) |
 | Read the data in Python | [Guide](docs/guide.md#read-from-python) |
 
-[mosaic]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.mosaic
+[sample]: https://docs.rs/grid62/latest/grid62/struct.View.html#method.sample
 [update]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.update
 [changed_windows]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.changed_windows
 [rebuild_overviews]: https://docs.rs/grid62/latest/grid62/struct.World.html#method.rebuild_overviews
