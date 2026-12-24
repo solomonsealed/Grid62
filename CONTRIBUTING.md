@@ -70,3 +70,34 @@ cargo run --locked --manifest-path interop/Cargo.toml --target-dir target \
   --example python-fixture -- "$work/python"
 my-python/bin/python interop/python/check.py "$work/python"
 ```
+
+## Compare one survey in Rust, Go and Python
+
+The two surveys of the [terrain example](examples/terrain/README.md) cross 12°E,
+where zones 32 and 33 overlap. This check saves them once and reads both snapshots
+with Grid62, Go and Python. Each reader finds the centres of the same 20 × 32 grid
+in EPSG:32632 and takes the native cell around each one from the primary zone. All
+heights must be equal. Their differences and gaps must match the rasters of
+`grid62 compare` and the [expected totals](RELEASE.md#reproduce-the-survey-reports).
+
+It needs Go 1.26 and the Python environment from above.
+
+```sh
+work=$(mktemp -d)
+cargo build --locked --manifest-path cli/Cargo.toml --target-dir target
+cargo run --locked --manifest-path interop/Cargo.toml --target-dir target \
+  --example cross-zone-fixture -- "$work/survey"
+my-python/bin/python interop/cross-zone/check.py "$work/survey" target/debug/grid62
+```
+
+Both zones store the same heights, so the two surveys cannot show which copy a
+reader took. The fixture adds a control, a third snapshot that keeps the copy in
+the other zone and clears the primary one. All its cells must stay missing. After
+a first pass, the check imports other heights over the same cells and reads the
+three snapshots again. A failure names the snapshot, the row and column, and what
+each reader found.
+
+The [Go reader](interop/cross-zone/main.go) shares no code with Grid62. It uses
+icechunk-go, zarr-go and geodesy-go at the versions in `go.mod`. The Python reader
+uses zarr-python and [PROJ](https://proj.org), but its Icechunk package contains
+the same Rust code as Grid62.

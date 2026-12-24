@@ -12,6 +12,10 @@ path = "readback.rs"
 name = "python-fixture"
 path = "python/fixture.rs"
 
+[[example]]
+name = "cross-zone-fixture"
+path = "cross-zone/fixture.rs"
+
 [dev-dependencies]
 async-trait = "0.1"
 grid62 = { path = "..", features = ["geotiff"] }
