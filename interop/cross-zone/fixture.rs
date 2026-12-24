@@ -1,5 +1,5 @@
 //! Save the two surveys of the terrain example and a control, and record the
-//! heights Grid62 reads from them for `check.py`.
+//! heights Grid62 reads from them for `check.py` and `rustgis_check.py`.
 
 use std::{env, fs, path::PathBuf};
 
@@ -48,7 +48,7 @@ async fn main() -> Result<()> {
     let survey = json!({
         "layer": "elevation", "native": M10.to_string(), "units": "m",
         "grid": {"epsg": grid.epsg(), "transform": grid.transform(), "shape": grid.shape()},
-        "snapshots": snapshots,
+        "centres": plan.centres(), "snapshots": snapshots,
     });
     serde_json::to_writer(fs::File::create_new(dir.join("expected.json"))?, &survey)?;
     Ok(())
