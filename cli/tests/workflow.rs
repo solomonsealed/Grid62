@@ -15,6 +15,7 @@ use grid62::{
     icechunk::{self, ops::expiration::ExpiredRefAction},
 };
 use serde_json::{Value, json};
+use tiff::{decoder::Decoder, tags::Tag};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -56,6 +57,12 @@ impl Scratch {
 
     fn raster(&self, name: &str) -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(self.0.join(name))?)?)
+    }
+
+    fn description(&self, name: &str) -> Result<Value> {
+        let mut tiff = Decoder::new(fs::File::open(self.0.join(name))?)?;
+        let text = tiff.get_tag_ascii_string(Tag::ImageDescription)?;
+        Ok(serde_json::from_str(&text)?)
     }
 
     fn check_replay(&self, original: &str, replay: &str) -> Result<()> {
@@ -237,17 +244,24 @@ fn overviews_follow_an_import_only_after_a_refresh() -> Result<()> {
         fs::write(cli.0.join("dem.tif"), file.into_inner())?;
         cli.success(&["import", "repo", "height", "dem.tif", "--expect", id])
     };
-    // One pixel per quadrant, so any mean or mode keeps its value.
+    // One pixel per quadrant, so any mean or mode keeps its value. A GeoTIFF of
+    // the same cells must say the same about them.
     let export = |output: &str, options: &[&str]| -> Result<Value> {
         let bounds = ["11.984375", "-0.015625", "12.015625", "0.015625"];
-        let mut args = vec!["export", "repo", "height"];
-        args.extend(bounds);
-        args.extend(["2", "2", output]);
-        args.extend(options);
-        let summary = cli.success(&args)?;
+        let save = |output: &str| {
+            let mut args = vec!["export", "repo", "height"];
+            args.extend(bounds);
+            args.extend(["2", "2", output]);
+            args.extend(options);
+            cli.success(&args)
+        };
+        let tiff = output.replace(".json", ".tif");
+        let found = [save(output)?, save(&tiff)?, cli.description(&tiff)?];
         let raster = cli.raster(output)?;
         for name in ["snapshot", "overview", "diagnostics"] {
-            assert_eq!(summary.get(name), raster.get(name));
+            for fields in &found {
+                assert_eq!(fields.get(name), raster.get(name));
+            }
         }
         Ok(raster)
     };
@@ -421,8 +435,6 @@ fn export_survey(cli: &Scratch, outputs: &[&str]) -> Result<()> {
 
 #[test]
 fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
-    use tiff::{decoder::Decoder, tags::Tag};
-
     let cli = Scratch::new()?;
     export_survey(&cli, &["view.json", "view.tif", "view.TIFF"])?;
     let expected = cli.raster("view.json")?;
@@ -446,14 +458,9 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
         gaps += usize::from(sample.is_none());
     }
     assert_eq!(gaps, 2);
-    let describe = |name: &str| -> Result<Value> {
-        let mut tiff = Decoder::new(fs::File::open(cli.0.join(name))?)?;
-        let text = tiff.get_tag_ascii_string(Tag::ImageDescription)?;
-        Ok(serde_json::from_str(&text)?)
-    };
     let snapshot = &expected["snapshot"];
     let mut description = json!({"snapshot": snapshot, "layer": "height", "units": "m²"});
-    assert_eq!(describe("view.tif")?, description);
+    assert_eq!(cli.description("view.tif")?, description);
 
     // Each side of the date line has its own file. Rounding puts the last
     // column of the western one just past 180°.
@@ -483,7 +490,7 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
     }
     assert_eq!(description["overview"]["level"], "1km");
     assert_eq!(description["overview"]["status"], "fresh");
-    assert_eq!(describe("west.tif")?, description);
+    assert_eq!(cli.description("west.tif")?, description);
     Ok(())
 }
 
