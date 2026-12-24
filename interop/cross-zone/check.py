@@ -110,6 +110,13 @@ def check(name):
     run(grid62, "compare", directory / "icechunk", layer, *pair, request, report)
     for file, expected in [("change.tif", change), ("coverage.tif", coverage)]:
         compare(f"{name}/{file}", "CLI", raster(report / file), "Python", expected)
+    # The control has no height in a primary zone, so the tool has to refuse it.
+    pair = snapshots["after"]["id"], snapshots["control"]["id"]
+    report = directory / "control"
+    command = grid62, "compare", directory / "icechunk", layer, *pair, request, report
+    error = subprocess.run(command, capture_output=True, text=True).stderr
+    if "no shared measurements" not in error:
+        problems.append(f"{name}: grid62 compare did not refuse the control: {error!r}")
 
     area = abs(a * e - b * d)
     pairs = change[coverage == 0]
