@@ -103,6 +103,10 @@ and 49 gaps. Raw fill is 11,300 m³ and cut is 6,300 m³. The net is
 +5,000 m³ before filtering and +4,600 m³ for changes strictly greater
 than 0.5 m in magnitude. Each selected cell contributes its full difference.
 
+[Read the same survey with Go and Python](CONTRIBUTING.md#compare-one-survey-in-rust-go-and-python).
+Both passes must report 640 equal cells. The check recomputes these totals and
+includes a control whose heights are missing in the primary zone only.
+
 Repeat the comparison [with site boundaries](cli/SITES.md). Expect 137
 centres and +8,600 m³ on the pad. The two corners have 18 measured cells
 and 32 excluded cells. A zero net there applies only to the measured area.

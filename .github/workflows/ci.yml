@@ -50,6 +50,14 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -q -y --no-install-recommends gdal-bin
           cargo +stable test --locked --manifest-path cli/Cargo.toml --target-dir target --test workflow -- --ignored gdal
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: interop/cross-zone/go.mod
+          cache: false
+      - name: Compare one survey in Rust, Go and Python
+        run: |
+          cargo +stable run --locked --manifest-path interop/Cargo.toml --target-dir target --example cross-zone-fixture -- "$RUNNER_TEMP/grid62-survey"
+          "$RUNNER_TEMP/python/bin/python" interop/cross-zone/check.py "$RUNNER_TEMP/grid62-survey" target/debug/grid62
       - name: Compare refreshed and rebuilt overview payloads
         run: cargo +stable run --locked --example measure
       - name: Assemble the offline project site

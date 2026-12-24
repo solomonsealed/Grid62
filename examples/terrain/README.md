@@ -48,6 +48,8 @@ for both snapshots on an EPSG:32632 grid whose northwest corner is
 (833820, 300) m. Each output centre takes its nearest native value in the
 primary zone. For example, two adjacent centres at 833975 and 833985 m
 easting both rose by 2 m in row 6. They lie on opposite sides of 12°E.
+A [separate check](../../CONTRIBUTING.md#compare-one-survey-in-rust-go-and-python)
+reads the same survey with Go and Python.
 
 Run `cargo test --locked --features geotiff --example terrain` to check
 the snapshot order, coverage, TIFF tags, sample values and exact SVG output.
