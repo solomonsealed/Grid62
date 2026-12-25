@@ -29,6 +29,7 @@ pub struct Overview {
 ///
 /// Returned by [`View::overview_status`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum OverviewStatus {
     /// No native cells were saved since the source of the overviews.
     Fresh,
