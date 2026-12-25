@@ -4,6 +4,7 @@
 mod geotiff;
 
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command, Output},
@@ -70,11 +71,18 @@ impl Scratch {
         assert_eq!(manifest["request_file"], "request.json");
         let files = manifest["files"].as_array().unwrap();
         assert!(files.contains(&json!("request.json")));
-        for name in files
+        let names: BTreeSet<_> = files
             .iter()
-            .map(|v| v.as_str().unwrap())
-            .chain(["manifest.json"])
-        {
+            .map(|v| v.as_str().unwrap().to_owned())
+            .chain(["manifest.json".to_owned()])
+            .collect();
+        for report in [original, replay] {
+            let found: std::io::Result<BTreeSet<_>> = fs::read_dir(self.0.join(report))?
+                .map(|entry| Ok(entry?.file_name().into_string().unwrap()))
+                .collect();
+            assert_eq!(found?, names, "{report}");
+        }
+        for name in &names {
             assert!(
                 fs::read(self.0.join(original).join(name))?
                     == fs::read(self.0.join(replay).join(name))?,
@@ -435,6 +443,8 @@ fn export_survey(cli: &Scratch, outputs: &[&str]) -> Result<()> {
 
 #[test]
 fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
+    use tiff::decoder::DecodingResult;
+
     let cli = Scratch::new()?;
     export_survey(&cli, &["view.json", "view.tif", "view.TIFF"])?;
     let expected = cli.raster("view.json")?;
@@ -461,6 +471,25 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
     let snapshot = &expected["snapshot"];
     let mut description = json!({"snapshot": snapshot, "layer": "height", "units": "m²"});
     assert_eq!(cli.description("view.tif")?, description);
+
+    // A larger file has several strips. The survey ends inside the second one.
+    for output in ["large.json", "large.tif"] {
+        cli.success(&[
+            "export", "repo", "height", "11.98", "-0.018", "12.02", "0.016", "300", "1000", output,
+        ])?;
+    }
+    let mut large = Decoder::new(fs::File::open(cli.0.join("large.tif"))?)?;
+    assert_eq!(large.strip_count()?, 2);
+    let DecodingResult::F32(pixels) = large.read_image()? else {
+        panic!()
+    };
+    let large = cli.raster("large.json")?;
+    let values = large["values"].as_array().unwrap();
+    assert_eq!(pixels.len(), values.len());
+    for (i, (pixel, value)) in pixels.iter().zip(values).enumerate() {
+        let pixel = (!pixel.is_nan()).then_some(*pixel);
+        assert_eq!(pixel, value.as_f64().map(|v| v as f32), "cell {i}");
+    }
 
     // Each side of the date line has its own file. Rounding puts the last
     // column of the western one just past 180°.
