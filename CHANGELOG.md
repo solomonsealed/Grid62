@@ -21,8 +21,8 @@ this release with `cargo update grid62`.
 ### Command line tool
 
 - `compare` takes grids of up to 262,144 cells, such as 512 × 512, instead of
-  65,536. `regions.geojson` can then reach 110 MB. A threshold above the noise of
-  the surveys
+  65,536. `regions.geojson` can then reach 110 MB if the surveys differ by noise
+  everywhere. A threshold above the noise
   [keeps it small](https://github.com/solomonsealed/Grid62/blob/v0.2.1/cli/README.md#compare-two-surveys).
 - `compare` lists what to check before you rely on a report, such as a missing
   vertical reference or resampled cells. Each entry in `diagnostics` has a
@@ -43,9 +43,11 @@ this release with `cargo update grid62`.
 
 - The output of `compare` and `export --level` has new fields. The other fields
   stay as they were. Update a script that rejects unknown fields.
-- `export --level` fails if the overviews of a layer come from different builds.
-  Grid62 builds them together, so only another program can cause this. Run
-  `grid62 overviews` to build them again.
+- `export --level` now checks all overviews of the layer, not only those it
+  reads. It fails if they come from different builds or if another program
+  changed the attributes of their groups. Grid62 does neither. Run
+  `grid62 overviews` to build them again. If that fails too, undo the change to
+  the attributes first.
 
 ### Documentation
 
