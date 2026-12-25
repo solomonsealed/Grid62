@@ -23,8 +23,9 @@ type Groups = HashMap<ChunkKey, Vec<(usize, usize, usize)>>;
 
 /// Reusable coordinates for one output grid and one source resolution.
 ///
-/// Build once with [`MosaicGrid::plan`]. A plan stores cell addresses and
-/// geographic centres only, so one plan works for any number of snapshots.
+/// Build once with [`MosaicGrid::plan`], or with [`MosaicGrid::plan_part`] for
+/// one part of a larger grid. A plan stores cell addresses and geographic
+/// centres only, so one plan works for any number of snapshots.
 /// [`View::sample`](crate::View::sample) and
 /// [`View::sample_overview`](crate::View::sample_overview) validate the layer
 /// and arrays of their own snapshot.
@@ -166,16 +167,51 @@ impl MosaicGrid {
     /// Project the output centres once for repeated reads at `level`.
     ///
     /// Plans are limited to 65,536 cells to bound retained coordinates.
-    /// For larger grids, pass the grid itself to
-    /// [`View::sample`](crate::View::sample). It streams the addressing work
-    /// one tile at a time.
+    /// For larger grids, plan [one part](Self::plan_part) at a time or pass the
+    /// grid itself to [`View::sample`](crate::View::sample). It streams the
+    /// addressing work one tile at a time.
     pub fn plan(&self, level: Level) -> Result<MosaicPlan> {
         let [rows, cols] = self.shape;
-        if rows * cols > MosaicPlan::MAX_CELLS {
+        self.plan_part(level, 0..rows, 0..cols)
+    }
+
+    /// Project the output centres of some rows and columns of this grid.
+    ///
+    /// Read a grid of any size part by part to compare snapshots with little
+    /// memory. The centres are exactly those of the whole grid. A smaller grid
+    /// with its own corner can round them differently, and a centre on the edge
+    /// between two cells then selects the other one.
+    ///
+    /// A part is limited to [`MosaicPlan::MAX_CELLS`] like every plan. One that
+    /// is empty or reaches beyond the grid returns [`GridError::InvalidWindow`].
+    ///
+    /// ```
+    /// use grid62::{Level, MosaicGrid};
+    ///
+    /// let grid = MosaicGrid::new(32632, [1., 0., 5e5, 0., -1., 6e6], [1000, 1000])?;
+    /// let part = grid.plan_part(Level::M1, 64..128, 0..1000)?;
+    /// assert_eq!(part.centres().len(), 64_000);
+    /// # Ok::<(), grid62::Error>(())
+    /// ```
+    pub fn plan_part(
+        &self,
+        level: Level,
+        rows: Range<usize>,
+        cols: Range<usize>,
+    ) -> Result<MosaicPlan> {
+        let [height, width] = self.shape;
+        if rows.is_empty() || cols.is_empty() || rows.end > height || cols.end > width {
+            return Err(GridError::InvalidWindow.into());
+        }
+        let count = rows.len() * cols.len();
+        if count > MosaicPlan::MAX_CELLS {
             return Err(Error::TooLarge);
         }
-        let mut centres = Vec::with_capacity(rows * cols);
-        let groups = Mapping::new(self, level)?.groups(0..rows, 0..cols, |p| centres.push(p))?;
+        let mut centres = Vec::with_capacity(count);
+        let groups = Mapping::new(self, level)?.groups(rows, cols, |_, _, centre| {
+            centres.push(centre);
+            centres.len() - 1
+        })?;
         Ok(MosaicPlan {
             level,
             centres,
@@ -295,14 +331,15 @@ impl<'a> Mapping<'a> {
         })
     }
 
+    // `index` gets the row, column and centre of each cell in row-major order
+    // and returns its place in the output.
     fn groups(
         &mut self,
         rows: Range<usize>,
         cols: Range<usize>,
-        mut centre: impl FnMut((f64, f64)),
+        mut index: impl FnMut(usize, usize, (f64, f64)) -> usize,
     ) -> Result<Groups> {
         let mut groups = Groups::new();
-        let width = self.grid.shape()[1];
         for row in rows {
             for col in cols.clone() {
                 let (lon, lat) = self.grid.centre(&self.geographic, row, col)?;
@@ -313,12 +350,9 @@ impl<'a> Mapping<'a> {
                     lon,
                     lat,
                 )?;
-                centre((lon, lat));
                 let key = (zone, r / chunks::SIDE, c / chunks::SIDE);
-                groups
-                    .entry(key)
-                    .or_default()
-                    .push((r, c, row * width + col));
+                let cell = (r, c, index(row, col, (lon, lat)));
+                groups.entry(key).or_default().push(cell);
             }
         }
         Ok(groups)
@@ -364,7 +398,7 @@ impl<'a> MosaicRead<'a> {
                 let groups = mapping.groups(
                     top..rows.min(top + TILE),
                     left..cols.min(left + TILE),
-                    |_| {},
+                    |row, col, _| row * cols + col,
                 )?;
                 self.gather(&groups, rows * cols).await?;
             }

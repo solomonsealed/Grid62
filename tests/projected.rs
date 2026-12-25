@@ -1,7 +1,9 @@
 //! Projected output centres checked against independent PROJ (cs2cs) controls.
 
 use grid62::{
-    Error, GridError, Level::Km1, MosaicGrid, Patch, View, Window, World, Zone, icechunk,
+    Error, GridError,
+    Level::{Cm10, Km1},
+    MosaicGrid, Patch, View, Window, World, Zone, icechunk,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -216,11 +218,74 @@ async fn plans_support_narrow_grids_up_to_the_limit() -> Result<()> {
     let values = world.at(&id).await?.sample("height", &plan).await?;
     assert_eq!(values, world.at(&id).await?.sample("height", &grid).await?);
     assert!(values.iter().all(|&v| v == -2.));
-    let larger = MosaicGrid::new(32756, north_up, [1, MosaicPlan::MAX_CELLS + 1])?;
+    let cells = MosaicPlan::MAX_CELLS + 1;
+    let larger = MosaicGrid::new(32756, north_up, [1, cells])?;
     assert!(matches!(larger.plan(Km1), Err(Error::TooLarge)));
     assert_eq!(
         world.at(&id).await?.sample("height", &larger).await?.len(),
-        MosaicPlan::MAX_CELLS + 1
+        cells
     );
+    assert!(matches!(
+        larger.plan_part(Km1, 0..1, 0..cells),
+        Err(Error::TooLarge)
+    ));
+    let rest = larger.plan_part(Km1, 0..1, 1..cells)?;
+    assert_eq!(rest.centres().len(), MosaicPlan::MAX_CELLS);
+    for (rows, cols) in [
+        (0..0, 0..1),
+        (0..1, 2..2),
+        (0..2, 0..1),
+        (0..1, 9..cells + 1),
+    ] {
+        assert!(matches!(
+            larger.plan_part(Km1, rows, cols),
+            Err(Error::Grid(GridError::InvalidWindow))
+        ));
+    }
+    Ok(())
+}
+
+// 20 cm pixels on 10 cm cells across 12°E. Each centre lies on the corner of four
+// cells, where the last digits of its coordinates select one.
+#[tokio::test]
+async fn parts_read_the_same_cells_as_the_whole_grid() -> Result<()> {
+    let storage = icechunk::new_in_memory_storage().await?;
+    let repo = icechunk::Repository::create(storage).execute().await?;
+    let world = World::create(repo).await?;
+    world.create_layer("height", Cm10, "m").await?;
+    // All cells hold different values.
+    let height = |lon, lat| Some((1e7 * (lon - 12.) + 1e10 * (lat - 60.)) as f32);
+    let bounds = [11.9998, 59.9999, 12.0002, 60.0001];
+    world.write_from("height", bounds, Cm10, height).await?;
+    let view = newest(&world).await?;
+
+    let [height, width] = [40, 60];
+    let corner = |row, col| {
+        let (x, y) = (667_289.1 + 0.2 * col as f64, 6_655_209.7 - 0.2 * row as f64);
+        [0.2, 0., x, 0., -0.2, y]
+    };
+    let grid = MosaicGrid::new(32632, corner(0, 0), [height, width])?;
+    let whole = grid.plan(Cm10)?;
+    let values = view.sample("height", &whole).await?;
+    assert!(values.iter().all(|v| v.is_finite()));
+    let mut moved = 0;
+    for top in (0..height).step_by(7) {
+        for left in (0..width).step_by(11) {
+            let (rows, cols) = (top..height.min(top + 7), left..width.min(left + 11));
+            let part = grid.plan_part(Cm10, rows.clone(), cols.clone())?;
+            let read = view.sample("height", &part).await?;
+            let own = MosaicGrid::new(32632, corner(top, left), [rows.len(), cols.len()])?;
+            let shifted = view.sample("height", &own).await?;
+            assert_eq!(read.len(), rows.len() * cols.len());
+            let cells = rows.flat_map(|row| cols.clone().map(move |col| row * width + col));
+            for (i, cell) in cells.enumerate() {
+                assert_eq!(part.centres()[i], whole.centres()[cell]);
+                assert_eq!(read[i], values[cell]);
+                moved += usize::from(shifted[i] != values[cell]);
+            }
+        }
+    }
+    // Grids with a corner of their own do not.
+    assert!(moved > 0);
     Ok(())
 }

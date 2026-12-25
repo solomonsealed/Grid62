@@ -353,8 +353,19 @@ let b = world.at(&after).await?.sample("elevation", &plan).await?;
 
 `plan.centres()` gives the longitude and latitude of each output cell in
 the same row-major order as both arrays. The CLI uses those coordinates
-for survey footprints and site boundaries. For larger grids, pass `&grid` to
-`sample`. It computes the addresses one tile at a time.
+for survey footprints and site boundaries.
+
+For larger grids, pass `&grid` to `sample`. It computes the addresses one tile at
+a time and returns all cells. To compare snapshots without holding the whole grid
+in memory, plan and read one part after the other.
+
+```rust
+let rows = 128..192;
+let part = grid.plan_part(Level::M50, rows, 0..1024)?;
+```
+
+A part has exactly the centres of the whole grid, so it reads the same cells.
+Choose large parts, because those that share a storage chunk request it again.
 
 ### Render an XYZ tile
 
