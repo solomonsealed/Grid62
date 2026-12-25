@@ -8,6 +8,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,8 +25,12 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Result<Self> {
+        // The tests start together, and two of them can read the same time.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let dir = env::temp_dir().join(format!("grid62-cli-{}-{stamp}", process::id()));
+        let name = format!("grid62-cli-{}-{stamp}-{next}", process::id());
+        let dir = env::temp_dir().join(name);
         fs::create_dir(&dir)?;
         Ok(Self(dir))
     }
