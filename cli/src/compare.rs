@@ -22,6 +22,9 @@ use crate::{
 };
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
+// 512 x 512 cells, for example. GDAL opens about 127,000 regions in one GeoJSON file.
+// A larger report could have more, since noise makes up to one for every four cells.
+const MAX_CELLS: usize = 4 * MosaicPlan::MAX_CELLS;
 const REQUEST_FILE: &str = "request.json";
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -95,9 +98,9 @@ impl Request {
         if self
             .rows
             .checked_mul(self.cols)
-            .is_none_or(|n| n == 0 || n > MosaicPlan::MAX_CELLS)
+            .is_none_or(|n| n == 0 || n > MAX_CELLS)
         {
-            return Err("choose a comparison grid with 1 to 65536 cells".into());
+            return Err(format!("choose a comparison grid with 1 to {MAX_CELLS} cells").into());
         }
         if self.sensitivity.len() > 32 {
             return Err("provide at most 32 sensitivity thresholds".into());
@@ -567,6 +570,65 @@ mod tests {
             assert_eq!(error.to_string(), "the surveys have no shared measurements");
             assert!(!dir.join("none").exists());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn regions_join_across_tiles() -> Result<()> {
+        let mut site = Site::new("regions").await?;
+        // Up or down by 1 m, up by the threshold (=), unchanged (.) or lost ( ).
+        let map = [
+            "..+--....",
+            "+.+.....+",
+            "+.+..+.+=",
+            "+++..-..+",
+            "- ----...",
+        ];
+        let later: Vec<f32> = map
+            .concat()
+            .bytes()
+            .map(|cell| match cell {
+                b'+' => 101.,
+                b'-' => 99.,
+                b'=' => 100.5,
+                b'.' => 100.,
+                _ => f32::NAN,
+            })
+            .collect();
+        let window = Window::new(Zone::new(32)?, Level::M10, 939_970, 73_382, 5, 9)?;
+        let world = &site.world;
+        let before = world.write("elevation", window, &[100.; 45]).await?;
+        let after = world.write("elevation", window, &later).await?;
+        site.ids = [before, after];
+        let mut grid: Value = serde_json::from_slice(&fs::read(GRID)?)?;
+        grid["rows"] = json!(5);
+        grid["cols"] = json!(9);
+        let request = site.dir.join("map.json");
+        fs::write(&request, grid.to_string())?;
+        let request = request.to_str().unwrap();
+
+        site.compare(request, "whole", &["--qgis"], TILE_CELLS)
+            .await?;
+        // Parts of a row, single rows, and three rows above the one that joins the arms.
+        for tile in [4, 9, 27] {
+            let tiled = format!("tiles-{tile}");
+            site.compare(request, &tiled, &["--qgis"], tile).await?;
+            assert!(site.files(&tiled)? == site.files("whole")?, "{tiled}");
+        }
+        let map: Value = serde_json::from_slice(&site.files("whole")?["regions.geojson"])?;
+        let regions = map["regions"].as_array().unwrap().iter();
+        let regions: Vec<_> = regions.map(|r| json!([r["id"], r["cells"]])).collect();
+        let expected = json!([
+            ["gain-r0-c2", 8],
+            ["loss-r0-c3", 2],
+            ["gain-r1-c8", 1],
+            ["gain-r2-c5", 1],
+            ["gain-r2-c7", 1],
+            ["loss-r3-c5", 5],
+            ["gain-r3-c8", 1],
+            ["loss-r4-c0", 1]
+        ]);
+        assert_eq!(json!(regions), expected);
         Ok(())
     }
 

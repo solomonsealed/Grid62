@@ -248,9 +248,16 @@ Use WGS 84 UTM EPSG:32601–32660 or 32701–32760, with standard southern
 false northing. The first six fields specify the upper-left **outer**
 corner in metres, positive square cell size and shape on a north-up grid.
 Stay within 100,000–900,000 m easting, the indicated hemisphere and
-80°S–84°N. A grid can cross a zone edge. The CLI limits a report to
-65,536 cells, 32 sensitivity thresholds and a 64 KiB request. It streams
-the GeoJSON geometries and retains the grid and region summaries in memory.
+80°S–84°N. A grid can cross a zone edge.
+
+The CLI limits a report to 262,144 cells, such as 512 × 512, to 32
+sensitivity thresholds and to a 64 KiB request. It streams the GeoJSON
+geometries and retains the grid and region summaries in memory, less than
+60 MB for the largest report. It uses no temporary files.
+
+`regions.geojson` takes about 400 bytes for each selected cell. It can reach
+110 MB if two surveys of that size differ by noise everywhere. A threshold
+above the noise keeps it small.
 
 Each output centre samples one native cell per snapshot in the primary
 zone. The raw signed change is after minus before. A measured cell requires

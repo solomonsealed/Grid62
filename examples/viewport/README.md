@@ -11,9 +11,9 @@ temporary folder and removes it at the end.
 cargo run --release --locked --example viewport
 ```
 
-For a larger view, add the number of cells per side, for example `-- 1024`.
-`grid62 compare` takes no more than 65,536 cells, but its sampling reads any grid
-in tiles of that size. Tiles that share a chunk request it again.
+For a larger view, add the number of cells per side, for example `-- 512`.
+`grid62 compare` takes no more cells than that and reads them in tiles of 65,536.
+Tiles that share a chunk request it again.
 
 ## Reference run
 

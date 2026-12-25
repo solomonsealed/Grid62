@@ -1,7 +1,7 @@
 //! Four-connected regions and WGS 84 footprints on north-up UTM grids.
 
 use crate::common::Cell;
-use grid62::{MosaicGrid, MosaicPlan};
+use grid62::MosaicGrid;
 use proj4rs::{Proj, adaptors::transform_xy};
 use serde::Serialize;
 use serde_json::Value;
@@ -214,7 +214,7 @@ pub fn export(
     // Sparse reports project selected corners directly.
     let vertices = (rows + 1) * (cols + 1);
     let selected: usize = patches.iter().map(Vec::len).sum();
-    let mut corners = if rows * cols <= MosaicPlan::MAX_CELLS && 4 * selected > vertices {
+    let mut corners = if 4 * selected > vertices {
         vec![None; vertices]
     } else {
         Vec::new()

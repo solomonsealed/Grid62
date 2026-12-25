@@ -963,15 +963,14 @@ fn diagnostic_codes(report: &Value) -> Vec<&str> {
 }
 
 // Two rows of 10 m PixelIsArea cells at (500000, 100) in EPSG:32632.
-fn flat_survey(cli: &Scratch, name: &str, cols: u32, height: f32) -> Result<()> {
-    flat_survey_at(cli, name, cols, height, 32632, [500000., 100.])
+fn flat_survey(cli: &Scratch, name: &str, cols: usize, height: f32) -> Result<()> {
+    survey_at(cli, name, &vec![height; 2 * cols], 32632, [500000., 100.])
 }
 
-fn flat_survey_at(
+fn survey_at(
     cli: &Scratch,
     name: &str,
-    cols: u32,
-    height: f32,
+    heights: &[f32],
     epsg: u16,
     [west, north]: [f64; 2],
 ) -> Result<()> {
@@ -980,7 +979,7 @@ fn flat_survey_at(
         tags::Tag,
     };
     let mut encoder = TiffEncoder::new(fs::File::create(cli.0.join(name))?)?;
-    let mut image = encoder.new_image::<Gray32Float>(cols, 2)?;
+    let mut image = encoder.new_image::<Gray32Float>(heights.len() as u32 / 2, 2)?;
     let keys = [
         1_u16, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, epsg, 3076, 0, 1, 9001,
     ];
@@ -988,7 +987,7 @@ fn flat_survey_at(
     tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
     tags.write_tag(Tag::ModelPixelScaleTag, &[10_f64, 10., 0.][..])?;
     tags.write_tag(Tag::ModelTiepointTag, &[0_f64, 0., 0., west, north, 0.][..])?;
-    image.write_data(&vec![height; 2 * cols as usize])?;
+    image.write_data(heights)?;
     Ok(())
 }
 
@@ -1000,7 +999,8 @@ fn southern_date_line_footprint_and_site_share_the_same_centres() -> Result<()> 
     cli.success(&["init", "repo"])?;
     let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
     let import = |height, previous: &Value| -> Result<Value> {
-        flat_survey_at(&cli, "flight.tif", 4, height, 32760, [833_960., 9_999_910.])?;
+        let corner = [833_960., 9_999_910.];
+        survey_at(&cli, "flight.tif", &[height; 8], 32760, corner)?;
         cli.success(&[
             "import",
             "repo",
@@ -1334,6 +1334,55 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
     cli.check_replay("paired", "replay")
 }
 
+// The command reads 255 rows of this grid at a time. The surveys lie on the last of
+// them and on the row after it, which joins two arms and has one opposite change.
+#[test]
+fn a_large_report_joins_regions_and_repeats_after_an_edit() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |heights: [[f32; 5]; 2], previous: &Value| -> Result<Value> {
+        let corner = [500_000., 100.];
+        survey_at(&cli, "survey.tif", heights.as_flattened(), 32632, corner)?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            "survey.tif",
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let before = import([[10.; 5]; 2], &layer)?;
+    let after = import(
+        [[11., 10., 11., 10., 11.], [11., 11., 11., 10., 9.]],
+        &before,
+    )?;
+    let [a, b] = [&before, &after].map(|save| save["snapshot"].as_str().unwrap());
+    let grid = json!({
+        "epsg":32632, "west":500000, "north":2640, "cell_size_m":10, "rows":257, "cols":257
+    });
+    fs::write(cli.0.join("grid.json"), grid.to_string())?;
+    let report = cli.success(&["compare", "repo", "height", a, b, "grid.json", "report"])?;
+    assert_eq!(report["net_m3"], 500.);
+    let volume = cli.raster("report/volume.json")?;
+    assert_eq!(volume["raw"]["total_area_m2"], 6_604_900.);
+    let regions = cli.raster("report/regions.geojson")?;
+    let regions = regions["regions"].as_array().unwrap().iter();
+    let regions: Vec<_> = regions.map(|r| json!([r["id"], r["cells"]])).collect();
+    let expected = json!([
+        ["gain-r254-c0", 5],
+        ["gain-r254-c4", 1],
+        ["loss-r255-c4", 1]
+    ]);
+    assert_eq!(json!(regions), expected);
+
+    import([[20.; 5]; 2], &after)?;
+    let saved = "report/request.json";
+    cli.success(&["compare", "repo", "height", a, b, saved, "replay"])?;
+    cli.check_replay("report", "replay")
+}
+
 // A limit on the size of files ends the program inside the largest one, without
 // any chance to clean up. Ctrl-C does the same.
 #[cfg(unix)]
@@ -1582,7 +1631,8 @@ fn refuse_invalid_grids_thresholds_and_units_before_creating_files() -> Result<(
     let base =
         json!({"epsg":32732, "west":500000, "north":9900000, "cell_size_m":10, "rows":1, "cols":1});
     for (field, value, error) in [
-        ("rows", json!(65537), "65536"),
+        ("rows", json!(262_145), "262144"),
+        ("rows", json!(262_144), "units m"),
         ("epsg", json!(25832), "WGS 84 UTM"),
         ("cell_size_m", json!(0), "positive cell size"),
         (
