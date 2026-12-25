@@ -160,7 +160,7 @@ async fn sample_overview(
             let finding = "Native cells were saved after the source of this overview, so it can show old values.";
             ("stale", entry("overview.stale", finding))
         }
-        OverviewStatus::Unknown => {
+        _ => {
             let finding =
                 "The history does not show whether this overview matches the native cells.";
             ("unknown", entry("overview.unknown", finding))
