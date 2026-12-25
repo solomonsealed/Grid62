@@ -1,5 +1,61 @@
 # Grid62 release notes
 
+## 0.2.1
+
+Code written for 0.2.0 needs no changes. The storage format is the same, so both
+versions can use one repository. A project that depends on `grid62 = "0.2"` gets
+this release with `cargo update grid62`.
+
+### New in the library
+
+- `View::overview_status` tells whether the stored overviews of a layer still
+  match its native cells. The answer is `Fresh`, `Stale` after a later edit, or
+  `Unknown` if the history does not tell. The guide
+  [explains the check](https://github.com/solomonsealed/Grid62/blob/v0.2.1/docs/guide.md#store-coarser-views).
+- `MosaicGrid::plan_part` plans some rows and columns of a grid. Read a large
+  grid part by part to
+  [compare snapshots](https://github.com/solomonsealed/Grid62/blob/v0.2.1/docs/guide.md#compare-snapshots-on-the-same-grid)
+  without holding all of it in memory. The parts read the same cells as the
+  whole grid.
+
+### Command line tool
+
+- `compare` takes grids of up to 262,144 cells, such as 512 × 512, instead of
+  65,536. `regions.geojson` can then reach 110 MB. A threshold above the noise of
+  the surveys
+  [keeps it small](https://github.com/solomonsealed/Grid62/blob/v0.2.1/cli/README.md#compare-two-surveys).
+- `compare` lists what to check before you rely on a report, such as a missing
+  vertical reference or resampled cells. Each entry in `diagnostics` has a
+  [code](https://github.com/solomonsealed/Grid62/blob/v0.2.1/cli/README.md#read-the-diagnostics)
+  that a script can match.
+- `export --level` says whether the overview is `fresh`, `stale` or `unknown`.
+  For the last two, `diagnostics` says what to do.
+
+### Fixes
+
+- If you stopped `compare` at the wrong moment, it could leave an empty
+  `manifest.json`. A report now has this file only if it is complete.
+- `World::refresh_overviews` failed in repositories that use the format of
+  Icechunk 1 if a snapshot in their history had been deleted. It now builds all
+  levels again.
+
+### Check when you upgrade
+
+- The output of `compare` and `export --level` has new fields. The other fields
+  stay as they were. Update a script that rejects unknown fields.
+- `export --level` fails if the overviews of a layer come from different builds.
+  Grid62 builds them together, so only another program can cause this. Run
+  `grid62 overviews` to build them again.
+
+### Documentation
+
+- The [map view example](https://github.com/solomonsealed/Grid62/blob/v0.2.1/examples/viewport/README.md)
+  counts the requests, bytes and memory of one view across two zones. It also
+  explains how to cancel a read.
+- The [specification](https://github.com/solomonsealed/Grid62/blob/v0.2.1/SPEC.md#checking-stored-overviews)
+  describes how other readers can check stored overviews.
+- The guide no longer uses methods that 0.2.0 removed.
+
 ## 0.2.0
 
 Existing repositories open without a migration, and programs with Grid62 0.1.3
