@@ -59,8 +59,8 @@ New runs use different snapshot IDs and reproduce the same map.
 
 The comparison projects each centre once and reuses its source address for
 both snapshots. Footprints and sites use the same geographic coordinates.
-Region export caches corners only when the grid has at most 65,536 cells
-and the selected cells would visit more corners than the grid has vertices.
+Region export caches corners only when the selected cells would visit more
+corners than the grid has vertices.
 
 For a larger check, we compared two 256 × 256 surveys on a 1 m EPSG:32632
 grid starting at (500000, 256) m. The first survey measured zero everywhere.

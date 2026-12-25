@@ -52,7 +52,7 @@ misplaced holes in a GIS before use.
   measured coverage, statistics and volumes.
 - The site file is limited to 1 MiB and 256 features. The number of grid
   cells times the total vertex count, including closing positions, may
-  not exceed 32 million. The comparison grid still has a 65,536-cell limit.
+  not exceed 32 million. The largest grid of 262,144 cells leaves 122 positions.
 
 The full-grid TIFFs, volumes and changed regions keep their original extent.
 `sites.json` reports each input feature in order. Min, mean and max in
