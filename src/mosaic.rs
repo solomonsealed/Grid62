@@ -177,7 +177,7 @@ impl MosaicGrid {
 
     /// Project the output centres of some rows and columns of this grid.
     ///
-    /// Read a grid of any size part by part to compare snapshots with little
+    /// Read a large grid part by part to compare snapshots with little
     /// memory. The centres are exactly those of the whole grid. A smaller grid
     /// with its own corner can round them differently, and a centre on the edge
     /// between two cells then selects the other one.

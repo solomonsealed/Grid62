@@ -195,7 +195,9 @@ comparison, empty for a fresh overview. The facts are `level`, `source` and
 Unless the status is `fresh`, export without `--level`, or run `overviews` and
 export the new snapshot. Export itself never refreshes an overview or switches
 to another level. The status covers the whole layer, not only the exported area.
-If the zones or levels of the layer come from different builds, export fails.
+Export fails if the overviews of the layer come from different builds or if
+another program changed the attributes of their groups. Run `overviews` to build
+them again. If that fails too, undo the change to the attributes first.
 
 ## Raster GeoTIFF
 

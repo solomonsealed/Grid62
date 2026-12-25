@@ -290,7 +290,7 @@ value yields `None` for that endpoint and for `edit.delta()`.
 
 Adjacent zones store separate samples in the overlap. Both copies appear
 in a storage comparison. For totals across a seam, compare two
-`mosaic_on_at` reads on a common metric grid to sample each location once.
+`View::sample` reads on a common metric grid to sample each location once.
 
 ### Compare two surveys across a UTM boundary
 
@@ -453,11 +453,11 @@ has another ID as its source. The check looks through the history since the
 source. Run it once per snapshot, not with every read. Other Zarr readers can
 follow the [same rule](../SPEC.md#checking-stored-overviews).
 
-`mosaic_overview_on_at` samples a stored level on any `MosaicGrid`, across
+`View::sample_overview` samples a stored level on any `MosaicGrid`, across
 zones. It returns the same source and reduction, and fails if the sampled
 zones disagree on them. `MosaicGrid::geographic(bounds, shape)` covers WGS 84
-bounds as `mosaic_at` does. For repeated reads, build a plan at that level
-and pass it to `mosaic_overview_from_plan_at`.
+bounds. For repeated reads, build a plan at that level and pass it instead of
+the grid.
 
 ### How gaps affect a mean
 
