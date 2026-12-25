@@ -13,12 +13,18 @@ use proj4rs::{Proj, adaptors::transform_xy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Result, common::Comparison, layer, open, raster, regions, sites::Masks, totals};
+use crate::{
+    Result,
+    common::{Cell, Comparison, visit_pairs},
+    layer, open, raster, regions,
+    sites::Masks,
+    totals::Totals,
+};
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_FILE: &str = "request.json";
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Threshold {
     metres: f64,
@@ -233,39 +239,52 @@ impl Request {
         self.threshold.metres
     }
 
-    pub(crate) fn volumes(&self, survey: &Comparison) -> Result<Value> {
-        self.volume_rows(survey, false)
+    pub(crate) fn volumes(&self, area: f64) -> Volumes {
+        let rows = [Threshold::default(), self.threshold.clone()]
+            .into_iter()
+            .chain(self.sensitivity.iter().cloned())
+            .map(|threshold| (threshold, Totals::default()))
+            .collect();
+        Volumes { area, rows }
+    }
+}
+
+/// Cut and fill at each threshold of a request, added up cell by cell.
+pub(crate) struct Volumes {
+    area: f64,
+    // All differences, then the selected threshold and the sensitivity values.
+    rows: Vec<(Threshold, Totals)>,
+}
+
+impl Volumes {
+    pub(crate) fn add(&mut self, cell: Cell) -> Result<()> {
+        for (threshold, totals) in &mut self.rows {
+            totals.add(cell, self.area, threshold.metres)?;
+        }
+        Ok(())
     }
 
-    fn volume_rows(&self, survey: &Comparison, has_footprints: bool) -> Result<Value> {
-        let area = survey.cell_area();
-        let row = |t: &Threshold| -> Result<Value> {
-            let totals = if has_footprints {
-                totals::accumulate(&survey.cells, area, t.metres)?
-            } else {
-                totals::integrate(&survey.cells, area, t.metres)?
-            };
-            let mut report = totals.report(area, t.metres);
+    pub(crate) fn report(&self, has_footprints: bool) -> Result<Value> {
+        let mut rows = Vec::new();
+        for (threshold, totals) in &self.rows {
+            let mut row = totals.report(self.area, threshold.metres);
             if has_footprints {
-                report["status"] = json!(if totals.measured == 0 {
+                row["status"] = json!(if totals.measured == 0 {
                     "no_shared_coverage"
                 } else {
                     "measured"
                 });
+            } else if totals.measured == 0 {
+                return Err("the surveys have no shared measurements".into());
             }
-            report["threshold_source"] = json!(t.source);
-            Ok(report)
-        };
-        let sensitivity = self
-            .sensitivity
-            .iter()
-            .map(row)
-            .collect::<Result<Vec<_>>>()?;
+            row["threshold_source"] = json!(threshold.source);
+            rows.push(row);
+        }
         Ok(json!({
             "rule": {"test": "abs(after_m - before_m) > threshold_m", "contribution_m3": "(after_m - before_m) * cell_area_m2", "missing": "exclude"},
-            "raw": row(&Threshold::default())?,
-            "selected": row(&self.threshold)?,
-            "sensitivity": sensitivity
+            "raw": rows[0],
+            "selected": rows[1],
+            "sensitivity": rows[2..]
         }))
     }
 }
@@ -308,11 +327,11 @@ fn parse_options(mut args: &[&str], grid: &MosaicGrid) -> Result<(Masks, bool)> 
 pub async fn run(
     dir: &str,
     name: &str,
-    before: SnapshotId,
-    after: SnapshotId,
+    [before, after]: [SnapshotId; 2],
     request: &str,
     output: &Path,
     options: &[&str],
+    tile_cells: usize,
 ) -> Result<Value> {
     let (request, input) = Request::load(request)?;
     let grid = request.grid()?;
@@ -327,33 +346,57 @@ pub async fn run(
         return Err("both snapshots need the same native cell size and units m".into());
     }
 
+    let views = [&world.at(&before).await?, &world.at(&after).await?];
+    // Regions can span the whole grid, so finding them needs every cell. The
+    // rasters come from the same cells.
+    let cells = Vec::new();
+    let mut survey = Comparison {
+        before,
+        after,
+        grid,
+        cells,
+    };
+    let area = survey.cell_area();
+    let mut volumes = request.volumes(area);
     let mut resampled = 0;
-    let survey =
-        Comparison::sample_with(&world, name, level, before, after, grid, |point, a, b| {
-            resampled += usize::from(!request.copies(level, point));
-            masks.filter(point, a, b)
-        })
-        .await?;
-    let mut volumes = request.volume_rows(&survey, masks.has_footprints())?;
+    visit_pairs(
+        views,
+        name,
+        level,
+        &survey.grid,
+        tile_cells,
+        |centre, a, b| {
+            resampled += usize::from(!request.copies(level, centre));
+            let (a, b) = masks.filter(centre, a, b);
+            let cell = Cell::difference(a, b)?;
+            masks.count(centre, cell, area, request.threshold())?;
+            volumes.add(cell)?;
+            survey.cells.push(cell);
+            Ok(())
+        },
+    )
+    .await?;
+    let mut volumes = volumes.report(masks.has_footprints())?;
     let mut manifest = request.manifest(&survey, name, level);
     manifest["diagnostics"] = request
-        .diagnostics(&manifest, survey.cell_area(), masks.excluded(), resampled)
+        .diagnostics(&manifest, area, masks.excluded(), resampled)
         .into();
     eprintln!("{}", manifest["warning"].as_str().unwrap());
-    // Atomically reserve a new directory even if another writer raced us.
-    // Leave any incomplete files for diagnosis. The manifest is written last.
+    // Both surveys have been read, so a cancelled read leaves no directory.
+    // Atomically reserve a new one even if another writer raced us. Leave any
+    // incomplete files for diagnosis. The manifest is written last.
     fs::create_dir(output)?;
     request.save_replay(output, &input, &mut manifest)?;
     raster::write(output, &survey)?;
     if with_qgis {
         qgis::write(output, &request, &survey.cells, &mut manifest)?;
     }
-    masks.write(output, &survey, request.threshold(), &mut manifest)?;
+    masks.write(output, area, request.threshold(), &mut manifest)?;
     let mut out = BufWriter::new(File::create_new(output.join("regions.geojson"))?);
     regions::export(
         &survey.grid,
         &survey.cells,
-        survey.cell_area(),
+        area,
         request.threshold.metres,
         &mut io::sink(),
         &mut out,
@@ -362,7 +405,10 @@ pub async fn run(
     out.flush()?;
     volumes["comparison"] = manifest.clone();
     save(&output.join("volume.json"), &volumes)?;
-    save(&output.join("manifest.json"), &manifest)?;
+    // Stopped in the middle of this, the report must not look complete.
+    let unfinished = output.join("manifest.json.part");
+    save(&unfinished, &manifest)?;
+    fs::rename(unfinished, output.join("manifest.json"))?;
     let mut summary = json!({
         "before": manifest["before"], "after": manifest["after"], "output": output,
         "net_m3": volumes["selected"]["net_m3"], "measured_area_m2": volumes["selected"]["measured_area_m2"],
@@ -378,8 +424,212 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::BTreeMap,
+        env,
+        future::poll_fn,
+        path::PathBuf,
+        pin::{Pin, pin},
+        process,
+        sync::mpsc,
+        task::{Context, Poll},
+    };
+
     use super::*;
-    use grid62::Window;
+    use crate::{common::TILE_CELLS, fixture, storage};
+    use grid62::{Window, World};
+    use tokio::{runtime::Builder, task::spawn_blocking};
+
+    const GRID: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/grid.json");
+    // A pad with a hole on both sides of 12°E, and two corners of the grid.
+    const SITES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sites.geojson");
+
+    // The two surveys of the terrain example in a local repository.
+    struct Site {
+        dir: PathBuf,
+        repo: String,
+        world: World,
+        ids: [SnapshotId; 2],
+    }
+
+    impl Site {
+        async fn new(name: &str) -> Result<Self> {
+            let dir = env::temp_dir().join(format!("grid62-{name}-{}", process::id()));
+            fs::create_dir(&dir)?;
+            let repo = dir.join("repo").into_os_string().into_string().unwrap();
+            let world = storage::create(&repo).await?;
+            let grid = Request::load(GRID)?.0.grid()?;
+            let (before, after) = fixture::surveys(&world, "elevation", Level::M10, &grid).await?;
+            Ok(Self {
+                dir,
+                repo,
+                world,
+                ids: [before, after],
+            })
+        }
+
+        async fn compare(
+            &self,
+            request: &str,
+            output: &str,
+            options: &[&str],
+            tile: usize,
+        ) -> Result<Value> {
+            let (repo, ids) = (&self.repo, self.ids.clone());
+            let output = self.dir.join(output);
+            run(repo, "elevation", ids, request, &output, options, tile).await
+        }
+
+        fn files(&self, report: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+            fs::read_dir(self.dir.join(report))?
+                .map(|entry| {
+                    let entry = entry?;
+                    let name = entry.file_name().into_string().unwrap();
+                    Ok((name, fs::read(entry.path())?))
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for Site {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn tiles_give_the_same_files_as_one_plan() -> Result<()> {
+        let mut site = Site::new("tiles").await?;
+        let dir = site.dir.clone();
+        let save = |name: &str, value: Value| -> Result<String> {
+            fs::write(dir.join(name), value.to_string())?;
+            Ok(dir.join(name).into_os_string().into_string().unwrap())
+        };
+        // The area of these cells is not a round number, so the last digits of
+        // each sum depend on the order.
+        let mut uneven: Value = serde_json::from_slice(&fs::read(GRID)?)?;
+        uneven["cell_size_m"] = json!(7.3);
+        uneven["rows"] = json!(27);
+        uneven["cols"] = json!(43);
+        let uneven = &save("uneven.json", uneven)?;
+        let footprint = |name: &str, [w, e]: [f64; 2]| {
+            let ring = json!([[w, 0], [e, 0], [e, 0.01], [w, 0.01], [w, 0]]);
+            save(name, json!({"type": "Polygon", "coordinates": [ring]}))
+        };
+        let west = &footprint("west.geojson", [11.9, 12.])?;
+        let east = &footprint("east.geojson", [12.001, 12.1])?;
+        let cases = [
+            (GRID, vec!["--sites", SITES], Value::Null),
+            (uneven, vec!["--qgis", "--sites", SITES], Value::Null),
+            (
+                uneven,
+                vec!["--after-footprint", SITES, "--sites", SITES],
+                json!("measured"),
+            ),
+            (
+                GRID,
+                vec!["--before-footprint", west, "--after-footprint", east],
+                json!("no_shared_coverage"),
+            ),
+        ];
+        for (i, (request, options, status)) in cases.iter().enumerate() {
+            let whole = format!("report-{i}");
+            let summary = site.compare(request, &whole, options, TILE_CELLS).await?;
+            assert_eq!(summary["status"], *status);
+            // Parts of a row, then a few rows at a time.
+            for tile in [20, 100] {
+                let tiled = format!("report-{i}-{tile}");
+                site.compare(request, &tiled, options, tile).await?;
+                assert!(site.files(&tiled)? == site.files(&whole)?, "{tiled}");
+            }
+        }
+        // The documented results of the terrain example and its sites.
+        let read = |name: &str| -> Result<Value> {
+            Ok(serde_json::from_slice(&site.files("report-0-20")?[name])?)
+        };
+        let volume = read("volume.json")?;
+        let raw = &volume["raw"];
+        assert_eq!([&raw["fill_m3"], &raw["cut_m3"]], [11_300., 6_300.]);
+        assert_eq!(raw["measured_area_m2"], 59_100.);
+        assert_eq!(raw["excluded_area_m2"], 4_900.);
+        assert_eq!(volume["selected"]["net_m3"], 4_600.);
+        let [pad, corners] = [0, 1].map(|i| read("sites.json").unwrap()["sites"][i].clone());
+        assert_eq!(pad["inside_cells"], 137);
+        assert_eq!(pad["volumes"]["net_m3"], 8_600.);
+        assert_eq!(corners["measured_area_m2"], 1_800.);
+        assert_eq!(corners["excluded_area_m2"], 3_200.);
+
+        // The snapshot before both surveys has no heights at all.
+        let repo = site.world.repository();
+        site.ids[0] = repo.lookup_snapshot(&site.ids[0]).await?.parent_id.unwrap();
+        for tile in [20, TILE_CELLS] {
+            let error = site.compare(GRID, "none", &[], tile).await.unwrap_err();
+            assert_eq!(error.to_string(), "the surveys have no shared measurements");
+            assert!(!dir.join("none").exists());
+        }
+        Ok(())
+    }
+
+    // Files are read on another thread. The runtime below has only one, and this keeps
+    // it busy during a poll. So the command waits for each read, however quick it is.
+    fn poll<T>(work: Pin<&mut impl Future<Output = T>>, cx: &mut Context) -> Poll<T> {
+        let (busy, done) = mpsc::channel::<()>();
+        spawn_blocking(move || done.recv());
+        let result = work.poll(cx);
+        drop(busy);
+        result
+    }
+
+    #[test]
+    fn a_cancelled_comparison_leaves_nothing_and_can_be_repeated() -> Result<()> {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()?;
+        runtime.block_on(async {
+            let site = Site::new("cancel").await?;
+            site.compare(GRID, "expected", &[], TILE_CELLS).await?;
+            // Drop the command where it waits, a bit later each time.
+            for waits in 0.. {
+                let mut work = pin!(site.compare(GRID, "report", &[], 320));
+                let mut left = waits;
+                let end = poll_fn(|cx| match poll(work.as_mut(), cx) {
+                    Poll::Ready(end) => Poll::Ready(Some(end)),
+                    Poll::Pending if left == 0 => Poll::Ready(None),
+                    Poll::Pending => {
+                        left -= 1;
+                        Poll::Pending
+                    }
+                });
+                if let Some(end) = end.await {
+                    end?;
+                    // Each of the two tiles waits for both surveys.
+                    assert!(waits >= 4, "{waits}");
+                    break;
+                }
+                assert!(!site.dir.join("report").exists());
+            }
+            assert!(site.files("report")? == site.files("expected")?);
+
+            // Now let it finish, but save other heights on main wherever it waits.
+            let window = Window::new(Zone::new(32)?, Level::M10, 939_970, 73_382, 30, 32)?;
+            let mut work = pin!(site.compare(GRID, "later", &[], 320));
+            let mut saves = 0;
+            loop {
+                let next = poll_fn(|cx| Poll::Ready(poll(work.as_mut(), cx))).await;
+                if let Poll::Ready(end) = next {
+                    end?;
+                    break;
+                }
+                saves += 1;
+                let heights = [saves as f32; 30 * 32];
+                site.world.write("elevation", window, &heights).await?;
+            }
+            assert!(saves >= 4, "{saves}");
+            assert!(site.files("later")? == site.files("expected")?);
+            Ok(())
+        })
+    }
 
     #[test]
     fn a_plain_copy_has_the_corners_of_the_native_cell_at_its_centre() -> Result<()> {

@@ -35,32 +35,31 @@ pub fn write(dir: &std::path::Path, comparison: &Comparison) -> Result<()> {
 }
 
 pub fn encode<W: Write + Seek>(comparison: &Comparison, heights: W, mask: W) -> Result<()> {
-    let dz: Vec<_> = comparison
-        .cells
-        .iter()
-        .map(|&cell| match cell {
+    let cells = || comparison.cells.iter().copied();
+    let dz = || {
+        cells().map(|cell| match cell {
             Cell::Measured(value) => value as f32,
             _ => f32::NAN,
         })
-        .collect();
-    if dz.iter().any(|v| v.is_infinite()) {
+    };
+    if dz().any(f32::is_infinite) {
         return Err("elevation difference exceeds float32 GeoTIFF range".into());
     }
-    let flags: Vec<_> = comparison.cells.iter().copied().map(code).collect();
     let grid = &comparison.grid;
     let change = "Elevation change in metres, after minus before";
-    band::<Gray32Float>(heights, grid, change, Some("nan"), &dz)?;
+    band::<Gray32Float>(heights, grid, change, Some("nan"), dz())?;
     let coverage = "0 measured, 1 new, 2 lost, 3 missing in both";
-    band::<Gray8>(mask, grid, coverage, None, &flags)
+    band::<Gray8>(mask, grid, coverage, None, cells().map(code))
 }
 
-/// Write one band on a north-up UTM or WGS 84 grid. The description must be ASCII.
+/// Write one band on a north-up UTM or WGS 84 grid, one strip of about 1 MB at a
+/// time. The description must be ASCII.
 pub fn band<C: ColorType>(
     output: impl Write + Seek,
     grid: &MosaicGrid,
     description: &str,
     nodata: Option<&str>,
-    values: &[C::Inner],
+    mut values: impl Iterator<Item = C::Inner>,
 ) -> Result<()>
 where
     [C::Inner]: TiffValue,
@@ -88,6 +87,14 @@ where
         tags.write_tag(Tag::GdalNodata, nodata)?;
     }
     tags.write_tag(Tag::ImageDescription, description)?;
-    image.write_data(values)?;
+    loop {
+        let count = image.next_strip_sample_count() as usize;
+        if count == 0 {
+            break;
+        }
+        let strip: Vec<_> = values.by_ref().take(count).collect();
+        image.write_strip(&strip)?;
+    }
+    image.finish()?;
     Ok(())
 }

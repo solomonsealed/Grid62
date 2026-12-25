@@ -14,7 +14,7 @@ use std::{
 };
 
 use grid62::{
-    Level, MosaicGrid, MosaicPlan, Reduction, SnapshotId, View, Window, World, Zone,
+    Level, MosaicGrid, Reduction, SnapshotId, View, Window, World, Zone,
     icechunk::{self, Repository, repository::VersionInfo, storage::metering::MeteringStorage},
 };
 use serde_json::json;
@@ -26,7 +26,7 @@ mod comparison;
 #[path = "../../src/measure/viewport.rs"]
 mod viewport;
 
-use comparison::{Cell, Comparison};
+use comparison::{TILE_CELLS, visit_pairs};
 use viewport::LAYER;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -107,10 +107,6 @@ async fn run(step: &str, side: usize, dir: &Path) -> Result<()> {
         let world = World::create(repo).await?;
         let survey = viewport::survey(&world, side).await?;
         world.repository().create_tag("survey", &survey).await?;
-        return Ok(());
-    }
-    // `grid62 compare` takes no larger grid.
-    if step == "Comparison" && side * side > MosaicPlan::MAX_CELLS {
         return Ok(());
     }
 
@@ -199,14 +195,16 @@ async fn read(step: &str, world: &World, view: &View, side: usize) -> Result<Vec
             view.sample_overview(LAYER, Level::M5, &grid).await?.values
         }
         _ => {
-            let (before, after) = (view.id().clone(), world.latest().await?);
+            let latest = world.latest().await?;
+            let views = [&world.at(view.id()).await?, &world.at(&latest).await?];
             let grid = grid(Level::M1)?;
-            let pair = Comparison::sample(world, LAYER, Level::M1, before, after, grid).await?;
-            let changes = pair.cells.iter().map(|cell| match cell {
-                Cell::Measured(change) => *change as f32,
-                _ => f32::NAN,
-            });
-            changes.collect()
+            let mut changes = Vec::new();
+            let visit = |_, before: f32, after: f32| {
+                changes.push(after - before);
+                Ok(())
+            };
+            visit_pairs(views, LAYER, Level::M1, &grid, TILE_CELLS, visit).await?;
+            changes
         }
     })
 }

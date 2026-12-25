@@ -57,7 +57,11 @@ pub async fn run(output: &Path) -> Result<Value> {
         "inventory":"SHA256SUMS", "request":"grid.json", "project":"Grid62.qgs",
         "limitations":"Synthetic surveys only. Reruns generate new snapshot IDs. The source store is not included."
     });
-    let mut volumes = request.volumes(&survey)?;
+    let mut volumes = request.volumes(survey.cell_area());
+    for &cell in &survey.cells {
+        volumes.add(cell)?;
+    }
+    let mut volumes = volumes.report(false)?;
     volumes["comparison"] = manifest.clone();
     let mut features = Vec::new();
     regions::export(

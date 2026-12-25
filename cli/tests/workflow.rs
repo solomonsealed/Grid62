@@ -4,6 +4,7 @@
 mod geotiff;
 
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command, Output},
@@ -70,11 +71,18 @@ impl Scratch {
         assert_eq!(manifest["request_file"], "request.json");
         let files = manifest["files"].as_array().unwrap();
         assert!(files.contains(&json!("request.json")));
-        for name in files
+        let names: BTreeSet<_> = files
             .iter()
-            .map(|v| v.as_str().unwrap())
-            .chain(["manifest.json"])
-        {
+            .map(|v| v.as_str().unwrap().to_owned())
+            .chain(["manifest.json".to_owned()])
+            .collect();
+        for report in [original, replay] {
+            let found: std::io::Result<BTreeSet<_>> = fs::read_dir(self.0.join(report))?
+                .map(|entry| Ok(entry?.file_name().into_string().unwrap()))
+                .collect();
+            assert_eq!(found?, names, "{report}");
+        }
+        for name in &names {
             assert!(
                 fs::read(self.0.join(original).join(name))?
                     == fs::read(self.0.join(replay).join(name))?,
@@ -435,6 +443,8 @@ fn export_survey(cli: &Scratch, outputs: &[&str]) -> Result<()> {
 
 #[test]
 fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
+    use tiff::decoder::DecodingResult;
+
     let cli = Scratch::new()?;
     export_survey(&cli, &["view.json", "view.tif", "view.TIFF"])?;
     let expected = cli.raster("view.json")?;
@@ -461,6 +471,25 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
     let snapshot = &expected["snapshot"];
     let mut description = json!({"snapshot": snapshot, "layer": "height", "units": "m²"});
     assert_eq!(cli.description("view.tif")?, description);
+
+    // A larger file has several strips. The survey ends inside the second one.
+    for output in ["large.json", "large.tif"] {
+        cli.success(&[
+            "export", "repo", "height", "11.98", "-0.018", "12.02", "0.016", "300", "1000", output,
+        ])?;
+    }
+    let mut large = Decoder::new(fs::File::open(cli.0.join("large.tif"))?)?;
+    assert_eq!(large.strip_count()?, 2);
+    let DecodingResult::F32(pixels) = large.read_image()? else {
+        panic!()
+    };
+    let large = cli.raster("large.json")?;
+    let values = large["values"].as_array().unwrap();
+    assert_eq!(pixels.len(), values.len());
+    for (i, (pixel, value)) in pixels.iter().zip(values).enumerate() {
+        let pixel = (!pixel.is_nan()).then_some(*pixel);
+        assert_eq!(pixel, value.as_f64().map(|v| v as f32), "cell {i}");
+    }
 
     // Each side of the date line has its own file. Rounding puts the last
     // column of the western one just past 180°.
@@ -1298,6 +1327,62 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
     ])?;
     assert_eq!(replay["diagnostics"], observed["diagnostics"]);
     cli.check_replay("paired", "replay")
+}
+
+// A limit on the size of files ends the program inside the largest one, without
+// any chance to clean up. Ctrl-C does the same.
+#[cfg(unix)]
+#[test]
+fn a_report_stopped_while_writing_has_no_manifest() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |height, previous: &Value| -> Result<Value> {
+        flat_survey(&cli, "survey.tif", 40, height)?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            "survey.tif",
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let before = import(10., &layer)?;
+    let after = import(11., &before)?;
+    let [before, after] = [&before, &after].map(|save| save["snapshot"].as_str().unwrap());
+    let grid = json!({
+        "epsg":32632, "west":500000, "north":100, "cell_size_m":10, "rows":2, "cols":40
+    });
+    fs::write(cli.0.join("grid.json"), grid.to_string())?;
+    let args = |output| {
+        [
+            "compare",
+            "repo",
+            "height",
+            before,
+            after,
+            "grid.json",
+            output,
+        ]
+    };
+    let stopped = Command::new("sh")
+        .current_dir(&cli.0)
+        .args(["-c", "ulimit -f 8; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_grid62"))
+        .args(args("stopped"))
+        .output()?;
+    assert!(!stopped.status.success());
+    assert!(stopped.stdout.is_empty());
+    let left = |name: &str| cli.0.join("stopped").join(name).exists();
+    assert!(left("change.tif") && left("regions.geojson"));
+    assert!(!left("volume.json") && !left("manifest.json"));
+
+    // The same snapshots need a new directory and then give the whole report.
+    cli.failure(&args("stopped"), "new output directory")?;
+    cli.success(&args("retry"))?;
+    cli.success(&args("again"))?;
+    cli.check_replay("retry", "again")
 }
 
 #[test]

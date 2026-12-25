@@ -267,8 +267,10 @@ With footprints, a grid lacking paired observations yields coverage and
 | `request.json` | Ready-to-use comparison request within the 64 KiB input limit |
 | `manifest.json` | Snapshot IDs, layer, grid, sampling, units, warning, [diagnostics](#read-the-diagnostics) and normalized request with defaults |
 
-The manifest is written last. Only use a successful run. A failed write may
-leave partial files, and rerunning always requires a new directory. To
+The manifest is written last. Only use a successful run. A report without
+`manifest.json` is unfinished. If you stop the command with Ctrl-C while it
+reads the surveys, it leaves nothing behind. After that, or if a write fails,
+it may leave partial files, and rerunning always requires a new directory. To
 replay the example after a later edit on `main`, use the same snapshot IDs
 and pass the saved request directly.
 

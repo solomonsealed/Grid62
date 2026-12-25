@@ -6,15 +6,16 @@ use std::{fs::File, io::Write, path::Path};
 use grid62::MosaicGrid;
 use serde_json::{Value, json};
 
-use super::{Boundaries, geometry::Kind};
-use crate::{Result, common::Comparison};
+use super::{Boundaries, Summary, geometry::Kind};
+use crate::{Result, common::Cell};
 
 #[derive(Default)]
 pub struct Masks {
     sites: Option<Boundaries>,
+    // One for each site.
+    summaries: Vec<Summary>,
     before: Observation,
     after: Observation,
-    points: Vec<(f64, f64)>,
 }
 
 impl Masks {
@@ -35,6 +36,8 @@ impl Masks {
             Boundaries::read(path, grid, kind)
                 .map_err(|error| format!("{flag} {path}: {error}"))?,
         );
+        let sites = self.sites.as_ref().map_or(0, |mask| mask.sites.len());
+        self.summaries = vec![Summary::new(); sites];
         Ok(())
     }
 
@@ -48,10 +51,6 @@ impl Masks {
     }
 
     pub fn filter(&mut self, point: (f64, f64), before: f32, after: f32) -> (f32, f32) {
-        // Only site summaries need the centres after the sampling pass.
-        if self.sites.is_some() {
-            self.points.push(point);
-        }
         if !self.has_footprints() {
             return (before, after);
         }
@@ -61,18 +60,28 @@ impl Masks {
         )
     }
 
-    pub fn write(
-        &self,
-        dir: &Path,
-        survey: &Comparison,
+    /// Count a classified cell in each site that contains its centre.
+    pub fn count(
+        &mut self,
+        (lon, lat): (f64, f64),
+        cell: Cell,
+        area: f64,
         threshold: f64,
-        manifest: &mut Value,
     ) -> Result<()> {
+        let sites = self.sites.iter().flat_map(|mask| &mask.sites);
+        for (site, summary) in sites.zip(&mut self.summaries) {
+            if site.contains(lon, lat) {
+                summary.add(cell, area, threshold)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write(&self, dir: &Path, area: f64, threshold: f64, manifest: &mut Value) -> Result<()> {
         if self.has_footprints() {
             let files = manifest["files"]
                 .as_array_mut()
                 .ok_or("missing comparison file inventory")?;
-            let area = survey.cell_area();
             let mut observations = Boundaries::policy();
             observations["overlap"] = json!("union all parts and features within each footprint");
             observations["valid"] = json!(
@@ -87,7 +96,7 @@ impl Masks {
             manifest["observations"] = observations;
         }
         if let Some(sites) = &self.sites {
-            sites.write_sites(dir, survey, threshold, manifest, &self.points)?;
+            sites.write_sites(dir, area, threshold, manifest, &self.summaries)?;
         }
         Ok(())
     }

@@ -1,8 +1,12 @@
 //! Shared calculation for the CLI and synthetic survey examples.
 
-use grid62::{Level, MosaicGrid, SnapshotId, World};
+use grid62::{Level, MosaicGrid, MosaicPlan, SnapshotId, View, World};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Cells to read at a time. Tiles that share a chunk each request it, so use
+/// the largest that one plan can hold. Only tests need smaller ones.
+pub const TILE_CELLS: usize = MosaicPlan::MAX_CELLS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cell {
@@ -13,7 +17,7 @@ pub enum Cell {
 }
 
 impl Cell {
-    fn difference(before: f32, after: f32) -> Result<Self> {
+    pub fn difference(before: f32, after: f32) -> Result<Self> {
         if before.is_infinite() || after.is_infinite() {
             return Err("infinite survey elevation".into());
         }
@@ -33,6 +37,40 @@ pub struct Comparison {
     pub cells: Vec<Cell>,
 }
 
+/// Read both surveys tile by tile. `visit` gets the centre and the two heights of
+/// each cell in row-major order of the whole grid, since sums of f64 depend on it.
+///
+/// Holds the centres and heights of one tile at a time, besides the chunks that
+/// it reads. Dropping this future ends its requests.
+pub async fn visit_pairs(
+    [before, after]: [&View; 2],
+    layer: &str,
+    level: Level,
+    grid: &MosaicGrid,
+    tile_cells: usize,
+    mut visit: impl FnMut((f64, f64), f32, f32) -> Result<()>,
+) -> Result<()> {
+    let [rows, cols] = grid.shape();
+    // Whole rows, or a part of one row if even that has too many cells.
+    let width = cols.min(tile_cells);
+    let height = tile_cells / width;
+    for top in (0..rows).step_by(height) {
+        for left in (0..cols).step_by(width) {
+            let plan = grid.plan_part(
+                level,
+                top..rows.min(top + height),
+                left..cols.min(left + width),
+            )?;
+            let a = before.sample(layer, &plan).await?;
+            let b = after.sample(layer, &plan).await?;
+            for (&centre, (a, b)) in plan.centres().iter().zip(a.into_iter().zip(b)) {
+                visit(centre, a, b)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Comparison {
     pub async fn sample(
         world: &World,
@@ -42,32 +80,13 @@ impl Comparison {
         after: SnapshotId,
         grid: MosaicGrid,
     ) -> Result<Self> {
-        Self::sample_with(world, layer, level, before, after, grid, |_, a, b| (a, b)).await
-    }
-
-    // Visit each row-major pair before classifying coverage. Callers can
-    // replace unobserved heights with NaN without editing either snapshot.
-    pub async fn sample_with(
-        world: &World,
-        layer: &str,
-        level: Level,
-        before: SnapshotId,
-        after: SnapshotId,
-        grid: MosaicGrid,
-        mut filter: impl FnMut((f64, f64), f32, f32) -> (f32, f32),
-    ) -> Result<Self> {
-        let plan = grid.plan(level)?;
-        let a = world.at(&before).await?.sample(layer, &plan).await?;
-        let b = world.at(&after).await?.sample(layer, &plan).await?;
-        let cells = plan
-            .centres()
-            .iter()
-            .zip(a.into_iter().zip(b))
-            .map(|(&point, (a, b))| {
-                let (a, b) = filter(point, a, b);
-                Cell::difference(a, b)
-            })
-            .collect::<Result<_>>()?;
+        let views = [&world.at(&before).await?, &world.at(&after).await?];
+        let mut cells = Vec::new();
+        visit_pairs(views, layer, level, &grid, TILE_CELLS, |_, a, b| {
+            cells.push(Cell::difference(a, b)?);
+            Ok(())
+        })
+        .await?;
         Ok(Self {
             before,
             after,

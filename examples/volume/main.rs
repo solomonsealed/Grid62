@@ -7,11 +7,26 @@ use std::{env, io::Write, path::Path};
 
 #[path = "../../cli/src/comparison/totals.rs"]
 mod totals;
-use totals::integrate;
+use common::Cell;
+use totals::Totals;
 
 const HELP: &str = "volume <survey-dir> [threshold-metres]
 Use the directory created by the terrain example. Count changes whose magnitude
 exceeds the threshold (default 0 m). Writes JSON to stdout and a summary to stderr.";
+
+fn integrate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
+    if !threshold_m.is_finite() || threshold_m < 0. {
+        return Err("expected a finite, non-negative threshold in metres");
+    }
+    let mut totals = Totals::default();
+    for &cell in cells {
+        totals.add(cell, area, threshold_m)?;
+    }
+    if totals.measured == 0 {
+        return Err("the surveys have no shared measurements");
+    }
+    Ok(totals)
+}
 
 fn threshold(text: &str) -> Result<f64, &'static str> {
     text.parse::<f64>()
