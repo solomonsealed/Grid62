@@ -257,7 +257,9 @@ geometries and retains the grid and region summaries in memory, less than
 
 `regions.geojson` takes about 400 bytes for each selected cell. It can reach
 110 MB if two surveys of that size differ by noise everywhere. A threshold
-above the noise keeps it small.
+above the noise keeps it small. By default GDAL, which QGIS uses, refuses a
+file with more than about 127,000 regions. Set the environment variable
+`OGR_GEOJSON_MAX_OBJ_SIZE=0` to open it.
 
 Each output centre samples one native cell per snapshot in the primary
 zone. The raw signed change is after minus before. A measured cell requires

@@ -22,7 +22,7 @@ use crate::{
 };
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-// 512 x 512 cells, for example. GDAL opens about 127,000 regions in one GeoJSON file.
+// 512 x 512 cells, for example. By default GDAL opens about 127,000 regions in one GeoJSON file.
 // A larger report could have more, since noise makes up to one for every four cells.
 const MAX_CELLS: usize = 4 * MosaicPlan::MAX_CELLS;
 const REQUEST_FILE: &str = "request.json";
