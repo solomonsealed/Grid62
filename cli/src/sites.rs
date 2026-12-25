@@ -14,11 +14,7 @@ use std::{
 use grid62::MosaicGrid;
 use serde_json::{Value, json};
 
-use crate::{
-    Result,
-    common::{Cell, Comparison},
-    totals,
-};
+use crate::{Result, common::Cell, totals::Totals};
 
 const MAX_BYTES: u64 = 1 << 20;
 const MAX_TESTS: usize = 32_000_000;
@@ -59,10 +55,10 @@ impl Boundaries {
     fn write_sites(
         &self,
         dir: &Path,
-        survey: &Comparison,
+        area: f64,
         threshold: f64,
         manifest: &mut Value,
-        centres: &[(f64, f64)],
+        summaries: &[Summary],
     ) -> Result<()> {
         File::create_new(dir.join("sites.geojson"))?.write_all(&self.input)?;
         let mut policy = Self::policy();
@@ -76,13 +72,8 @@ impl Boundaries {
             .ok_or("missing comparison file inventory")?
             .extend([json!("sites.geojson"), json!("sites.json")]);
         let mut rows = Vec::new();
-        for site in &self.sites {
-            let cells: Vec<_> = centres
-                .iter()
-                .zip(&survey.cells)
-                .filter_map(|(&(lon, lat), &cell)| site.contains(lon, lat).then_some(cell))
-                .collect();
-            let mut row = summarize(&cells, survey.cell_area(), threshold)?;
+        for (site, summary) in self.sites.iter().zip(summaries) {
+            let mut row = summary.report(area);
             row["id"] = site.id.clone();
             rows.push(row);
         }
@@ -92,38 +83,60 @@ impl Boundaries {
     }
 }
 
-fn summarize(cells: &[Cell], area: f64, threshold: f64) -> Result<Value> {
-    let totals = totals::accumulate(cells, area, threshold)?;
-    let mut row = totals.coverage(area);
-    row["inside_cells"] = json!(cells.len());
-    row["inside_area_m2"] = json!(cells.len() as f64 * area);
-    if totals.measured == 0 {
-        row["status"] = json!(if cells.is_empty() {
-            "no_centres"
-        } else {
-            "no_shared_coverage"
-        });
-        row["difference_m"] = Value::Null;
-        row["volumes"] = Value::Null;
-        return Ok(row);
-    }
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    let mut sum = 0.;
-    for &cell in cells {
-        if let Cell::Measured(dz) = cell {
-            low = low.min(dz);
-            high = high.max(dz);
-            sum += dz;
+/// Coverage and change of the cells whose centre lies inside one site.
+#[derive(Clone)]
+struct Summary {
+    totals: Totals,
+    low: f64,
+    high: f64,
+    sum: f64,
+}
+
+impl Summary {
+    fn new() -> Self {
+        Self {
+            totals: Totals::default(),
+            low: f64::INFINITY,
+            high: f64::NEG_INFINITY,
+            sum: 0.,
         }
     }
-    row["status"] = json!("measured");
-    row["difference_m"] = json!({"min":low, "max":high, "mean":sum / totals.measured as f64});
-    row["volumes"] = json!({
-        "changed_area_m2": totals.changed as f64 * area,
-        "fill_m3": totals.fill_m3, "cut_m3": totals.cut_m3, "net_m3":totals.net_m3()
-    });
-    Ok(row)
+
+    fn add(&mut self, cell: Cell, area: f64, threshold: f64) -> Result<()> {
+        self.totals.add(cell, area, threshold)?;
+        if let Cell::Measured(dz) = cell {
+            self.low = self.low.min(dz);
+            self.high = self.high.max(dz);
+            self.sum += dz;
+        }
+        Ok(())
+    }
+
+    fn report(&self, area: f64) -> Value {
+        let totals = &self.totals;
+        let inside = totals.measured + totals.excluded();
+        let mut row = totals.coverage(area);
+        row["inside_cells"] = json!(inside);
+        row["inside_area_m2"] = json!(inside as f64 * area);
+        if totals.measured == 0 {
+            row["status"] = json!(if inside == 0 {
+                "no_centres"
+            } else {
+                "no_shared_coverage"
+            });
+            row["difference_m"] = Value::Null;
+            row["volumes"] = Value::Null;
+            return row;
+        }
+        let mean = self.sum / totals.measured as f64;
+        row["status"] = json!("measured");
+        row["difference_m"] = json!({"min":self.low, "max":self.high, "mean":mean});
+        row["volumes"] = json!({
+            "changed_area_m2": totals.changed as f64 * area,
+            "fill_m3": totals.fill_m3, "cut_m3": totals.cut_m3, "net_m3":totals.net_m3()
+        });
+        row
+    }
 }
 
 #[cfg(test)]
@@ -133,6 +146,13 @@ mod tests {
 
     #[test]
     fn partial_coverage_and_a_tie() -> Result<()> {
+        let summarize = |cells: &[Cell], area, threshold| -> Result<Value> {
+            let mut summary = Summary::new();
+            for &cell in cells {
+                summary.add(cell, area, threshold)?;
+            }
+            Ok(summary.report(area))
+        };
         let row = summarize(&[New, Lost, Missing, M(1.), M(-2.), M(0.)], 100., 1.)?;
         assert_eq!(row["inside_area_m2"], 600.);
         assert_eq!(row["measured_area_m2"], 300.);

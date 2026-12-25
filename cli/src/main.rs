@@ -243,7 +243,8 @@ impl Raster<'_> {
                 }
             }
         }
-        raster::band::<Gray32Float>(create(path)?, grid, &description, Some("nan"), self.values)
+        let values = self.values.iter().copied();
+        raster::band::<Gray32Float>(create(path)?, grid, &description, Some("nan"), values)
     }
 }
 
@@ -291,14 +292,15 @@ async fn run(args: &[&str]) -> Result<Value> {
             output,
             options @ ..,
         ] => {
+            let ids = [id(before)?, id(after)?];
             compare::run(
                 dir,
                 name,
-                id(before)?,
-                id(after)?,
+                ids,
                 request,
                 Path::new(output),
                 options,
+                common::TILE_CELLS,
             )
             .await
         }

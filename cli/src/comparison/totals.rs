@@ -3,7 +3,7 @@
 use crate::common::Cell;
 use serde_json::{Value, json};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Totals {
     pub fill_m3: f64,
     pub cut_m3: f64,
@@ -24,47 +24,32 @@ impl Totals {
     }
 }
 
-// Each input cell represents one projected location, even in a UTM overlap.
-pub fn integrate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
-    let totals = accumulate(cells, area, threshold_m)?;
-    if totals.measured == 0 {
-        return Err("the surveys have no shared measurements");
-    }
-    Ok(totals)
-}
-
-// An individual site or a pair of observation footprints can lack shared coverage.
-pub fn accumulate(cells: &[Cell], area: f64, threshold_m: f64) -> Result<Totals, &'static str> {
-    if !threshold_m.is_finite() || threshold_m < 0. {
-        return Err("expected a finite, non-negative threshold in metres");
-    }
-    let mut totals = Totals::default();
-    for &cell in cells {
+impl Totals {
+    // Each input cell represents one projected location, even in a UTM overlap.
+    pub fn add(&mut self, cell: Cell, area: f64, threshold_m: f64) -> Result<(), &'static str> {
         match cell {
             Cell::Measured(dz) => {
                 if !dz.is_finite() {
                     return Err("expected a finite height difference");
                 }
-                totals.measured += 1;
+                self.measured += 1;
                 if dz.abs() <= threshold_m {
-                    continue;
+                    return Ok(());
                 }
-                totals.changed += 1;
+                self.changed += 1;
                 if dz > 0. {
-                    totals.fill_m3 += dz * area;
+                    self.fill_m3 += dz * area;
                 } else {
-                    totals.cut_m3 += -dz * area;
+                    self.cut_m3 += -dz * area;
                 }
             }
-            Cell::New => totals.new += 1,
-            Cell::Lost => totals.lost += 1,
-            Cell::Missing => totals.missing += 1,
+            Cell::New => self.new += 1,
+            Cell::Lost => self.lost += 1,
+            Cell::Missing => self.missing += 1,
         }
+        Ok(())
     }
-    Ok(totals)
-}
 
-impl Totals {
     pub fn coverage(&self, area: f64) -> Value {
         json!({
             "measured_area_m2": self.measured as f64 * area,

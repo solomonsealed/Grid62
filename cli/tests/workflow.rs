@@ -1300,6 +1300,62 @@ fn compare_observations_when_a_smaller_flight_retains_old_heights() -> Result<()
     cli.check_replay("paired", "replay")
 }
 
+// A limit on the size of files ends the program inside the largest one, without
+// any chance to clean up. Ctrl-C does the same.
+#[cfg(unix)]
+#[test]
+fn a_report_stopped_while_writing_has_no_manifest() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["init", "repo"])?;
+    let layer = cli.success(&["create-layer", "repo", "height", "10m", "m"])?;
+    let import = |height, previous: &Value| -> Result<Value> {
+        flat_survey(&cli, "survey.tif", 40, height)?;
+        cli.success(&[
+            "import",
+            "repo",
+            "height",
+            "survey.tif",
+            "--expect",
+            previous["snapshot"].as_str().unwrap(),
+        ])
+    };
+    let before = import(10., &layer)?;
+    let after = import(11., &before)?;
+    let [before, after] = [&before, &after].map(|save| save["snapshot"].as_str().unwrap());
+    let grid = json!({
+        "epsg":32632, "west":500000, "north":100, "cell_size_m":10, "rows":2, "cols":40
+    });
+    fs::write(cli.0.join("grid.json"), grid.to_string())?;
+    let args = |output| {
+        [
+            "compare",
+            "repo",
+            "height",
+            before,
+            after,
+            "grid.json",
+            output,
+        ]
+    };
+    let stopped = Command::new("sh")
+        .current_dir(&cli.0)
+        .args(["-c", "ulimit -f 8; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_grid62"))
+        .args(args("stopped"))
+        .output()?;
+    assert!(!stopped.status.success());
+    assert!(stopped.stdout.is_empty());
+    let left = |name: &str| cli.0.join("stopped").join(name).exists();
+    assert!(left("change.tif") && left("regions.geojson"));
+    assert!(!left("volume.json") && !left("manifest.json"));
+
+    // The same snapshots need a new directory and then give the whole report.
+    cli.failure(&args("stopped"), "new output directory")?;
+    cli.success(&args("retry"))?;
+    cli.success(&args("again"))?;
+    cli.check_replay("retry", "again")
+}
+
 #[test]
 fn diagnostics_name_missing_statements_and_resampled_cells() -> Result<()> {
     let cli = Scratch::new()?;

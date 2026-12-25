@@ -12,8 +12,8 @@ cargo run --release --locked --example viewport
 ```
 
 For a larger view, add the number of cells per side, for example `-- 1024`.
-Above 65,536 cells it skips the comparison, because `grid62 compare` takes no
-larger grid.
+`grid62 compare` takes no more than 65,536 cells, but its sampling reads any grid
+in tiles of that size. Tiles that share a chunk request it again.
 
 ## Reference run
 
