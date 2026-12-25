@@ -425,12 +425,20 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap, env, future::poll_fn, path::PathBuf, pin::pin, process, task::Poll,
+        collections::BTreeMap,
+        env,
+        future::poll_fn,
+        path::PathBuf,
+        pin::{Pin, pin},
+        process,
+        sync::mpsc,
+        task::{Context, Poll},
     };
 
     use super::*;
     use crate::{common::TILE_CELLS, fixture, storage};
     use grid62::{Window, World};
+    use tokio::{runtime::Builder, task::spawn_blocking};
 
     const GRID: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/grid.json");
     // A pad with a hole on both sides of 12°E, and two corners of the grid.
@@ -562,49 +570,65 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_cancelled_comparison_leaves_nothing_and_can_be_repeated() -> Result<()> {
-        let site = Site::new("cancel").await?;
-        site.compare(GRID, "expected", &[], TILE_CELLS).await?;
-        // Drop the command where it waits, a bit later each time.
-        for waits in 0.. {
-            let mut work = pin!(site.compare(GRID, "report", &[], 320));
-            let mut left = waits;
-            let end = poll_fn(|cx| match work.as_mut().poll(cx) {
-                Poll::Ready(end) => Poll::Ready(Some(end)),
-                Poll::Pending if left == 0 => Poll::Ready(None),
-                Poll::Pending => {
-                    left -= 1;
-                    Poll::Pending
-                }
-            });
-            if let Some(end) = end.await {
-                end?;
-                // Both surveys have two tiles to wait for.
-                assert!(waits >= 4, "{waits}");
-                break;
-            }
-            assert!(!site.dir.join("report").exists());
-        }
-        assert!(site.files("report")? == site.files("expected")?);
+    // Files are read on another thread. The runtime below has only one, and this keeps
+    // it busy during a poll. So the command waits for each read, however quick it is.
+    fn poll<T>(work: Pin<&mut impl Future<Output = T>>, cx: &mut Context) -> Poll<T> {
+        let (busy, done) = mpsc::channel::<()>();
+        spawn_blocking(move || done.recv());
+        let result = work.poll(cx);
+        drop(busy);
+        result
+    }
 
-        // Now let it finish, but save other heights on main wherever it waits.
-        let window = Window::new(Zone::new(32)?, Level::M10, 939_970, 73_382, 30, 32)?;
-        let mut work = pin!(site.compare(GRID, "later", &[], 320));
-        let mut saves = 0;
-        loop {
-            let poll = poll_fn(|cx| Poll::Ready(work.as_mut().poll(cx))).await;
-            if let Poll::Ready(end) = poll {
-                end?;
-                break;
+    #[test]
+    fn a_cancelled_comparison_leaves_nothing_and_can_be_repeated() -> Result<()> {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()?;
+        runtime.block_on(async {
+            let site = Site::new("cancel").await?;
+            site.compare(GRID, "expected", &[], TILE_CELLS).await?;
+            // Drop the command where it waits, a bit later each time.
+            for waits in 0.. {
+                let mut work = pin!(site.compare(GRID, "report", &[], 320));
+                let mut left = waits;
+                let end = poll_fn(|cx| match poll(work.as_mut(), cx) {
+                    Poll::Ready(end) => Poll::Ready(Some(end)),
+                    Poll::Pending if left == 0 => Poll::Ready(None),
+                    Poll::Pending => {
+                        left -= 1;
+                        Poll::Pending
+                    }
+                });
+                if let Some(end) = end.await {
+                    end?;
+                    // Each of the two tiles waits for both surveys.
+                    assert!(waits >= 4, "{waits}");
+                    break;
+                }
+                assert!(!site.dir.join("report").exists());
             }
-            saves += 1;
-            let heights = [saves as f32; 30 * 32];
-            site.world.write("elevation", window, &heights).await?;
-        }
-        assert!(saves >= 4, "{saves}");
-        assert!(site.files("later")? == site.files("expected")?);
-        Ok(())
+            assert!(site.files("report")? == site.files("expected")?);
+
+            // Now let it finish, but save other heights on main wherever it waits.
+            let window = Window::new(Zone::new(32)?, Level::M10, 939_970, 73_382, 30, 32)?;
+            let mut work = pin!(site.compare(GRID, "later", &[], 320));
+            let mut saves = 0;
+            loop {
+                let next = poll_fn(|cx| Poll::Ready(poll(work.as_mut(), cx))).await;
+                if let Poll::Ready(end) = next {
+                    end?;
+                    break;
+                }
+                saves += 1;
+                let heights = [saves as f32; 30 * 32];
+                site.world.write("elevation", window, &heights).await?;
+            }
+            assert!(saves >= 4, "{saves}");
+            assert!(site.files("later")? == site.files("expected")?);
+            Ok(())
+        })
     }
 
     #[test]
