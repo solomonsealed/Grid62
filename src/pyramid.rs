@@ -316,7 +316,8 @@ impl View {
     ///
     /// A layer without stored overviews returns [`Error::NoLevel`]. A 1 km layer
     /// has no coarser level and returns [`Error::NoOverview`]. Records that are
-    /// damaged or differ between levels or zones return [`Error::Incompatible`].
+    /// damaged or differ between levels or zones return [`Error::Incompatible`],
+    /// and so do attributes that another program added to an overview group.
     ///
     /// ```
     /// # use grid62::{Level, OverviewStatus, Reduction, Window, World, icechunk::{self, Repository}};

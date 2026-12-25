@@ -10,7 +10,8 @@ this release with `cargo update grid62`.
 
 - `View::overview_status` tells whether the stored overviews of a layer still
   match its native cells. The answer is `Fresh`, `Stale` after a later edit, or
-  `Unknown` if the history does not tell. The guide
+  `Unknown` if the history does not tell. Later versions may add answers, so a
+  `match` needs a `_` arm. The guide
   [explains the check](https://github.com/solomonsealed/Grid62/blob/v0.2.1/docs/guide.md#store-coarser-views).
 - `MosaicGrid::plan_part` plans some rows and columns of a grid. Read a large
   grid part by part to
