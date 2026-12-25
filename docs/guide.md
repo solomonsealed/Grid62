@@ -361,7 +361,7 @@ in memory, plan and read one part after the other.
 
 ```rust
 let rows = 128..192;
-let part = grid.plan_part(Level::M50, rows, 0..1024)?;
+let part = grid.plan_part(Level::M50, rows, 0..256)?;
 ```
 
 A part has exactly the centres of the whole grid, so it reads the same cells.
