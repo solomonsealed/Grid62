@@ -19,21 +19,21 @@ Tiles that share a chunk request it again.
 
 | Step | Requests | Changed chunks | Downloaded | Uploaded | Peak memory | Time | Longest poll |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Edit | 13 | 1 | 635 kB | 672 kB | 22.4 MB | 37.3ms | 27.5ms |
-| Refresh | 36 | 5 | 947 kB | 197 kB | 30.7 MB | 102.9ms | 11.6ms |
-| Open | 9 | 0 | 71 kB | 0 kB | 15.7 MB | 3.3ms | 137.9µs |
-| Window, first | 4 | 0 | 1935 kB | 0 kB | 24.0 MB | 10.1ms | 8.5ms |
-| Window, repeated | 3 | 0 | 1935 kB | 0 kB | 24.0 MB | 9.4ms | 5.3ms |
-| Mosaic, first | 6 | 0 | 1962 kB | 0 kB | 25.4 MB | 48.2ms | 33.2ms |
-| Mosaic, repeated | 4 | 0 | 1962 kB | 0 kB | 25.4 MB | 47.1ms | 34.3ms |
-| Overview, first | 6 | 0 | 328 kB | 0 kB | 25.7 MB | 38.9ms | 33.0ms |
-| Overview, repeated | 4 | 0 | 328 kB | 0 kB | 25.7 MB | 39.3ms | 32.4ms |
-| Comparison, first | 14 | 0 | 3925 kB | 0 kB | 27.3 MB | 64.9ms | 34.7ms |
-| Comparison, repeated | 11 | 0 | 3924 kB | 0 kB | 27.3 MB | 59.7ms | 33.3ms |
+| Edit | 13 | 1 | 635 kB | 672 kB | 21.7 MB | 34.7ms | 25.0ms |
+| Refresh | 36 | 5 | 947 kB | 197 kB | 30.0 MB | 126.1ms | 11.5ms |
+| Open | 9 | 0 | 71 kB | 0 kB | 14.6 MB | 4.0ms | 124.7µs |
+| Window, first | 4 | 0 | 1935 kB | 0 kB | 24.4 MB | 10.9ms | 8.3ms |
+| Window, repeated | 3 | 0 | 1935 kB | 0 kB | 24.4 MB | 11.1ms | 7.8ms |
+| Mosaic, first | 6 | 0 | 1962 kB | 0 kB | 24.9 MB | 19.6ms | 8.3ms |
+| Mosaic, repeated | 4 | 0 | 1962 kB | 0 kB | 24.9 MB | 18.5ms | 9.5ms |
+| Overview, first | 6 | 0 | 328 kB | 0 kB | 22.6 MB | 11.7ms | 4.7ms |
+| Overview, repeated | 4 | 0 | 328 kB | 0 kB | 22.6 MB | 11.8ms | 4.9ms |
+| Comparison, first | 14 | 0 | 3925 kB | 0 kB | 27.1 MB | 54.6ms | 18.8ms |
+| Comparison, repeated | 11 | 0 | 3924 kB | 0 kB | 27.1 MB | 47.0ms | 19.8ms |
 
-This run used Grid62 0.2.0, Icechunk 2.6.0 and Rust 1.100.1 with the release
-profile, local files, Linux x86-64 and an AMD Ryzen 7 3700X. Other programs kept
-about 6 of its 16 threads busy, so take the times as examples.
+This run used the code after Grid62 0.2.1, Icechunk 2.6.0 and Rust 1.100.1 with
+the release profile, local files, Linux x86-64 and an AMD Ryzen 7 3700X. Other
+programs kept about 11 of its 16 threads busy, so take the times as examples.
 
 - **Edit** changes one native chunk, and **Refresh** one chunk in each of five
   overview levels.
@@ -97,10 +97,11 @@ All tasks of the read end. None of its waiting requests reaches storage, and no
 other request follows. The next read returns all cells. Two things can still go
 on for a while.
 
-- A read stops only where it waits. A mosaic projects up to 2²⁰ centres in one
-  go before it requests their chunks. This is the longest poll of **Mosaic**,
-  **Overview** and **Comparison**. Every read also decodes all arrived chunks in
-  one go. This is the longest poll of **Window**.
+- A read stops only where it waits. It decodes all arrived chunks in one go. This
+  is the longest poll of **Window** and **Mosaic**. A mosaic also finds the source
+  cells of up to 2²⁰ centres in one go before it requests their chunks. A plan
+  projects all of its centres, up to 65,536. This is the longest poll of
+  **Comparison**.
 - When you open a snapshot, Icechunk loads it in a task of its own. For layers
   with names like `height` or `depth`, this task can also load the chunk index.
   It goes on after you cancel. The test turns this off with

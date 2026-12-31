@@ -1,6 +1,7 @@
 //! Sample a geographic or projected output grid across zone boundaries.
 
 use std::{
+    array,
     collections::{HashMap, hash_map::Entry},
     ops::Range,
 };
@@ -20,6 +21,8 @@ use crate::{
 const PART: usize = 1 << 20;
 // Decoded chunks to keep from one part for the next.
 const KEPT: usize = 16;
+// Fewer output cells than this are projected one by one.
+const BLOCK: usize = 256;
 
 /// Reusable coordinates for one output grid and one source resolution.
 ///
@@ -207,14 +210,19 @@ impl MosaicGrid {
         if count > MosaicPlan::MAX_CELLS {
             return Err(Error::TooLarge);
         }
-        let mut centres = Vec::with_capacity(count);
-        let points = Mapping::new(self, level)?.points(rows, cols, |_, _, centre| {
-            centres.push(centre);
-            centres.len() - 1
-        })?;
+        let mut mapping = Mapping::new(self, level)?;
+        mapping.centres.reserve_exact(count);
+        for row in rows.clone() {
+            for col in cols.clone() {
+                let centre = self.centre(&mapping.geographic, row, col)?;
+                mapping.centres.push(centre);
+            }
+        }
+        let (top, left, width) = (rows.start, cols.start, cols.len());
+        let points = mapping.points(rows, cols, |row, col| (row - top) * width + col - left)?;
         Ok(MosaicPlan {
             level,
-            centres,
+            centres: mapping.centres,
             points,
         })
     }
@@ -225,10 +233,16 @@ impl MosaicGrid {
     }
 
     fn centre(&self, geographic: &Proj, row: usize, col: usize) -> Result<(f64, f64)> {
-        let (x, y) = self.xy(col as f64 + 0.5, row as f64 + 0.5);
+        self.place(geographic, row as f64 + 0.5, col as f64 + 0.5)
+    }
+
+    // Longitude and latitude of any place on the grid, counted in output cells.
+    fn place(&self, geographic: &Proj, row: f64, col: f64) -> Result<(f64, f64)> {
+        let (x, y) = self.xy(col, row);
         let Some(projection) = &self.projection else {
             return Ok((wrap(x), y));
         };
+        count!(projections);
         let (lon, lat) = transform_xy(projection, geographic, x, y).map_err(GridError::from)?;
         let (lon, lat) = (lon.to_degrees(), lat.to_degrees());
         if !lon.is_finite() || !(-90.0..=90.0).contains(&lat) {
@@ -319,6 +333,8 @@ struct Mapping<'a> {
     level: Level,
     geographic: Proj,
     projections: HashMap<Zone, Proj>,
+    // The centres of a plan by output index. A read has none and projects those it needs.
+    centres: Vec<(f64, f64)>,
 }
 
 impl<'a> Mapping<'a> {
@@ -328,34 +344,155 @@ impl<'a> Mapping<'a> {
             level,
             geographic: geographic()?,
             projections: HashMap::new(),
+            centres: Vec::new(),
         })
     }
 
-    // `index` gets the row, column and centre of each cell in row-major order
-    // and returns its place in the output.
+    // Find the source cells of some rows and columns. `index` returns the place of each
+    // in the output.
+    //
+    // Projections are smooth, so straight lines through a small block of the output tell
+    // most of its source cells. Only centres close to the edge of a cell are projected.
     fn points(
         &mut self,
         rows: Range<usize>,
         cols: Range<usize>,
-        mut index: impl FnMut(usize, usize, (f64, f64)) -> usize,
+        index: impl Fn(usize, usize) -> usize,
     ) -> Result<Points> {
         let mut points = Points::with_capacity(rows.len() * cols.len());
-        for row in rows {
-            for col in cols.clone() {
-                let (lon, lat) = self.grid.centre(&self.geographic, row, col)?;
-                let cell = source_cell(
-                    &self.geographic,
-                    &mut self.projections,
-                    self.level,
-                    lon,
-                    lat,
-                )?;
-                points.push(cell, index(row, col, (lon, lat)));
+        let mut blocks = vec![(rows, cols)];
+        while let Some((rows, cols)) = blocks.pop() {
+            let lines = self.lines(&rows, &cols);
+            // Halve a block if its lines leave more than about 64 centres. Any of the four
+            // edges of a cell can be too close.
+            let cells = rows.len() * cols.len();
+            let share = lines.as_ref().map_or(1., |lines| 4. * lines.margin);
+            if cells >= 2 * BLOCK && share * cells as f64 > 64. {
+                if rows.len() > cols.len() {
+                    blocks.extend(halves(rows).map(|rows| (rows, cols.clone())));
+                } else {
+                    blocks.extend(halves(cols).map(|cols| (rows.clone(), cols)));
+                }
+                continue;
+            }
+            let [down, right] = [&rows, &cols].map(|range| 1. / (range.len() - 1).max(1) as f64);
+            for (i, row) in rows.enumerate() {
+                for (j, col) in cols.clone().enumerate() {
+                    let index = index(row, col);
+                    let cell = lines
+                        .as_ref()
+                        .and_then(|lines| lines.cell(i as f64 * down, j as f64 * right));
+                    let cell = match cell {
+                        Some(cell) => cell,
+                        None => self.project(row, col, index)?,
+                    };
+                    points.push(cell, index);
+                }
             }
         }
         points.sort();
         Ok(points)
     }
+
+    // Find the source cell of one centre exactly.
+    fn project(&mut self, row: usize, col: usize, index: usize) -> Result<(Zone, usize, usize)> {
+        let (lon, lat) = match self.centres.get(index) {
+            Some(&centre) => centre,
+            None => self.grid.centre(&self.geographic, row, col)?,
+        };
+        let (level, projections) = (self.level, &mut self.projections);
+        Ok(source_cell(&self.geographic, projections, level, lon, lat)?)
+    }
+
+    // None if the block is too small, if it could reach into another zone or if a
+    // projection fails.
+    fn lines(&mut self, rows: &Range<usize>, cols: &Range<usize>) -> Option<Lines> {
+        if rows.len() * cols.len() < BLOCK {
+            return None;
+        }
+        let mut zone = None;
+        let mut exact = |v: f64, u: f64| {
+            let row = rows.start as f64 + 0.5 + v * (rows.len() - 1) as f64;
+            let col = cols.start as f64 + 0.5 + u * (cols.len() - 1) as f64;
+            let (lon, lat) = self.grid.place(&self.geographic, row, col).ok()?;
+            let here = Zone::at(lon, lat).ok()?;
+            if *zone.get_or_insert(here) != here {
+                return None;
+            }
+            let (level, projections) = (self.level, &mut self.projections);
+            let (r, c) = position(&self.geographic, projections, level, here, lon, lat).ok()?;
+            Some([lon, lat, r, c])
+        };
+        let corners = [
+            [exact(0., 0.)?, exact(0., 1.)?],
+            [exact(1., 0.)?, exact(1., 1.)?],
+        ];
+        // Compare the lines with the projections here. A quadratic function shows 3/4 of
+        // its largest distance from a line, so allow twice as much. A cubic one can have
+        // no distance in the middle.
+        const PLACES: [f64; 4] = [0., 0.25, 0.75, 1.];
+        let mut off = [1e-9_f64; 4];
+        for v in PLACES {
+            for u in PLACES {
+                let (place, line) = (exact(v, u)?, between(&corners, v, u));
+                for n in 0..4 {
+                    off[n] = off[n].max(2. * (line[n] - place[n]).abs());
+                }
+            }
+        }
+        // Every zone is a box in degrees, so the corners decide for the whole block.
+        let zone = zone?;
+        for [lon, lat, ..] in corners.as_flattened() {
+            for side in [-1., 1.] {
+                let (lon, lat) = (lon + side * off[0], lat + side * off[1]);
+                if Zone::at(lon, lat.clamp(-90., 90.)).ok()? != zone {
+                    return None;
+                }
+            }
+        }
+        Some(Lines {
+            zone,
+            corners: corners.map(|line| line.map(|[_, _, r, c]| [r, c])),
+            // Rounding, and iterations that stop early, move a centre by less than 10 µm.
+            // That is 1e-4 of the finest cell.
+            margin: off[2].max(off[3]) + 1e-4,
+        })
+    }
+}
+
+// The first half comes last, on top of the blocks that are left.
+fn halves(range: Range<usize>) -> [Range<usize>; 2] {
+    let middle = range.start + range.len() / 2;
+    [middle..range.end, range.start..middle]
+}
+
+// Source coordinates of a block of output cells, on straight lines between its corners.
+struct Lines {
+    zone: Zone,
+    // Source row and column at the first and last centre of the first and last row.
+    corners: [[[f64; 2]; 2]; 2],
+    // How far the lines can be off, in source cells.
+    margin: f64,
+}
+
+impl Lines {
+    // The source cell at a place between the first centre (0, 0) and the last (1, 1).
+    // None if the edge of a cell is too close to tell.
+    fn cell(&self, v: f64, u: f64) -> Option<(Zone, usize, usize)> {
+        let place = between(&self.corners, v, u);
+        let [r, c] = place.map(|x| x as u32);
+        let clear = |x: f64, cell: u32| (x - f64::from(cell) - 0.5).abs() < 0.5 - self.margin;
+        (clear(place[0], r) && clear(place[1], c)).then_some((self.zone, r as usize, c as usize))
+    }
+}
+
+// Go down both sides of a block, and then from one side to the other.
+fn between<const N: usize>([first, last]: &[[[f64; N]; 2]; 2], v: f64, u: f64) -> [f64; N] {
+    array::from_fn(|n| {
+        let west = first[0][n] + (last[0][n] - first[0][n]) * v;
+        let east = first[1][n] + (last[1][n] - first[1][n]) * v;
+        west + (east - west) * u
+    })
 }
 
 // Array checks and the kept chunks belong to this snapshot alone.
@@ -402,7 +539,7 @@ impl<'a> MosaicRead<'a> {
                 let points = mapping.points(
                     top..rows.min(top + height),
                     left..cols.min(left + width),
-                    |row, col, _| row * cols + col,
+                    |row, col| row * cols + col,
                 )?;
                 self.gather(&points, rows * cols).await?;
             }
@@ -442,19 +579,32 @@ fn source_cell(
     lat: f64,
 ) -> std::result::Result<(Zone, usize, usize), GridError> {
     let zone = Zone::at(lon, lat)?;
-    let projection = match projections.entry(zone) {
-        Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => entry.insert(zone.projection()?),
-    };
-    let (x, y) = transform_xy(geographic, projection, lon.to_radians(), lat.to_radians())?;
-    let [size, _, west, _, _, north] = zone.transform(level);
-    let row = ((north - y) / size).floor();
-    let col = ((x - west) / size).floor();
+    let (row, col) = position(geographic, projections, level, zone, lon, lat)?;
+    let (row, col) = (row.floor(), col.floor());
     let [rows, cols] = zone.shape(level);
     if !(0.0..rows as f64).contains(&row) || !(0.0..cols as f64).contains(&col) {
         return Err(GridError::InvalidPoint);
     }
     Ok((zone, row as usize, col as usize))
+}
+
+// Row and column of a point in the array of a zone, with fractions of a cell.
+fn position(
+    geographic: &Proj,
+    projections: &mut HashMap<Zone, Proj>,
+    level: Level,
+    zone: Zone,
+    lon: f64,
+    lat: f64,
+) -> std::result::Result<(f64, f64), GridError> {
+    let projection = match projections.entry(zone) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(zone.projection()?),
+    };
+    count!(projections);
+    let (x, y) = transform_xy(geographic, projection, lon.to_radians(), lat.to_radians())?;
+    let [size, _, west, _, _, north] = zone.transform(level);
+    Ok(((north - y) / size, (x - west) / size))
 }
 
 impl crate::Window {
@@ -475,5 +625,89 @@ impl crate::Window {
         let (zone, row, col) =
             source_cell(&geographic, &mut HashMap::new(), level, wrap(lon), lat)?;
         Self::new(zone, level, row, col, 1, 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Compare the cells that lines select with those of projections alone. Returns whether
+    // lines can follow the whole grid.
+    fn check(grid: &MosaicGrid, level: Level) -> bool {
+        let [rows, cols] = grid.shape();
+        let mut mapping = Mapping::new(grid, level).unwrap();
+        let index = |row, col| row * cols + col;
+        let found = mapping.points(0..rows, 0..cols, index).unwrap().list();
+        // A single row is too short for lines.
+        assert!(cols < BLOCK);
+        let expected = (0..rows)
+            .flat_map(|row| mapping.points(row..row + 1, 0..cols, index).unwrap().list())
+            .collect::<Vec<_>>();
+        assert!(found == expected, "{level} {grid:?}");
+        mapping.lines(&(0..rows), &(0..cols)).is_some()
+    }
+
+    #[test]
+    fn lines_stop_at_the_curved_edge_of_a_zone() {
+        // Between two of the places that `lines` compares, 84°N bows into the first row.
+        let projector = Zone::new(32).unwrap().projector().unwrap();
+        let (x, y) = projector.project(9., 84.).unwrap();
+        let transform = [100., 0., x - 10_000., 0., -100., y + 59.];
+        let grid = MosaicGrid::new(32632, transform, [200; 2]).unwrap();
+        assert!(!check(&grid, Level::M100));
+    }
+
+    #[test]
+    fn lines_select_the_same_cells_as_projections() {
+        let mut state = 1_u64;
+        let mut random = |low: f64, high: f64| {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            low + (high - low) * (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut followed = 0;
+        for i in 0..80 {
+            let level = Level::ALL[i % 13];
+            // From a fifth of a cell to ten cells per pixel.
+            let size = level.metres() * random(-1.6, 2.3).exp();
+            let [rows, cols] = [(); 2].map(|()| random(1., 200.) as usize);
+            // Half of the grids lie around the edge of a zone.
+            let near = random(-1e-3, 1e-3) * size;
+            let (mut lon, mut lat) = (random(-180., 180.), random(-90., 90.));
+            match i % 4 {
+                0 => lon = (lon / 6.).round() * 6. + near,
+                1 => lat = [-90., -80., 84., 90.][i / 4 % 4] + near,
+                _ => {}
+            }
+            let (lon, lat) = (wrap(lon), lat.clamp(-90., 90.));
+            let zone = Zone::at(lon, lat).unwrap();
+            let epsg = match random(0., 6.) as u32 {
+                0 => 4326,
+                1 if lat.abs() < 89. => 3857,
+                2 => 5041 + u32::from(lat < 0.),
+                3 if zone.id() < 60 => zone.epsg() + 1,
+                4 if zone.id() <= 60 => zone.epsg() + 100,
+                _ => zone.epsg(),
+            };
+            let probe = MosaicGrid::new(epsg, [1., 0., 0., 0., -1., 0.], [1; 2]).unwrap();
+            let (size, (x, y)) = match &probe.projection {
+                None => (size / 111_000., (lon, lat)),
+                Some(to) => {
+                    let (lon, lat) = (lon.to_radians(), lat.to_radians());
+                    let place = transform_xy(&geographic().unwrap(), to, lon, lat);
+                    (size, place.unwrap())
+                }
+            };
+            let (sin, cos) = [0., random(0., 6.)][i / 2 % 2].sin_cos();
+            let [a, b, d, e] = [size * cos, size * sin, size * sin, -size * cos];
+            // The place is in the middle of the grid.
+            let [v, u] = [rows, cols].map(|n| n as f64 / 2.);
+            let transform = [a, b, x - a * u - b * v, d, e, y - d * u - e * v];
+            let Ok(grid) = MosaicGrid::new(epsg, transform, [rows, cols]) else {
+                continue;
+            };
+            followed += usize::from(check(&grid, level));
+        }
+        assert!(followed > 40, "{followed}");
     }
 }

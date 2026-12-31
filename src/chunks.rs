@@ -182,6 +182,19 @@ impl Points {
         })
     }
 
+    /// The output index, chunk and cell of each point, in the order of the output.
+    #[cfg(test)]
+    pub fn list(&self) -> Vec<(u32, u8, usize, usize, u32)> {
+        let mut list = Vec::new();
+        for ((zone, row, col), run) in &self.runs {
+            for &(cell, index) in &self.cells[run.clone()] {
+                list.push((index, zone.id(), *row, *col, cell));
+            }
+        }
+        list.sort_unstable();
+        list
+    }
+
     // A missing chunk has no bytes. The output starts as NaN.
     fn copy(
         &self,

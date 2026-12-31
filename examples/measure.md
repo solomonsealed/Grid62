@@ -92,6 +92,7 @@ scope. For a successful operation the columns mean the following.
 - **Metadata reads** count Zarr documents fetched for validation, including
   the root, layers, arrays and overview provenance. **Metadata writes**
   count group and array sets. These exclude existence probes and listings.
+- **Projections** count the points that a mosaic projects. Most centres need none.
 - **Keys** count distinct chunk coordinates in Icechunk's diff from the
   previous head. A read or unchanged snapshot contributes zero.
 
