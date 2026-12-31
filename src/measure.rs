@@ -21,6 +21,7 @@ pub(super) struct Counts {
     pub deletes: usize,
     pub metadata_reads: usize,
     pub metadata_writes: usize,
+    pub projections: usize,
 }
 
 tokio::task_local! {
@@ -111,6 +112,34 @@ async fn distinguish_missing_chunks_and_deletions() -> TestResult<()> {
     let empty = write(&world, "Clear again", world.write("z", w, &[f32::NAN]), 0).await?;
     assert_eq!((empty.loads, empty.encodes, empty.deletes), (1, 0, 0));
     assert_eq!((clear.metadata_reads, clear.metadata_writes), (3, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn few_centres_of_a_tile_are_projected() -> TestResult<()> {
+    let world = world().await?;
+    // Without data there is nothing to load or decode.
+    let id = world.create_layer("z", M1, "m").await?;
+    let native = [1., 0., 500_000., 0., -1., 5_300_000.];
+    for (label, grid, most) in [
+        ("UTM", MosaicGrid::new(32632, native, [256; 2])?, 100),
+        (
+            "Degrees",
+            MosaicGrid::geographic([9., 47.998, 9.003, 48.], [256; 2])?,
+            1000,
+        ),
+        ("Zoom 16", XyzTile::new(16, 34_406, 22_800)?.grid()?, 2000),
+        // This tile crosses 12°E. All centres next to it are projected.
+        (
+            "Two zones",
+            XyzTile::new(16, 34_952, 22_800)?.grid()?,
+            15_000,
+        ),
+    ] {
+        let (_, counts) = measure(label, sample(&world, &id, "z", &grid)).await?;
+        // Without lines, 65,536 centres take one projection each or two.
+        assert!(counts.projections < most, "{label}: {counts:?}");
+    }
     Ok(())
 }
 
