@@ -6,9 +6,11 @@ mod manifest;
 mod tests;
 
 use std::{
+    fmt::Display,
     fs,
     io::{BufWriter, Write},
     path::Path,
+    str::FromStr,
     sync::Arc,
 };
 
@@ -214,6 +216,12 @@ async fn trace<'a>(world: &World, input: &'a Value, q: &Query<'a>) -> Result<Rep
     })
 }
 
+/// Parse the number that the usage text calls `name`.
+pub(crate) fn number<T: FromStr<Err: Display>>(name: &str, text: &str) -> Result<T> {
+    text.parse()
+        .map_err(|e| format!("invalid {name} {text:?} ({e})").into())
+}
+
 fn create_output(dir: &str) -> Result<&Path> {
     fs::create_dir(dir)
         .map_err(|e| format!("cannot create {dir:?} ({e}), choose a new directory"))?;
@@ -241,12 +249,13 @@ pub(crate) async fn run<'a>(
         }
         ["read", repo, file, lon, lat, from, to, dir] => {
             let q = Query {
-                lon: lon.parse()?,
-                lat: lat.parse()?,
+                lon: number("LON", lon)?,
+                lat: number("LAT", lat)?,
                 from,
                 to,
             };
-            input = serde_json::from_slice(&fs::read(file)?)?;
+            let read = || -> Result<Value> { Ok(serde_json::from_slice(&fs::read(file)?)?) };
+            input = read().map_err(|e| format!("cannot read manifest {file:?} ({e})"))?;
             let report = trace(&open(repo).await?, &input, &q).await?;
             (create_output(dir)?, report)
         }

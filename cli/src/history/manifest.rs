@@ -101,7 +101,8 @@ pub(super) fn load<'a>(v: &'a Value, q: &Query<'_>) -> Result<Catalog<'a>> {
         if !matches!(event, "survey" | "correction" | "withdrawal" | "update") {
             return Err(format!("unknown publication event {event:?}").into());
         }
-        let id = SnapshotId::try_from(field(row, "snapshot")?)?;
+        let id = field(row, "snapshot")?;
+        let id = SnapshotId::try_from(id).map_err(|_| format!("invalid snapshot ID {id:?}"))?;
         if !seen.insert(id.clone()) || published < last {
             return Err("expected distinct snapshot IDs in publication order".into());
         }

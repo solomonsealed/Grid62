@@ -8,6 +8,7 @@ mod sites;
 mod storage;
 
 use comparison::{fixture, raster, regions, sample as common, totals};
+use history::number;
 use storage::open;
 
 use std::{
@@ -337,16 +338,17 @@ async fn run(args: &[&str]) -> Result<Value> {
             let (size, _) = layer(&world, &expected, name).await?;
             let file = File::open(input).map_err(|e| format!("cannot open {input:?} ({e})"))?;
             let reader = BufReader::new(file);
+            let failed = |e: &dyn Error| format!("cannot import {input:?} ({})", describe(e));
             let (previous, snapshot) = match options {
                 [] => {
-                    let raster = GeoTiff::read(reader)
-                        .map_err(|e| format!("cannot import {input:?} ({e})"))?;
+                    let raster = GeoTiff::read(reader).map_err(|e| failed(&e))?;
                     let (writer, previous) = checked_import(&world, &expected).await?;
                     let snapshot = writer
                         .write_from(name, raster.bounds(), size, |lon, lat| {
                             raster.sample(lon, lat)
                         })
-                        .await?;
+                        .await
+                        .map_err(|e| failed(&e))?;
                     (previous, snapshot)
                 }
                 ["--stream", bytes, policy @ ..] => {
@@ -355,12 +357,13 @@ async fn run(args: &[&str]) -> Result<Value> {
                         ["--no-data", "clear"] => NoDataPolicy::Clear,
                         _ => return Err(USAGE.into()),
                     };
-                    let mut raster = GeoTiffReader::new(reader, bytes.parse()?)
-                        .map_err(|e| format!("cannot import {input:?} ({e})"))?;
+                    let mut raster = GeoTiffReader::new(reader, number("BYTES", bytes)?)
+                        .map_err(|e| failed(&e))?;
                     let (writer, previous) = checked_import(&world, &expected).await?;
                     let snapshot = writer
                         .write_geotiff_with_policy(name, size, &mut raster, policy)
-                        .await?;
+                        .await
+                        .map_err(|e| failed(&e))?;
                     (previous, snapshot)
                 }
                 _ => return Err(USAGE.into()),
@@ -408,8 +411,13 @@ async fn run(args: &[&str]) -> Result<Value> {
             output,
             options @ ..,
         ] => {
-            let bounds = [w.parse()?, s.parse()?, e.parse()?, n.parse()?];
-            let shape = [rows.parse()?, cols.parse()?];
+            let bounds = [
+                number("WEST", w)?,
+                number("SOUTH", s)?,
+                number("EAST", e)?,
+                number("NORTH", n)?,
+            ];
+            let shape = [number("ROWS", rows)?, number("COLS", cols)?];
             let geotiff = Path::new(output)
                 .extension()
                 .is_some_and(|ext| ["tif", "tiff"].iter().any(|t| ext.eq_ignore_ascii_case(t)));
