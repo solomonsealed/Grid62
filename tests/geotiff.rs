@@ -15,7 +15,7 @@ use grid62::{
 use tiff::{
     encoder::{
         TiffEncoder,
-        compression::{CompressionAlgorithm, Lzw},
+        compression::{CompressionAlgorithm, Deflate, Lzw},
     },
     tags::Tag,
 };
@@ -321,62 +321,102 @@ fn land_cover(row: u32, col: u32) -> u8 {
     ((row / 4 + col / 3) % 6) as u8
 }
 
-// Land cover in 128 × 128 tiles, each compressed with LZW. The padding of the
-// tiles holds 99, which is no class.
-fn lzw_tiled(cols: u32, rows: u32, predictor: u16) -> Result<Cursor<Vec<u8>>> {
+// Store blocks of 128 × 128 uint8 pixels as the tiles of an image, or as the
+// strips of one that is 128 pixels wide. A block without bytes gets offset 0 and
+// size 0, as GDAL marks those that it leaves out.
+fn write_blocks(
+    [cols, rows]: [u32; 2],
+    strips: bool,
+    tags: &[(Tag, u16)],
+    nodata: Option<&str>,
+    blocks: &[Vec<u8>],
+) -> Result<Cursor<Vec<u8>>> {
     let keys = [
         1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
     ];
     let mut bytes = Cursor::new(Vec::new());
     {
         let mut encoder = TiffEncoder::new(&mut bytes)?;
-        let mut tags = encoder.image_directory()?;
-        let (mut offsets, mut counts) = (Vec::new(), Vec::new());
-        for (top, left) in (0..rows)
-            .step_by(128)
-            .flat_map(|top| (0..cols).step_by(128).map(move |left| (top, left)))
-        {
-            let mut tile = Vec::new();
-            for row in top..top + 128 {
-                let mut before = 0;
-                for col in left..left + 128 {
-                    let class = if row < rows && col < cols {
-                        land_cover(row, col)
-                    } else {
-                        99
-                    };
-                    // Predictor 2 stores the difference from the pixel before.
-                    tile.push(class.wrapping_sub(before));
-                    if predictor == 2 {
-                        before = class;
-                    }
-                }
-            }
-            let mut packed = Vec::new();
-            Lzw.write_to(&mut packed, &tile)?;
-            offsets.push(u32::try_from(tags.write_data(&packed[..])?)?);
-            counts.push(u32::try_from(packed.len())?);
+        let mut image = encoder.image_directory()?;
+        let (mut offsets, mut sizes) = (Vec::new(), Vec::new());
+        for block in blocks {
+            let offset = match block.len() {
+                0 => 0,
+                _ => image.write_data(&block[..])?,
+            };
+            offsets.push(u32::try_from(offset)?);
+            sizes.push(u32::try_from(block.len())?);
         }
-        tags.write_tag(Tag::ImageWidth, cols)?;
-        tags.write_tag(Tag::ImageLength, rows)?;
-        tags.write_tag(Tag::BitsPerSample, 8u16)?;
-        tags.write_tag(Tag::PhotometricInterpretation, 1u16)?;
-        tags.write_tag(Tag::TileWidth, 128u32)?;
-        tags.write_tag(Tag::TileLength, 128u32)?;
-        tags.write_tag(Tag::TileOffsets, &offsets[..])?;
-        tags.write_tag(Tag::TileByteCounts, &counts[..])?;
-        tags.write_tag(Tag::Compression, 5u16)?;
-        tags.write_tag(Tag::Predictor, predictor)?;
-        tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
-        tags.write_tag(Tag::ModelPixelScaleTag, &[STEP, STEP, 0.][..])?;
-        tags.write_tag(
+        image.write_tag(Tag::ImageWidth, cols)?;
+        image.write_tag(Tag::ImageLength, rows)?;
+        image.write_tag(Tag::BitsPerSample, 8u16)?;
+        image.write_tag(Tag::PhotometricInterpretation, 1u16)?;
+        if strips {
+            image.write_tag(Tag::RowsPerStrip, 128u32)?;
+            image.write_tag(Tag::StripOffsets, &offsets[..])?;
+            image.write_tag(Tag::StripByteCounts, &sizes[..])?;
+        } else {
+            image.write_tag(Tag::TileWidth, 128u32)?;
+            image.write_tag(Tag::TileLength, 128u32)?;
+            image.write_tag(Tag::TileOffsets, &offsets[..])?;
+            image.write_tag(Tag::TileByteCounts, &sizes[..])?;
+        }
+        for &(tag, value) in tags {
+            image.write_tag(tag, value)?;
+        }
+        if let Some(nodata) = nodata {
+            image.write_tag(Tag::GdalNodata, nodata)?;
+        }
+        image.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
+        image.write_tag(Tag::ModelPixelScaleTag, &[STEP, STEP, 0.][..])?;
+        image.write_tag(
             Tag::ModelTiepointTag,
             &[0f64, 0., 0., 11.85, 60.0078125, 0.][..],
         )?;
-        tags.finish()?;
+        image.finish()?;
     }
     bytes.set_position(0);
     Ok(bytes)
+}
+
+// The centre of a pixel in a file from `write_blocks`.
+fn centre(row: u32, col: u32) -> (f64, f64) {
+    (
+        11.85 + (f64::from(col) + 0.5) * STEP,
+        60.0078125 - (f64::from(row) + 0.5) * STEP,
+    )
+}
+
+// Land cover in tiles, each compressed with LZW. Their padding holds 99, which is
+// no class.
+fn lzw_tiled(cols: u32, rows: u32, predictor: u16) -> Result<Cursor<Vec<u8>>> {
+    let mut tiles = Vec::new();
+    for (top, left) in (0..rows)
+        .step_by(128)
+        .flat_map(|top| (0..cols).step_by(128).map(move |left| (top, left)))
+    {
+        let mut tile = Vec::new();
+        for row in top..top + 128 {
+            let mut before = 0;
+            for col in left..left + 128 {
+                let class = if row < rows && col < cols {
+                    land_cover(row, col)
+                } else {
+                    99
+                };
+                // Predictor 2 stores the difference from the pixel before.
+                tile.push(class.wrapping_sub(before));
+                if predictor == 2 {
+                    before = class;
+                }
+            }
+        }
+        let mut packed = Vec::new();
+        Lzw.write_to(&mut packed, &tile)?;
+        tiles.push(packed);
+    }
+    let tags = [(Tag::Compression, 5), (Tag::Predictor, predictor)];
+    write_blocks([cols, rows], false, &tags, None, &tiles)
 }
 
 // `tiff` 0.11 fails on many valid LZW tiles if it reads them row by row. Both
@@ -395,9 +435,74 @@ fn lzw_tiles_decode_without_their_padding() -> Result<()> {
         for (row, col) in (0..ROWS).flat_map(|row| (0..cols).map(move |col| (row, col))) {
             let class = f32::from(land_cover(row, col));
             assert_eq!(pixels[(row * cols + col) as usize], class);
-            let lon = 11.85 + (f64::from(col) + 0.5) * STEP;
-            let lat = 60.0078125 - (f64::from(row) + 0.5) * STEP;
+            let (lon, lat) = centre(row, col);
             assert_eq!(image.sample(lon, lat), Some(class));
+        }
+    }
+    Ok(())
+}
+
+// Some writers store 0 as the size of the only strip. GDAL reads it all the same.
+#[test]
+fn a_strip_with_an_offset_and_no_size_is_there() -> Result<()> {
+    let tags = [(Tag::Compression, 1)];
+    let file = write_blocks([128, 100], true, &tags, None, &[vec![7; 128 * 100]])?;
+    let mut bytes = file.into_inner();
+    // StripByteCounts, one LONG.
+    let entry = [23, 1, 4, 0, 1, 0, 0, 0];
+    let at = bytes.windows(8).position(|tag| tag == entry).unwrap() + 8;
+    assert_eq!(bytes[at..at + 4], 12800u32.to_le_bytes());
+    bytes[at..at + 4].fill(0);
+
+    let mut reader = GeoTiffReader::new(Cursor::new(bytes.clone()), 128 * 100)?;
+    let mut pixels = vec![0.; 128 * 100];
+    reader.read_window(0..100, 0..128, &mut pixels)?;
+    assert_eq!(pixels, [7.; 128 * 100]);
+    let (lon, lat) = centre(99, 127);
+    assert_eq!(
+        GeoTiff::read(Cursor::new(bytes))?.sample(lon, lat),
+        Some(7.)
+    );
+    Ok(())
+}
+
+// A sparse file stores no block that is empty. GDAL 3.13.4 reads such a block as
+// the no-data value, or as the nearest one that the samples can hold, and as 0 if
+// the file declares none. It leaves out blocks of measured zeros too.
+#[test]
+fn blocks_left_out_of_a_sparse_file_read_as_in_gdal() -> Result<()> {
+    let height = vec![7; 128 * 128];
+    let mut packed = Vec::new();
+    Deflate::default().write_to(&mut packed, &height)?;
+    for (nodata, empty) in [
+        (None, Some(0.)),
+        (Some("255"), None),
+        (Some("0"), None),
+        (Some("-9999"), Some(0.)),
+        (Some("254.7"), Some(255.)),
+    ] {
+        for (compression, stored) in [(1, &height), (8, &packed)] {
+            for (shape, strips) in [([300, 128], false), ([128, 300], true)] {
+                let blocks = [stored.clone(), Vec::new(), Vec::new()];
+                let tags = [(Tag::Compression, compression)];
+                let file = write_blocks(shape, strips, &tags, nodata, &blocks)?;
+                let [cols, rows] = shape;
+                let mut reader = GeoTiffReader::new(file.clone(), 128 * 128)?;
+                let mut pixels = vec![0.; (rows * cols) as usize];
+                reader.read_window(0..rows, 0..cols, &mut pixels)?;
+                let image = GeoTiff::read(file)?;
+                for (row, col) in (0..rows).flat_map(|row| (0..cols).map(move |col| (row, col))) {
+                    let expected = if row < 128 && col < 128 {
+                        Some(7.)
+                    } else {
+                        empty
+                    };
+                    let streamed = pixels[(row * cols + col) as usize];
+                    assert_eq!((!streamed.is_nan()).then_some(streamed), expected);
+                    let (lon, lat) = centre(row, col);
+                    assert_eq!(image.sample(lon, lat), expected);
+                }
+            }
         }
     }
     Ok(())

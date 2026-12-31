@@ -18,7 +18,10 @@ use info::{TO_FLOAT32, convert};
 use utm::Utm;
 
 use thiserror::Error;
-use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::{
+    decoder::{ChunkType, Decoder, DecodingResult, DecodingSampleType, Limits},
+    tags::Tag,
+};
 
 /// Errors raised when opening or sampling a GeoTIFF.
 #[derive(Debug, Error)]
@@ -109,7 +112,7 @@ impl GeoTiff {
         let [rows, cols] = raster.info.shape;
         let (width, height) = tiff.chunk_dimensions();
         let blocks = (0..rows.div_ceil(height) * cols.div_ceil(width))
-            .map(|index| read_block(&mut tiff, index))
+            .map(|index| read_block(&mut tiff, &raster, index))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             raster,
@@ -310,7 +313,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                 if self.cache.len() == self.capacity {
                     self.cache.pop_back();
                 }
-                let block = read_block(&mut self.decoder, index)?;
+                let block = read_block(&mut self.decoder, &self.raster, index)?;
                 self.cache.push_front((index, block));
             }
         }
@@ -430,6 +433,9 @@ struct Raster {
     info: GeoTiffInfo,
     bounds: [f64; 4],
     utm: Option<Utm>,
+    // Tiles or strips that a sparse file does not store. GDAL writes no block
+    // that holds only no-data or zeros if SPARSE_OK is set.
+    left_out: Vec<bool>,
 }
 
 impl Raster {
@@ -475,7 +481,21 @@ impl Raster {
                 ));
             }
         };
-        Ok(Self { info, bounds, utm })
+        let (offsets, sizes) = match tiff.get_chunk_type() {
+            ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
+            ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
+        };
+        // Some writers store no size for a strip that is there.
+        let sizes = tiff.get_tag_u64_vec(sizes)?;
+        let left_out = std::iter::zip(tiff.get_tag_u64_vec(offsets)?, sizes)
+            .map(|block| block == (0, 0))
+            .collect();
+        Ok(Self {
+            info,
+            bounds,
+            utm,
+            left_out,
+        })
     }
 
     fn pixel(&self, lon: f64, lat: f64) -> Result<Option<(u32, u32)>, GeoTiffError> {
@@ -558,9 +578,17 @@ fn row_bytes(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<usize, 
 // its rows. `read_chunk` skips that padding, and `read_image` skips it or reads a
 // tile into a wider image, so both read row by row. Many valid LZW streams then
 // end in "no lzw end code found": https://github.com/image-rs/image-tiff/issues/395
-fn read_block(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<Pixels, GeoTiffError> {
-    let row_bytes = row_bytes(tiff, index)?;
+fn read_block(
+    tiff: &mut Decoder<impl Read + Seek>,
+    raster: &Raster,
+    index: u32,
+) -> Result<Pixels, GeoTiffError> {
     let (cols, rows) = tiff.chunk_data_dimensions(index);
+    if raster.left_out.get(index as usize) == Some(&true) {
+        let value = raster.info.nodata.unwrap_or(0.);
+        return Ok(Pixels::repeated(raster.info.sample_type, value, cols));
+    }
+    let row_bytes = row_bytes(tiff, index)?;
     if row_bytes.saturating_mul(rows as usize) > Limits::default().decoding_buffer_size {
         // With its padding, the block is over the limit of the decoder.
         return Pixels::new(tiff.read_chunk(index)?, cols, rows);
@@ -571,11 +599,12 @@ fn read_block(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<Pixels
 }
 
 // Keep samples in their native representation so decoding never needs a
-// second buffer to convert integer pixels to floats. Rows of a tile can be
-// longer than the image.
+// second buffer to convert integer pixels to floats.
 #[derive(Debug)]
 struct Pixels {
     data: DecodingResult,
+    // From one row to the next: more than the image has if a tile is padded, and
+    // 0 if all rows are the same one.
     cols: u32,
 }
 
@@ -596,6 +625,19 @@ impl Pixels {
             return Err(Unsupported("unexpected number of samples"));
         }
         Ok(Self { data, cols })
+    }
+
+    // A block with one value takes one row, which stands for all of them. Integer
+    // samples hold the value rounded and within their range, as in GDAL.
+    fn repeated(sample: Option<DecodingSampleType>, value: f32, cols: u32) -> Self {
+        let len = cols as usize;
+        let data = match sample {
+            Some(DecodingSampleType::U8) => DecodingResult::U8(vec![value.round() as u8; len]),
+            Some(DecodingSampleType::U16) => DecodingResult::U16(vec![value.round() as u16; len]),
+            Some(DecodingSampleType::I16) => DecodingResult::I16(vec![value.round() as i16; len]),
+            _ => DecodingResult::F32(vec![value; len]),
+        };
+        Self { data, cols: 0 }
     }
 
     fn get(&self, col: u32, row: u32) -> f32 {
