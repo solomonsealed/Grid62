@@ -240,7 +240,7 @@ fn integer_layers_keep_class_codes_and_reject_the_reserved_one() -> Result<()> {
     assert_eq!(exported["values"], json!([11.0, 0.0, 254.0, null]));
 
     let full = ["import", "repo", "uint8", "full.tif", "--expect", after];
-    let message = "255 is outside the valid whole numbers for UInt8";
+    let message = "\"full.tif\" (255 is outside the valid whole numbers for UInt8)";
     cli.failure(&full, message)?;
     cli.failure(&[&full[..], &["--stream", "8"]].concat(), message)?;
     assert_eq!(cli.success(&["inspect", "repo"])?["snapshot"], after);
@@ -1728,6 +1728,64 @@ fn refuse_invalid_grids_thresholds_and_units_before_creating_files() -> Result<(
         command.extend(options);
         cli.failure(&command, error)?;
         assert!(!cli.0.join("report").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn errors_name_the_file_or_the_argument() -> Result<()> {
+    let cli = Scratch::new()?;
+    cli.success(&["history", "demo", "site"])?;
+    let mut manifest = cli.raster("site/manifest.json")?;
+    let id = manifest["snapshots"][7]["snapshot"].take();
+    let id = id.as_str().unwrap();
+    manifest["snapshots"][7]["snapshot"] = json!("latest");
+    fs::write(cli.0.join("latest.json"), manifest.to_string())?;
+    fs::write(cli.0.join("broken.json"), "{")?;
+    fs::write(cli.0.join("empty.tif"), "")?;
+    let grid = json!({
+        "epsg":32632, "west":500000, "north":60, "cell_size_m":10, "rows":1, "cols":1
+    });
+    fs::write(cli.0.join("grid.json"), grid.to_string())?;
+
+    let repo = "site/icechunk";
+    let compare = |request, output| vec!["compare", repo, "height", id, id, request, output];
+    let history = |file, lon, lat| {
+        let day = "2024-05-20";
+        vec!["history", "read", repo, file, lon, lat, day, day, "out"]
+    };
+    let import = |bytes| {
+        let start = ["import", repo, "height", "empty.tif", "--expect", id];
+        [&start[..], &["--stream", bytes]].concat()
+    };
+    for (args, error) in [
+        (compare("no.json", "out"), "request \"no.json\" (No such"),
+        (compare("broken.json", "out"), "\"broken.json\" (EOF while"),
+        (compare("grid.json", "site"), "\"site\" exists"),
+        (compare("grid.json", "no/out"), "create \"no/out\" (No such"),
+        (
+            history("no.json", "9", "0"),
+            "manifest \"no.json\" (No such",
+        ),
+        (history("broken.json", "9", "0"), "at line 1 column 1"),
+        (history("latest.json", "9", "0"), "snapshot ID \"latest\""),
+        (history("latest.json", "9,1", "0"), "invalid LON \"9,1\""),
+        (history("latest.json", "9", "0,1"), "invalid LAT \"0,1\""),
+        (import("8MB"), "invalid BYTES \"8MB\""),
+        (import("8"), "cannot import \"empty.tif\""),
+    ] {
+        cli.failure(&args, error)?;
+        assert!(!cli.0.join("out").exists());
+    }
+    let valid = ["9", "0", "9.1", "0.1", "5", "5"];
+    for (i, name) in ["WEST", "SOUTH", "EAST", "NORTH", "ROWS", "COLS"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut numbers = valid;
+        numbers[i] = "5,5";
+        let args = [&["export", repo, "height"], &numbers[..], &["x.tif"]].concat();
+        cli.failure(&args, &format!("invalid {name} \"5,5\""))?;
     }
     Ok(())
 }

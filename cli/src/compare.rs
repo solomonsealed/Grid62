@@ -336,10 +336,11 @@ pub async fn run(
     options: &[&str],
     tile_cells: usize,
 ) -> Result<Value> {
-    let (request, input) = Request::load(request)?;
+    let (request, input) =
+        Request::load(request).map_err(|e| format!("cannot read request {request:?} ({e})"))?;
     let grid = request.grid()?;
-    if output.try_exists()? {
-        return Err("choose a new output directory".into());
+    if output.exists() {
+        return Err(format!("{output:?} exists, choose a new output directory").into());
     }
     let (mut masks, with_qgis) = parse_options(options, &grid)?;
     let world = open(dir).await?;
@@ -388,7 +389,8 @@ pub async fn run(
     // Both surveys have been read, so a cancelled read leaves no directory.
     // Atomically reserve a new one even if another writer raced us. Leave any
     // incomplete files for diagnosis. The manifest is written last.
-    fs::create_dir(output)?;
+    fs::create_dir(output)
+        .map_err(|e| format!("cannot create {output:?} ({e}), choose a new output directory"))?;
     request.save_replay(output, &input, &mut manifest)?;
     raster::write(output, &survey)?;
     if with_qgis {
