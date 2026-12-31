@@ -14,11 +14,12 @@ use std::{
     collections::BTreeMap,
     env,
     error::Error,
-    fs::File,
-    io::{BufReader, BufWriter, Write},
+    fs::{self, File},
+    io::{BufReader, BufWriter},
     iter,
     path::Path,
     process::ExitCode,
+    time::UNIX_EPOCH,
 };
 
 use grid62::{
@@ -208,9 +209,27 @@ struct Raster<'a> {
     values: &'a [f32],
 }
 
-fn create(path: &str) -> Result<File> {
-    File::create_new(path)
-        .map_err(|e| format!("cannot create {path:?} ({e}), choose a new output path").into())
+/// Write a new file. It gets its name once it is complete, so a command that fails or
+/// is stopped leaves no part of it under `path`.
+pub(crate) fn create(
+    path: &str,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<()>,
+) -> Result<()> {
+    // With the time in it, this name is new even if a stopped command has left a part.
+    let part = format!("{path}.{}.part", UNIX_EPOCH.elapsed()?.as_nanos());
+    let complete = || -> Result<()> {
+        let mut file = BufWriter::new(File::create_new(&part)?);
+        write(&mut file)?;
+        file.into_inner()?;
+        // Unlike a rename, a link never replaces a file. Some drives have no links.
+        match fs::hard_link(&part, path) {
+            Err(_) if fs::symlink_metadata(path).is_err() => Ok(fs::rename(&part, path)?),
+            linked => Ok(linked?),
+        }
+    };
+    let created = complete();
+    let _ = fs::remove_file(&part);
+    created.map_err(|e| format!("cannot create {path:?} ({e}), choose a new output path").into())
 }
 
 impl Raster<'_> {
@@ -219,10 +238,7 @@ impl Raster<'_> {
         if self.values.iter().any(|v| v.is_infinite()) {
             return Err("JSON cannot represent infinite samples, choose a different area".into());
         }
-        let mut writer = BufWriter::new(create(path)?);
-        serde_json::to_writer(&mut writer, self)?;
-        writer.flush()?;
-        Ok(())
+        create(path, |file| Ok(serde_json::to_writer(file, self)?))
     }
 
     // Describe the values in the same JSON fields as `save_json`. TIFF text
@@ -244,13 +260,15 @@ impl Raster<'_> {
             }
         }
         let values = self.values.iter().copied();
-        raster::band::<Gray32Float>(create(path)?, grid, &description, Some("nan"), values)
+        create(path, |file| {
+            raster::band::<Gray32Float>(file, grid, &description, Some("nan"), values)
+        })
     }
 }
 
 async fn run(args: &[&str]) -> Result<Value> {
     match args {
-        ["demo-bundle", output] => bundle::run(Path::new(output)).await,
+        ["demo-bundle", output] => bundle::run(output).await,
         ["history", options @ ..] => {
             let (_, summary) = history::run(options, open).await?;
             Ok(summary)
@@ -401,6 +419,9 @@ async fn run(args: &[&str]) -> Result<Value> {
                     "a GeoTIFF cannot cross the date line, export each side to its own file".into(),
                 );
             }
+            if Path::new(output).exists() {
+                return Err(format!("{output:?} exists, choose a new output path").into());
+            }
             let (size, options) = match options {
                 ["--level", size, rest @ ..] | [rest @ .., "--level", size] => {
                     (Some(level(size)?), rest)
@@ -525,6 +546,18 @@ mod tests {
         );
         assert!(layer(&world, &id, "broken").await.is_err());
         assert!(layers(&world, &id).await.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_appears_during_an_export_stays() -> Result<()> {
+        let path = env::temp_dir().join(format!("grid62-export-{}", std::process::id()));
+        let path = path.to_str().unwrap();
+        let export = create(path, |_| Ok(fs::write(path, "other")?));
+        let left = fs::read(path)?;
+        fs::remove_file(path)?;
+        assert_eq!(left, b"other");
+        assert!(export.unwrap_err().to_string().contains("new output path"));
         Ok(())
     }
 

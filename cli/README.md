@@ -111,7 +111,8 @@ Use UTF-8 arguments. [Several programs can save at once](../docs/guide.md#save-f
   `--level`. A name ending in `.tif` or `.tiff` gives a
   [GeoTIFF](#raster-geotiff), any other name [JSON](#raster-json). Inspect
   and export default to the latest snapshot on `main`. Record the reported
-  ID to repeat the read.
+  ID to repeat the read. The file gets its name when it is complete. If you
+  stop the command before that, it can leave `NEW_FILE.NUMBER.part` behind.
 - `compare DIR NAME BEFORE AFTER REQUEST.json NEW_DIR` reads two fixed
   snapshots and writes a [survey report](#compare-two-surveys). Both
   snapshots must use the same native cell size and have layer units `m`.
