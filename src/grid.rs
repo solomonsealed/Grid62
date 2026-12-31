@@ -590,6 +590,19 @@ impl Window {
         ]
     }
 
+    // The cells of this window in one chunk that it touches.
+    pub(crate) fn within(self, chunk: [usize; 2]) -> Self {
+        let part = self.part(chunk);
+        let [top, left] = part.offset;
+        Self {
+            row: self.row + top,
+            col: self.col + left,
+            rows: part.rows.len(),
+            cols: part.cols.len(),
+            ..self
+        }
+    }
+
     // The caller guarantees that this chunk and window intersect.
     pub(crate) fn part(self, chunk: [usize; 2]) -> ChunkPart {
         let clip = |i: usize, start: usize, len: usize| {

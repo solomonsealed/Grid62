@@ -156,10 +156,13 @@ impl World {
 
     /// Commit all windows together, including windows in different zones or layers.
     ///
-    /// Overlapping edits apply in slice order. Consecutive patches contained in
-    /// the same chunk share one load and flush. Callers supply projected values
+    /// Overlapping edits apply in slice order. Each chunk is loaded and saved
+    /// once, with all patches that touch it. Callers supply projected values
     /// for each zone, including any overlap. Use [`Self::stage`] to include
     /// other Zarr data in the same commit.
+    ///
+    /// Requests up to 16 stored chunks ahead of the one being changed, and
+    /// compresses and uploads up to 8 changed ones at a time.
     ///
     /// Several tasks and programs can save at the same time. Changes to
     /// different chunks are combined. If another program changed one of the
@@ -174,7 +177,7 @@ impl World {
         let mut tries = 0;
         loop {
             let store = self.writer().await?;
-            stage_patches(&store, patches).await?;
+            chunks::write_patches(&store, patches).await?;
             let message = "Update Grid62 raster data";
             if let Some(id) = self.save(&store, message, &mut tries).await? {
                 return Ok(id);
@@ -262,7 +265,7 @@ impl World {
     ///
     /// # Errors
     ///
-    /// A failed or cancelled call may leave earlier changes in the session.
+    /// A failed or cancelled call may leave some of its changes in the session.
     /// Drop all handles without committing, or call
     /// `store.session().write().await.discard_changes()?` to discard **all**
     /// pending changes, including application data.
@@ -277,7 +280,7 @@ impl World {
         if store.read_only().await {
             return Err(StoreError::capture(StoreErrorKind::ReadOnly).into());
         }
-        stage_patches(store, patches).await
+        chunks::write_patches(store, patches).await
     }
 
     pub(crate) async fn reader(&self, id: &SnapshotId) -> Result<Store> {
@@ -300,31 +303,4 @@ async fn checked_store(session: Session) -> Result<Store> {
     let store = store(session).await;
     metadata::check_root(&store).await?;
     Ok(store)
-}
-
-// A patch crossing a chunk boundary always runs alone. Its full input must
-// pass validation before the first of its chunks can be staged.
-fn same_chunk(a: &Patch<'_>, b: &Patch<'_>) -> bool {
-    use chunks::SIDE;
-    let address = |w: Window| {
-        let start = (w.row() / SIDE, w.col() / SIDE);
-        let end = (
-            (w.row() + w.rows() - 1) / SIDE,
-            (w.col() + w.cols() - 1) / SIDE,
-        );
-        (start == end).then_some(start)
-    };
-    a.layer == b.layer
-        && a.window.zone() == b.window.zone()
-        && a.window.level() == b.window.level()
-        && address(a.window).is_some_and(|key| address(b.window) == Some(key))
-}
-
-async fn stage_patches(store: &Store, patches: &[Patch<'_>]) -> Result<()> {
-    for run in patches.chunk_by(same_chunk) {
-        let first = run[0];
-        let path = metadata::array_path(store, first.layer, first.window).await?;
-        chunks::write_run(store, &path, first.window, first.values, &run[1..]).await?;
-    }
-    Ok(())
 }

@@ -222,6 +222,108 @@ async fn the_first_damaged_chunk_in_storage_order_decides_the_error() -> Result<
     Ok(())
 }
 
+// Requests that write take a round as well.
+async fn slow(backend: &Backend) -> Result<World> {
+    let delay = ROUND.as_millis() as u64;
+    let slow = LatencyStorage::new(backend.clone(), delay, delay);
+    let repo = Repository::open(Arc::new(slow)).execute().await?;
+    Ok(World::open(repo).await?)
+}
+
+// Up to 16 chunks load at a time, and up to 8 are saved.
+#[tokio::test(start_paused = true)]
+async fn edits_and_imports_do_not_wait_for_each_chunk_in_turn() -> Result<()> {
+    let zone = Zone::new(32)?;
+    let cells = |row, rows| Window::new(zone, Level::M1, 4_100_000 + row, 400_010, rows, 1);
+    let mut rounds = Vec::new();
+    for chunks in [1, 8, 9, 32] {
+        // One column of cells. This close to 9°E it runs along a meridian.
+        let column = cells(0, chunks * 1000)?;
+        let mut costs = Vec::new();
+        for call in ["write", "import", "rewrite", "patches"] {
+            let (backend, world) = create(SpecVersionBin::V2).await?;
+            world
+                .create_layer_with_type(LAYER, Level::M1, "1", DataType::UInt8)
+                .await?;
+            if matches!(call, "rewrite" | "patches") {
+                world.write(LAYER, column, &vec![1.; column.rows()]).await?;
+            }
+            let world = slow(&backend).await?;
+            let start = Instant::now();
+            let id = match call {
+                "patches" => {
+                    // Come back to each chunk after an edit of all the others.
+                    let windows = (0..2 * chunks).map(|i| cells(i % chunks * 1000 + i / chunks, 1));
+                    let windows: Vec<_> = windows.collect::<std::result::Result<_, _>>()?;
+                    let patch = |&window| Patch {
+                        layer: LAYER,
+                        window,
+                        values: &[7.],
+                    };
+                    let patches: Vec<_> = windows.iter().map(patch).collect();
+                    world.update(&patches).await?
+                }
+                "import" => {
+                    let [_, _, west, _, _, north] = column.transform();
+                    let projector = zone.projector()?;
+                    let (w, n) = projector.unproject(west + 0.25, north - 0.25)?;
+                    let south = north - column.rows() as f64;
+                    let (e, s) = projector.unproject(west + 0.75, south + 0.25)?;
+                    let import = world.write_from(LAYER, [w, s, e, n], Level::M1, |_, _| Some(7.));
+                    import.await?
+                }
+                _ => world.write(LAYER, column, &vec![7.; column.rows()]).await?,
+            };
+            costs.push(start.elapsed().as_millis() / ROUND.as_millis());
+            for (i, value) in world.read_at(&id, LAYER, column).await?.iter().enumerate() {
+                let edited = call != "patches" || i % 1000 < 2;
+                assert_eq!(*value, if edited { 7. } else { 1. }, "{call} {i}");
+            }
+        }
+        rounds.push(costs);
+    }
+    // Stored chunks take two more rounds, for the chunk index and to load them.
+    let one = rounds[0][0];
+    assert_eq!(rounds[0], [one, one, one + 2, one + 2]);
+    for (costs, extra) in rounds.iter().zip([0, 0, 1, 3]) {
+        assert_eq!(
+            *costs,
+            [one, one, one + 2, one + 2].map(|cost| cost + extra)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapped_edits_run_on_spawned_tasks() -> Result<()> {
+    let (backend, _) = survey().await?;
+    let world = Arc::new(World::open(Repository::open(backend).execute().await?).await?);
+    let area = window(3)?;
+    let session = world.repository().writable_session("main").await?;
+    let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+    let staged = tokio::spawn(async move {
+        let patch = Patch {
+            layer: LAYER,
+            window: area,
+            values: &[8.; 3000],
+        };
+        World::stage(&store, &[patch]).await?;
+        World::read_in(&store, LAYER, area).await
+    });
+    assert_eq!(staged.await??, [8.; 3000]);
+    let import = tokio::spawn({
+        let world = world.clone();
+        let source = |_, _| Some(9.);
+        async move {
+            let bounds = [9., 48., 9.001, 48.001];
+            world.write_from(LAYER, bounds, Level::M1, source).await
+        }
+    });
+    let cell = Window::at_point(9.0005, 48.0005, Level::M1)?;
+    assert_eq!(world.read_at(&import.await??, LAYER, cell).await?, [9.]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn overlapped_reads_run_on_spawned_tasks() -> Result<()> {
     let (backend, id) = survey().await?;
@@ -285,6 +387,47 @@ async fn a_cancelled_read_sends_no_more_requests() -> Result<()> {
             assert_eq!(requests(), before);
             check(&timeout(ROUND * 100, read()).await??, cells);
         }
+    }
+    Ok(())
+}
+
+// Uploads run in tasks of their own as well. None of them may change a session that its
+// owner has discarded after dropping the edit.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_edit_sends_no_more_requests_and_leaves_no_changes() -> Result<()> {
+    let (backend, _) = survey().await?;
+    let meter = Arc::new(MeteringStorage::new(backend));
+    let backend: Backend = meter.clone();
+    let requests = || -> u64 {
+        let operations = meter.snapshot().per_op;
+        operations.values().map(|op| op.requests).sum()
+    };
+    let patch = Patch {
+        layer: LAYER,
+        window: window(40)?,
+        values: &[9.; 40_000],
+    };
+    for round in 0.. {
+        let world = slow(&backend).await?;
+        let session = world.repository().writable_session("main").await?;
+        let store = Store::from_session(Arc::new(RwLock::new(session))).await;
+        let changed = async || store.session().read().await.has_uncommitted_changes();
+        let half = ROUND * round + ROUND / 2;
+        if let Ok(end) = timeout(half, World::stage(&store, &[patch])).await {
+            end?;
+            let values = World::read_in(&store, LAYER, window(40)?).await?;
+            assert_eq!(values, patch.values);
+            // The chunk index, a first round of loads and five of uploads.
+            assert_eq!(round, 7);
+            break;
+        }
+        let before = requests();
+        yield_now().await;
+        assert_eq!(Handle::current().metrics().num_alive_tasks(), 0);
+        assert!(!changed().await);
+        sleep(ROUND * 100).await;
+        assert_eq!(requests(), before);
+        assert!(!changed().await);
     }
     Ok(())
 }

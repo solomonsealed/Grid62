@@ -12,7 +12,7 @@ use std::{
 
 use futures_util::{StreamExt, TryStreamExt, future::join_all, stream};
 use grid62::{
-    Error,
+    DataType, Error,
     Level::{Km1, M100, M500},
     OverviewStatus, Patch,
     Reduction::Mean,
@@ -444,6 +444,58 @@ async fn a_paused_save_does_not_block_others_in_a_local_folder() -> Result<()> {
     }
     drop(saves);
     assert_eq!(done, 8);
+    fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+// Chunks are saved at the same time. An error must not depend on which one is faster, and
+// a caller's session must hold nothing behind the chunk that failed.
+#[tokio::test]
+async fn the_first_chunk_that_fails_decides_the_error_and_ends_the_edit() -> Result<()> {
+    let folder = env::temp_dir().join(format!("grid62-upload-{}", std::process::id()));
+    let world = create(local(&folder).await?).await?;
+    world
+        .create_layer_with_type("cover", M100, "1", DataType::UInt8)
+        .await?;
+    let before = world.latest().await?;
+    // Icechunk keeps chunks of up to 512 bytes in its index. Others cannot be saved now.
+    fs::write(folder.join("chunks"), "")?;
+
+    let session = session(&world).await?;
+    let noise = |i: usize| (i.wrapping_mul(2_654_435_761) >> 16 & 127) as f32;
+    let rough: Vec<_> = (0..1000).map(noise).collect();
+    let patch = |chunk: usize, values| Patch {
+        layer: LAYER,
+        window: Window::new(cell(0, 0).zone(), M100, chunk * 1000, 0, 1, 1000).unwrap(),
+        values,
+    };
+    let flat = [1.; 1000];
+    let short = Patch {
+        values: &[1.],
+        ..patch(4, &flat)
+    };
+    let edits = [
+        patch(0, &flat),
+        patch(1, &rough),
+        patch(2, &flat),
+        patch(3, &rough),
+        short,
+    ];
+    let error = World::stage(&session, &edits).await.unwrap_err();
+    assert!(matches!(error, Error::Store(_)), "{error}");
+    for (chunk, kept) in [true, false, false, false].into_iter().enumerate() {
+        let value = World::read_in(&session, LAYER, cell(chunk * 1000, 0)).await?[0];
+        assert_eq!(value == 1., kept, "chunk {chunk}");
+    }
+
+    // The classes west of 123°W cannot be saved, those east of it are invalid.
+    let import = world.write_from("cover", [-123.2, 47., -122.8, 47.2], M100, |lon, lat| {
+        let place = ((lon + 200.) * 1e6) as usize ^ ((lat * 1e6) as usize) << 5;
+        Some(if lon < -123. { noise(place) } else { 0.5 })
+    });
+    let error = import.await.unwrap_err();
+    assert!(matches!(error, Error::Store(_)), "{error}");
+    assert_eq!(world.latest().await?, before);
     fs::remove_dir_all(folder)?;
     Ok(())
 }

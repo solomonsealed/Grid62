@@ -1,7 +1,7 @@
 //! Copy only the rows intersecting each chunk. Both buffers run north to south.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque, hash_map::Entry},
     mem,
     ops::{Deref, Range},
 };
@@ -9,18 +9,28 @@ use std::{
 use futures_util::{StreamExt, stream};
 use icechunk::{
     Store,
-    format::ByteRange,
+    format::{ByteRange, ChunkIndices, Path, manifest::ChunkPayload},
+    session::SessionError,
     store::{KeyNotFoundError, StoreErrorKind},
 };
+use tokio::task::{spawn_blocking, yield_now};
 
-use crate::{DataType, Error, Patch, Result, Window, Zone, metadata::ArrayPath, task::run};
+use crate::{
+    DataType, Error, Patch, Result, Window, Zone,
+    index::node_path,
+    metadata::{self, ArrayPath},
+    task::{Task, cancelled, run},
+};
 
 pub(crate) const SIDE: usize = Window::CHUNK_SIDE;
 const CELLS: usize = SIDE * SIDE;
-// Requests waiting on storage for one read. Each holds compressed bytes only.
+// Requests waiting on storage for one read or edit. Each holds compressed bytes only.
 const IN_FLIGHT: usize = 16;
+// Changed chunks that one edit compresses and uploads at the same time.
+const SAVES: usize = 8;
 
 struct Chunk {
+    array: ArrayPath,
     key: String,
     row: usize,
     col: usize,
@@ -37,6 +47,7 @@ fn chunks(array: &ArrayPath, w: Window) -> impl Iterator<Item = Chunk> {
 impl Chunk {
     fn new(array: &ArrayPath, r: usize, c: usize) -> Self {
         Self {
+            array: array.clone(),
             key: format!("{}/c/{r}/{c}", array.key),
             row: r * SIDE,
             col: c * SIDE,
@@ -60,13 +71,8 @@ impl Chunk {
     }
 
     // Report whether any stored value changed.
-    fn replace(
-        &self,
-        raw: &mut Option<Vec<u8>>,
-        data_type: DataType,
-        w: Window,
-        values: &[f32],
-    ) -> bool {
+    fn replace(&self, raw: &mut Option<Vec<u8>>, w: Window, values: &[f32]) -> bool {
+        let data_type = self.array.data_type;
         let mut changed = false;
         let mut line = Vec::new();
         for (cells, bytes) in self.rows(w) {
@@ -124,11 +130,6 @@ impl Chunk {
             return Err(Error::Incompatible(self.key.clone()));
         }
         Ok(raw)
-    }
-
-    async fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
-        let encoded = self.fetch(store).await?;
-        encoded.map(|bytes| self.decode(&bytes)).transpose()
     }
 }
 
@@ -333,101 +334,249 @@ pub(crate) async fn write(
     values: &[f32],
 ) -> Result<()> {
     validate(array.data_type, w, values)?;
-    edit(store, array, w, |chunk, mut raw| {
-        chunk.replace(&mut raw, array.data_type, w, values);
+    let steps = chunks(array, w).map(|chunk| (chunk, ()));
+    edit(store, steps, |chunk, (), mut raw| {
+        chunk.replace(&mut raw, w, values);
         Ok(raw)
     })
     .await
 }
 
-// Only single-chunk patches can share a run. Validate the first patch
-// before touching any of its chunks, even if it spans several. Skip chunks
-// in which no patch changes a value.
-pub(crate) async fn write_run(
-    store: &Store,
-    array: &ArrayPath,
-    w: Window,
-    values: &[f32],
-    following: &[Patch<'_>],
-) -> Result<()> {
-    let data_type = array.data_type;
-    validate(data_type, w, values)?;
-    let mut result = Ok(());
-    edit(store, array, w, |chunk, mut raw| {
-        let mut changed = chunk.replace(&mut raw, data_type, w, values);
-        // A caller-owned session must retain all earlier valid edits even
-        // when a later patch fails. Flush that prefix before returning.
-        result = following.iter().try_for_each(|patch| {
-            validate(data_type, patch.window, patch.values)?;
-            changed |= chunk.replace(&mut raw, data_type, patch.window, patch.values);
-            Ok(())
-        });
+// Patches of different chunks do not affect each other. So load and save each chunk
+// once, with all of its patches in their order. Skip chunks in which no patch changes
+// a value.
+pub(crate) async fn write_patches(store: &Store, patches: &[Patch<'_>]) -> Result<()> {
+    let mut steps: Vec<(Chunk, Vec<usize>)> = Vec::new();
+    let checked = async {
+        let mut arrays = HashMap::new();
+        let mut places = HashMap::new();
+        for (n, patch) in patches.iter().enumerate() {
+            let w = patch.window;
+            let id = (patch.layer, w.zone(), w.level());
+            if let Entry::Vacant(entry) = arrays.entry(id) {
+                entry.insert(metadata::array_path(store, patch.layer, w).await?);
+            }
+            // The whole patch must be valid before the first of its chunks can be staged.
+            let array: &ArrayPath = &arrays[&id];
+            validate(array.data_type, w, patch.values)?;
+            for part in w.chunks() {
+                let [r, c] = part.chunk;
+                let step = *places.entry((id, r, c)).or_insert_with(|| {
+                    steps.push((Chunk::new(array, r, c), Vec::new()));
+                    steps.len() - 1
+                });
+                steps[step].1.push(n);
+            }
+        }
+        Ok(())
+    };
+    let checked = checked.await;
+    // A caller-owned session must retain all earlier valid edits even when a
+    // later patch fails.
+    let staged = edit(store, steps, |chunk, numbers, mut raw| {
+        let mut changed = false;
+        for n in numbers {
+            changed |= chunk.replace(&mut raw, patches[n].window, patches[n].values);
+        }
         Ok(raw.filter(|_| changed))
-    })
-    .await?;
-    result
+    });
+    staged.await.and(checked)
 }
 
-// Sample in tile order directly into native bytes. A missing chunk needs no
-// allocation until the first non-fill sample.
-pub(crate) async fn sample(
-    store: &Store,
-    array: &ArrayPath,
-    tile: Window,
-    mut source: impl FnMut(usize) -> Result<Option<f32>>,
-) -> Result<()> {
-    let data_type = array.data_type;
-    edit(store, array, tile, |chunk, mut raw| {
-        let mut changed = false;
-        for (cells, bytes) in chunk.rows(tile) {
-            for (i, offset) in cells.zip(bytes.step_by(chunk.cell_bytes)) {
+/// The cells of a window that lie in one chunk.
+pub(crate) struct Tile<'a> {
+    chunk: &'a Chunk,
+    pub window: Window,
+    raw: Option<Vec<u8>>,
+    changed: bool,
+}
+
+impl Tile<'_> {
+    /// Sample in row-major order directly into native bytes. A missing chunk needs
+    /// no allocation until the first non-fill sample.
+    pub fn fill(&mut self, mut source: impl FnMut(usize) -> Result<Option<f32>>) -> Result<()> {
+        let data_type = self.chunk.array.data_type;
+        let width = self.chunk.cell_bytes;
+        for (cells, bytes) in self.chunk.rows(self.window) {
+            for (i, offset) in cells.zip(bytes.step_by(width)) {
                 let Some(value) = source(i)? else { continue };
-                if raw.is_none() && value.is_nan() {
+                if self.raw.is_none() && value.is_nan() {
                     continue;
                 }
-                let buffer = raw.get_or_insert_with(|| empty_chunk(data_type));
-                let data = &mut buffer[offset..offset + chunk.cell_bytes];
+                let buffer = self.raw.get_or_insert_with(|| empty_chunk(data_type));
+                let data = &mut buffer[offset..offset + width];
                 if !data_type.differs(value, data) {
                     continue;
                 }
                 data_type.validate(&[value])?;
                 data_type.encode(value, data);
-                changed = true;
+                self.changed = true;
             }
         }
-        Ok(if changed { raw } else { None })
+        Ok(())
+    }
+}
+
+/// Call `sample` for each tile of a window, one after the other.
+pub(crate) async fn sample(
+    store: &Store,
+    array: &ArrayPath,
+    w: Window,
+    mut sample: impl FnMut(&mut Tile<'_>) -> Result<()>,
+) -> Result<()> {
+    let steps = chunks(array, w).map(|chunk| (chunk, ()));
+    edit(store, steps, |chunk, (), raw| {
+        let mut tile = Tile {
+            chunk,
+            window: w.within([chunk.row / SIDE, chunk.col / SIDE]),
+            raw,
+            changed: false,
+        };
+        sample(&mut tile)?;
+        Ok(tile.raw.filter(|_| tile.changed))
     })
     .await
 }
 
-// The callback owns the loaded buffer. Return it to flush, or None to skip
-// the write. All-fill buffers are removed from storage.
-async fn edit(
+// Change one chunk after the other, while the next ones are on their way from storage
+// and the last ones on their way to it. No chunk comes twice.
+//
+// The callback owns the loaded buffer. Return it to save it, or None to skip the write.
+// The first chunk with a problem decides the error, and the session gets those in front
+// of it, as if nothing overlapped.
+async fn edit<T>(
     store: &Store,
-    array: &ArrayPath,
-    w: Window,
-    mut apply: impl FnMut(&Chunk, Option<Vec<u8>>) -> Result<Option<Vec<u8>>>,
+    steps: impl IntoIterator<Item = (Chunk, T)>,
+    mut apply: impl FnMut(&Chunk, T, Option<Vec<u8>>) -> Result<Option<Vec<u8>>>,
 ) -> Result<()> {
-    let data_type = array.data_type;
-    for chunk in chunks(array, w) {
-        let existing = chunk.load(store).await?;
-        let Some(raw) = apply(&chunk, existing)? else {
-            continue;
-        };
-        if raw
-            .chunks_exact(chunk.cell_bytes)
-            .all(|data| data_type.decode(data).is_nan())
-        {
+    let mut requests = stream::iter(steps)
+        .map(|(chunk, step)| async move {
+            let encoded = chunk.fetch(store).await;
+            (chunk, step, encoded)
+        })
+        .buffered(IN_FLIGHT);
+    let mut saves = Saves::new(store);
+    let mut result = Ok(());
+    while let Some((chunk, step, encoded)) = requests.next().await {
+        let edited = encoded.and_then(|encoded| {
+            let raw = encoded.map(|bytes| chunk.decode(&bytes)).transpose()?;
+            apply(&chunk, step, raw)
+        });
+        match edited {
+            Ok(Some(raw)) => saves.add(&chunk, raw).await?,
+            Ok(None) => {}
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
+        // Requests and uploads get no other chance to go on if the runtime has one
+        // thread and the callback is slow.
+        yield_now().await;
+    }
+    drop(requests);
+    saves.finish().await.and(result)
+}
+
+/// Changed chunks on their way to storage.
+///
+/// Tasks compress and upload them while the caller prepares the next ones. They end if
+/// this is dropped, like the requests of a read. The session gets the chunks from the
+/// caller itself, because a task could still change it after the caller has given up and
+/// discarded all changes.
+struct Saves<'a> {
+    store: &'a Store,
+    // In the order of the calls. A chunk to delete has nothing to upload.
+    uploads: VecDeque<(Path, ChunkIndices, Option<Task<ChunkPayload>>)>,
+    ended: Vec<(Path, ChunkIndices, Option<ChunkPayload>)>,
+}
+
+impl<'a> Saves<'a> {
+    fn new(store: &'a Store) -> Self {
+        Self {
+            store,
+            uploads: VecDeque::new(),
+            ended: Vec::new(),
+        }
+    }
+
+    // Take all bytes of a chunk. All-fill buffers are removed from storage.
+    async fn add(&mut self, chunk: &Chunk, raw: Vec<u8>) -> Result<()> {
+        if self.uploads.len() == SAVES {
+            self.next().await?;
+        }
+        let array = node_path(&chunk.array)?;
+        let place = ChunkIndices(vec![(chunk.row / SIDE) as u32, (chunk.col / SIDE) as u32]);
+        let mut cells = raw.chunks_exact(chunk.cell_bytes);
+        let upload = if cells.all(|data| chunk.array.data_type.decode(data).is_nan()) {
             // A missing chunk acquires a buffer only after a non-fill write.
             // If a later patch clears it, retain the deletion in the history.
             count!(deletes);
-            store.delete(&chunk.key).await?;
+            None
         } else {
-            let mut codec = zstd::bulk::Compressor::new(5)?;
-            codec.include_checksum(true)?;
             count!(encodes);
-            store.set(&chunk.key, codec.compress(&raw)?.into()).await?;
-        }
+            let session = self.store.session();
+            let upload = session.read().await.get_chunk_writer(&array, &place);
+            let upload = upload.map_err(as_store)?;
+            let encoded = spawn_blocking(move || encode(&raw));
+            Some(Task::new(async move {
+                let encoded = encoded.await.map_err(cancelled)??;
+                upload(encoded.into()).await.map_err(as_store)
+            }))
+        };
+        self.uploads.push_back((array, place, upload));
+        Ok(())
     }
-    Ok(())
+
+    // Wait for the oldest upload.
+    async fn next(&mut self) -> Result<()> {
+        let Some((array, place, upload)) = self.uploads.pop_front() else {
+            return Ok(());
+        };
+        let payload = match upload {
+            Some(upload) => upload.end().await.map(Some),
+            None => Ok(None),
+        };
+        match payload {
+            Ok(payload) => self.ended.push((array, place, payload)),
+            Err(e) => {
+                self.stage().await?;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    // A session waits until none of its chunks is being read before it takes one. So
+    // hand over all of them at the end, and not each one after its upload.
+    async fn stage(&mut self) -> Result<()> {
+        let session = self.store.session();
+        for (array, place, payload) in self.ended.drain(..) {
+            let mut session = session.write().await;
+            let staged = session.set_chunk_ref(array, place, payload).await;
+            staged.map_err(as_store)?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self) -> Result<()> {
+        while !self.uploads.is_empty() {
+            self.next().await?;
+        }
+        self.stage().await
+    }
+}
+
+fn encode(raw: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut codec = zstd::bulk::Compressor::new(5)?;
+    codec.include_checksum(true)?;
+    let mut encoded = codec.compress(raw)?;
+    // The codec makes room for cells that it cannot compress.
+    encoded.shrink_to_fit();
+    Ok(encoded)
+}
+
+// Report an error of the session like Icechunk's store, which wraps it.
+fn as_store(e: SessionError) -> Error {
+    Error::Store(e.inject())
 }
