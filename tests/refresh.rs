@@ -187,6 +187,14 @@ async fn unrelated_commits_are_noops_but_external_overview_edits_trigger_rebuild
     assert_eq!(view.source, deleted);
     assert_eq!(view.values, [4.]);
 
+    // A rebuild does not read the chunks that it replaces, so they can be damaged.
+    let damaged = edit(&world, async |store| store.set(chunk, "?".into()).await).await?;
+    let read = world.read_overview_at(&damaged, "height", coarse).await;
+    assert!(matches!(read, Err(Error::Codec(_))));
+    let repaired = world.refresh_overviews("height", Mean).await?;
+    let view = world.read_overview_at(&repaired, "height", coarse).await?;
+    assert_eq!(view.values, [4.]);
+
     // Without the overview of one zone, those of the others can still be read.
     let removed = edit(&world, async |store| {
         store.delete_dir("01/height/1km").await

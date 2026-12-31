@@ -6,7 +6,8 @@ use futures_util::TryStreamExt;
 use icechunk::{Store, format::Path, repository::VersionInfo};
 
 use crate::{
-    Error, Reduction, Result, SnapshotId, View, Window, World, Zone, chunks,
+    Error, Reduction, Result, SnapshotId, View, Window, World, Zone,
+    chunks::{Groups, reduce},
     commit::{history_changed, not_found},
     index::{Changes, Coordinates, coordinates, take_native_chunks, tile},
     metadata::{self, Layer},
@@ -46,6 +47,9 @@ impl World {
     /// Reads all occupied native chunks. Each step reduces the preceding
     /// level, preserving fractional means in float32 even for integer inputs.
     /// After native edits, call [`Self::refresh_overviews`] or rebuild again.
+    ///
+    /// Requests up to 16 chunks at a time, reduces them one by one, and
+    /// compresses and uploads up to 8 finished ones beside that.
     pub async fn rebuild_overviews(&self, layer: &str, reduction: Reduction) -> Result<SnapshotId> {
         self.build_overviews(layer, reduction, false).await
     }
@@ -124,57 +128,22 @@ impl World {
                 let coarse = info
                     .prepare_overview(store, zone, parent, &source, reduction)
                     .await?;
-                let mut obsolete = if changes.is_none() {
+                let obsolete = if changes.is_none() {
                     coordinates(store, &coarse).await?
                 } else {
                     Coordinates::new()
                 };
                 // Each input chunk maps wholly into one output chunk. Combine
                 // siblings before writing so each output chunk is written once.
-                let mut groups = BTreeMap::new();
+                let mut groups = Groups::new();
                 for (r, c) in pending {
-                    groups
-                        .entry((r / factor, c / factor))
-                        .or_insert_with(Vec::new)
-                        .push(tile(zone, level, r, c)?);
+                    let group = groups.entry((r / factor, c / factor)).or_default();
+                    group.push(tile(zone, level, r, c)?);
                 }
-                pending = Coordinates::new();
-                for ((r, c), children) in groups {
-                    // Both factors divide SIDE, so each child owns a disjoint
-                    // rectangle. For a single edit, patch that rectangle directly.
-                    if changes.is_some()
-                        && let [child] = children.as_slice()
-                    {
-                        let values = chunks::read(store, &fine, *child).await?;
-                        let (part, block) = child.overview(&values, reduction)?;
-                        chunks::write(store, &coarse, part, &block).await?;
-                        pending.insert((r, c));
-                        continue;
-                    }
-                    let output = tile(zone, parent, r, c)?;
-                    let mut cells = if changes.is_some() {
-                        chunks::read(store, &coarse, output).await?
-                    } else {
-                        vec![f32::NAN; output.rows() * output.cols()]
-                    };
-                    for child in children {
-                        let values = chunks::read(store, &fine, child).await?;
-                        let (part, block) = child.overview(&values, reduction)?;
-                        for (i, row) in block.chunks_exact(part.cols()).enumerate() {
-                            let start = (part.row() - output.row() + i) * output.cols()
-                                + (part.col() - output.col());
-                            cells[start..start + part.cols()].copy_from_slice(row);
-                        }
-                    }
-                    // During refresh, propagate deletions too. chunks::write
-                    // removes a chunk once its last valid cell disappears.
-                    if changes.is_some() || cells.iter().any(|v| !v.is_nan()) {
-                        chunks::write(store, &coarse, output, &cells).await?;
-                        pending.insert((r, c));
-                        obsolete.remove(&(r, c));
-                    }
-                }
-                for (r, c) in obsolete {
+                // A refresh keeps the cells whose children did not change.
+                let (levels, keep) = ([&fine, &coarse], changes.is_some());
+                pending = reduce(store, levels, groups, reduction, keep).await?;
+                for (r, c) in obsolete.difference(&pending) {
                     count!(deletes);
                     store.delete(&format!("{}/c/{r}/{c}", coarse.key)).await?;
                 }

@@ -1,6 +1,6 @@
 //! Count rounds of storage requests with simulated latency and a paused clock.
 
-use std::{num::NonZeroU64, pin::pin, slice, sync::Arc, time::Duration};
+use std::{iter, num::NonZeroU64, pin::pin, slice, sync::Arc, time::Duration};
 
 use grid62::{
     DataType, Error, Level, MosaicGrid, OverviewStatus::Fresh, Patch, Reduction::Mean, SnapshotId,
@@ -294,6 +294,69 @@ async fn edits_and_imports_do_not_wait_for_each_chunk_in_turn() -> Result<()> {
     Ok(())
 }
 
+// Each level loads up to 16 chunks of the one below at a time, and saves up to 8.
+#[tokio::test(start_paused = true)]
+async fn overview_builds_do_not_wait_for_each_chunk_in_turn() -> Result<()> {
+    let mut costs = Vec::new();
+    for chunks in [1, 8, 40] {
+        let (backend, world) = create(SpecVersionBin::V2).await?;
+        world
+            .create_layer_with_type(LAYER, Level::M100, "1", DataType::UInt8)
+            .await?;
+        // One square kilometre in each chunk, eight chunks per row.
+        let zone = Zone::new(32)?;
+        let square = |i: usize| Window::new(zone, Level::M100, i / 8 * 1000, i % 8 * 1000, 10, 10);
+        let squares: Vec<_> = (0..chunks)
+            .map(square)
+            .collect::<std::result::Result<_, _>>()?;
+        let edit = async |value| -> Result<SnapshotId> {
+            let values = [value; 100];
+            let patch = |&window| Patch {
+                layer: LAYER,
+                window,
+                values: &values,
+            };
+            let patches: Vec<_> = squares.iter().map(patch).collect();
+            Ok(world.update(&patches).await?)
+        };
+        edit(1.).await?;
+        let meter = Arc::new(MeteringStorage::new(backend));
+        let backend: Backend = meter.clone();
+        let remote = slow(&backend).await?;
+        let mut cost = Vec::new();
+        for (call, value) in [("build", 1.), ("refresh", 2.), ("rebuild", 2.)] {
+            if call == "refresh" {
+                edit(value).await?;
+            }
+            meter.reset();
+            let start = Instant::now();
+            let id = match call {
+                "refresh" => remote.refresh_overviews(LAYER, Mean).await?,
+                _ => remote.rebuild_overviews(LAYER, Mean).await?,
+            };
+            let operations = meter.snapshot().per_op;
+            let requests: u64 = operations.values().map(|op| op.requests).sum();
+            cost.push([start.elapsed().as_secs() / ROUND.as_secs(), requests]);
+            for square in &squares {
+                let (row, col) = (square.row() / 10, square.col() / 10);
+                let cell = Window::new(zone, Level::Km1, row, col, 1, 1)?;
+                let overview = remote.read_overview_at(&id, LAYER, cell).await?;
+                assert_eq!(overview.values, [value], "{call} {square:?}");
+            }
+        }
+        costs.push(cost);
+    }
+    // There are 7 and 39 more native chunks to load, and one more of 500 m cells to save and
+    // to load for the next level. Only a refresh also loads what is stored there already.
+    let extra = |i: usize| -> Vec<_> {
+        let pairs = iter::zip(&costs[i], &costs[0]);
+        pairs.map(|(a, b)| [a[0] - b[0], a[1] - b[1]]).collect()
+    };
+    assert_eq!(extra(1), [[0, 9], [0, 10], [0, 9]]);
+    assert_eq!(extra(2), [[2, 41], [2, 42], [2, 41]]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn overlapped_edits_run_on_spawned_tasks() -> Result<()> {
     let (backend, _) = survey().await?;
@@ -321,6 +384,8 @@ async fn overlapped_edits_run_on_spawned_tasks() -> Result<()> {
     });
     let cell = Window::at_point(9.0005, 48.0005, Level::M1)?;
     assert_eq!(world.read_at(&import.await??, LAYER, cell).await?, [9.]);
+    let build = tokio::spawn(async move { world.rebuild_overviews(LAYER, Mean).await });
+    build.await??;
     Ok(())
 }
 

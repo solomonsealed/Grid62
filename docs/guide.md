@@ -65,7 +65,8 @@ Edits and imports request up to 16 stored chunks ahead of the one they change.
 They compress and upload up to 8 changed ones at a time. On top of your values,
 allow for 24 compressed chunks, for 9 decoded ones of up to 4 MB, and for 3 MB in
 each of 8 compressors. An edit of a single chunk needs one of each. If you drop
-the future before the commit, its requests and uploads stop.
+the future before the commit, its requests and uploads stop. Builds of
+[overviews](#store-coarser-views) work in the same way and need 8 MB more.
 
 ### Choose another Icechunk release
 
