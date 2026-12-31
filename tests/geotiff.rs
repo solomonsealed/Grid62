@@ -385,9 +385,10 @@ fn lzw_tiled(cols: u32, rows: u32, predictor: u16) -> Result<Cursor<Vec<u8>>> {
 #[test]
 fn lzw_tiles_decode_without_their_padding() -> Result<()> {
     const ROWS: u32 = 140;
-    for (cols, predictor) in [(300, 1), (300, 2), (100, 1), (100, 2)] {
+    for (cols, predictor) in [(300, 1), (300, 2), (100, 1), (90, 2)] {
         let file = lzw_tiled(cols, ROWS, predictor)?;
-        let mut reader = GeoTiffReader::new(file.clone(), 128 * 128)?;
+        // The smallest cache that is accepted.
+        let mut reader = GeoTiffReader::new(file.clone(), cols.min(128) as usize * 128)?;
         let mut pixels = vec![f32::NAN; (ROWS * cols) as usize];
         reader.read_window(0..ROWS, 0..cols, &mut pixels)?;
         let image = GeoTiff::read(file)?;
