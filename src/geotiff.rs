@@ -18,7 +18,10 @@ use info::{TO_FLOAT32, convert};
 use utm::Utm;
 
 use thiserror::Error;
-use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::{
+    decoder::{ChunkType, Decoder, DecodingResult, DecodingSampleType, Limits},
+    tags::Tag,
+};
 
 /// Errors raised when opening or sampling a GeoTIFF.
 #[derive(Debug, Error)]
@@ -104,7 +107,7 @@ impl GeoTiff {
         if u64::from(raster.info.shape[1]) * u64::from(raster.info.shape[0]) > 1 << 26 {
             return Err(Unsupported("expected 1 to 2²⁶ pixels"));
         }
-        let pixels = read_image(&mut tiff, raster.info.shape)?;
+        let pixels = read_image(&mut tiff, &raster)?;
         Ok(Self { raster, pixels })
     }
 
@@ -297,7 +300,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                 if self.cache.len() == self.capacity {
                     self.cache.pop_back();
                 }
-                let block = read_block(&mut self.decoder, index)?;
+                let block = read_block(&mut self.decoder, &self.raster, index)?;
                 self.cache.push_front((index, block));
             }
         }
@@ -417,6 +420,9 @@ struct Raster {
     info: GeoTiffInfo,
     bounds: [f64; 4],
     utm: Option<Utm>,
+    // Tiles or strips that a sparse file does not store. GDAL writes no block
+    // that holds only no-data or zeros if SPARSE_OK is set.
+    left_out: Vec<bool>,
 }
 
 impl Raster {
@@ -462,7 +468,21 @@ impl Raster {
                 ));
             }
         };
-        Ok(Self { info, bounds, utm })
+        let sizes = match tiff.get_chunk_type() {
+            ChunkType::Strip => Tag::StripByteCounts,
+            ChunkType::Tile => Tag::TileByteCounts,
+        };
+        let left_out: Vec<bool> = tiff
+            .get_tag_u64_vec(sizes)?
+            .into_iter()
+            .map(|size| size == 0)
+            .collect();
+        Ok(Self {
+            info,
+            bounds,
+            utm,
+            left_out,
+        })
     }
 
     fn pixel(&self, lon: f64, lat: f64) -> Result<Option<(u32, u32)>, GeoTiffError> {
@@ -545,31 +565,38 @@ fn row_bytes(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<usize, 
 // its rows. `read_chunk` skips that padding, and `read_image` skips it or reads a
 // tile into a wider image, so both read row by row. Many valid LZW streams then
 // end in "no lzw end code found": https://github.com/image-rs/image-tiff/issues/395
-fn read_block(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<Pixels, GeoTiffError> {
+fn read_block(
+    tiff: &mut Decoder<impl Read + Seek>,
+    raster: &Raster,
+    index: u32,
+) -> Result<Pixels, GeoTiffError> {
+    let (cols, rows) = tiff.chunk_data_dimensions(index);
+    if raster.left_out.get(index as usize) == Some(&true) {
+        // No padding here: the decoder's limit does not hold for its size.
+        let value = raster.info.nodata.unwrap_or(0.);
+        return Ok(Pixels::filled(raster.info.sample_type, value, rows, cols));
+    }
     let row_bytes = row_bytes(tiff, index)?;
     let mut data = DecodingResult::U8(Vec::new());
     tiff.read_chunk_to_buffer(&mut data, index, row_bytes)?;
-    let (_, rows) = tiff.chunk_data_dimensions(index);
     Pixels::new(data, tiff.chunk_dimensions().0, rows)
 }
 
 fn read_image(
     tiff: &mut Decoder<impl Read + Seek>,
-    [rows, cols]: [u32; 2],
+    raster: &Raster,
 ) -> Result<Pixels, GeoTiffError> {
+    let [rows, cols] = raster.info.shape;
     let (width, height) = tiff.chunk_dimensions();
-    let first = read_block(tiff, 0)?;
     if cols <= width && rows <= height {
-        return Ok(first);
+        return read_block(tiff, raster, 0);
     }
-    let mut image = first.blank(rows, cols);
-    image.paste(&first, 0, 0);
-    drop(first);
+    let mut image = Pixels::filled(raster.info.sample_type, 0., rows, cols);
     let blocks = (0..rows)
         .step_by(height as usize)
         .flat_map(|row| (0..cols).step_by(width as usize).map(move |col| (row, col)));
-    for (index, (row, col)) in (0..).zip(blocks).skip(1) {
-        image.paste(&read_block(tiff, index)?, row, col);
+    for (index, (row, col)) in (0..).zip(blocks) {
+        image.paste(&read_block(tiff, raster, index)?, row, col);
     }
     Ok(image)
 }
@@ -602,14 +629,14 @@ impl Pixels {
         Ok(Self { data, cols })
     }
 
-    // An empty image with samples of the same type.
-    fn blank(&self, rows: u32, cols: u32) -> Self {
+    // Integer samples take the nearest value that they can hold, as in GDAL.
+    fn filled(sample: Option<DecodingSampleType>, value: f32, rows: u32, cols: u32) -> Self {
         let len = rows as usize * cols as usize;
-        let data = match &self.data {
-            DecodingResult::F32(_) => DecodingResult::F32(vec![0.; len]),
-            DecodingResult::U8(_) => DecodingResult::U8(vec![0; len]),
-            DecodingResult::U16(_) => DecodingResult::U16(vec![0; len]),
-            _ => DecodingResult::I16(vec![0; len]),
+        let data = match sample {
+            Some(DecodingSampleType::U8) => DecodingResult::U8(vec![value as u8; len]),
+            Some(DecodingSampleType::U16) => DecodingResult::U16(vec![value as u16; len]),
+            Some(DecodingSampleType::I16) => DecodingResult::I16(vec![value as i16; len]),
+            _ => DecodingResult::F32(vec![value; len]),
         };
         Self { data, cols }
     }

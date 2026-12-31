@@ -601,6 +601,9 @@ south-up and rotated grids, other CRSs and other codecs.
 unsupported GeoTIFF: found 3 bands, expected one. To extract the first, run gdal_translate -b 1 -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif
 ```
 
+GDAL leaves empty tiles and strips out of a sparse file (`SPARSE_OK=TRUE`).
+They read as in GDAL: as no-data, or as 0 if the file declares no no-data value.
+
 The readers support uncompressed, LZW, Deflate and PackBits data. To
 repack a ZSTD TIFF with GDAL, keep its coordinates and change the codec.
 
