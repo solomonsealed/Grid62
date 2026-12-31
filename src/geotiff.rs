@@ -2,7 +2,7 @@
 
 use std::{
     collections::VecDeque,
-    io::{Read, Seek},
+    io::{ErrorKind, Read, Seek},
     ops::Range,
 };
 
@@ -19,6 +19,7 @@ use utm::Utm;
 
 use thiserror::Error;
 use tiff::{
+    TiffError, TiffResult,
     decoder::{ChunkType, Decoder, DecodingResult, DecodingSampleType, Limits},
     tags::Tag,
 };
@@ -440,6 +441,10 @@ struct Raster {
 
 impl Raster {
     fn read(tiff: &mut Decoder<impl Read + Seek>) -> Result<Self, GeoTiffError> {
+        // Before the other checks: the commands that they advise can lose the mask.
+        if has_mask(tiff)? {
+            return Err(info::reject_mask(tiff)?);
+        }
         let info = GeoTiffInfo::from_decoder(tiff)?;
         info.check()?;
         let [rows, cols] = info.shape;
@@ -545,6 +550,51 @@ impl Raster {
         let nodata = self.info.nodata.map(finite) == Some(finite(value));
         (!value.is_nan() && !nodata).then_some(value)
     }
+}
+
+// A mask is another image of the file. GDAL applies one that says it is a mask and
+// not a reduced image, and is as large as the first image. The masks of overviews
+// are reduced images. The first image can hold others, and the rest form a chain.
+fn has_mask(tiff: &mut Decoder<impl Read + Seek>) -> TiffResult<bool> {
+    const REDUCED: u32 = 1;
+    const MASK: u32 = 4;
+    // GDAL skips what is damaged behind the first image, too.
+    fn intact<T>(result: TiffResult<T>) -> TiffResult<Option<T>> {
+        match result {
+            Err(TiffError::IoError(e)) if e.kind() != ErrorKind::UnexpectedEof => {
+                Err(TiffError::IoError(e))
+            }
+            result => Ok(result.ok()),
+        }
+    }
+    let shape = tiff.dimensions()?;
+    let held = intact(tiff.find_tag(Tag::SubIfd))?.flatten();
+    let mut held = held
+        .and_then(|images| images.into_ifd_vec().ok())
+        .unwrap_or_default()
+        .into_iter();
+    let mut next = tiff.image_ifd().directory().next();
+    // A damaged file can chain its images in a circle.
+    for _ in 0..100 {
+        let one_held = held.next();
+        let Some(pointer) = one_held.or(next) else {
+            break;
+        };
+        let image = intact(tiff.read_directory(pointer))?;
+        if let Some(image) = &image {
+            let mut tags = tiff.read_directory_tags(image);
+            let mut tag = |tag| tags.find_tag_unsigned(tag).ok().flatten().unwrap_or(0);
+            if tag(Tag::NewSubfileType) & (MASK | REDUCED) == MASK
+                && (tag(Tag::ImageWidth), tag(Tag::ImageLength)) == shape
+            {
+                return Ok(true);
+            }
+        }
+        if one_held.is_none() {
+            next = image.and_then(|image| image.next());
+        }
+    }
+    Ok(false)
 }
 
 // Bounds already select the half-open image. Division can round either way

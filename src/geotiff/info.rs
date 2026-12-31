@@ -15,11 +15,14 @@ use super::{GeoTiffError, Unsupported};
 /// cannot represent could differ between the tag and the pixels.
 pub(super) const TO_FLOAT32: &str = "-r near -ot Float32 -dstnodata nan";
 
+const TILED: &str = "-co TILED=YES -co COMPRESS=DEFLATE";
+const ROUNDING: &str = "Float32 keeps about seven digits. ";
+
 /// Report a file that GDAL can convert. The advice ends with a command and
 /// its specific options.
 pub(super) fn convert(found: &str, advice: &str) -> GeoTiffError {
     GeoTiffError::NeedsConversion(format!(
-        "found {found}. {advice} -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif"
+        "found {found}. {advice} {TILED} input.tif output.tif"
     ))
 }
 
@@ -115,12 +118,7 @@ impl GeoTiffInfo {
             return Err(Unsupported("invalid extent or pixel scale"));
         }
         let sample_type = tiff.image_chunk_buffer_layout(0)?.sample_type;
-        let nodata = tiff
-            .find_tag(Tag::GdalNodata)?
-            .map(|v| v.into_string())
-            .transpose()?
-            .map(|s| parse_nodata(&s, sample_type))
-            .transpose()?;
+        let nodata = nodata(tiff, sample_type)?;
         Ok(Self {
             epsg,
             registration,
@@ -158,11 +156,7 @@ impl GeoTiffInfo {
                 Some(I8 | I16 | I32 | I64) => "signed integer",
                 _ => "floating-point",
             };
-            let rounding = if bits > 16 {
-                "Float32 keeps about seven digits. "
-            } else {
-                ""
-            };
+            let rounding = if bits > 16 { ROUNDING } else { "" };
             return Err(convert(
                 &format!("{bits}-bit {kind} samples, expected uint8, uint16, int16 or float32"),
                 &format!("{rounding}To convert them, run gdalwarp {TO_FLOAT32}"),
@@ -207,6 +201,39 @@ fn reject_matrix(matrix: &[f64]) -> GeoTiffError {
     } else {
         Unsupported("invalid ModelTransformationTag")
     }
+}
+
+/// Advise how to apply a mask inside the file. With a no-data value in the file,
+/// gdalwarp ignores the mask unless it is told to ignore that value, which then
+/// has to be declared again.
+pub(super) fn reject_mask(
+    tiff: &mut Decoder<impl Read + Seek>,
+) -> Result<GeoTiffError, GeoTiffError> {
+    use DecodingSampleType::{F32, I16, U8, U16};
+
+    let sample_type = tiff.image_chunk_buffer_layout(0)?.sample_type;
+    let rounding = match sample_type {
+        Some(U8 | U16 | I16 | F32) => "",
+        _ => ROUNDING,
+    };
+    let found = "a mask that can hide pixels, expected no-data values";
+    let warp = format!("{rounding}To write no-data in place of hidden pixels, run gdalwarp");
+    Ok(match nodata(tiff, sample_type)? {
+        None => convert(found, &format!("{warp} {TO_FLOAT32}")),
+        Some(nodata) => GeoTiffError::NeedsConversion(format!(
+            "found {found}. {warp} -srcnodata none {TO_FLOAT32} input.tif masked.tif && \
+             gdal_translate -a_nodata {nodata} {TILED} masked.tif output.tif"
+        )),
+    })
+}
+
+fn nodata(
+    tiff: &mut Decoder<impl Read + Seek>,
+    sample_type: Option<DecodingSampleType>,
+) -> Result<Option<f32>, GeoTiffError> {
+    tiff.find_tag(Tag::GdalNodata)?
+        .map(|v| parse_nodata(&v.into_string()?, sample_type))
+        .transpose()
 }
 
 fn parse_nodata(text: &str, sample_type: Option<DecodingSampleType>) -> Result<f32, GeoTiffError> {
