@@ -19,6 +19,7 @@ use utm::Utm;
 
 use thiserror::Error;
 use tiff::{
+    TiffResult,
     decoder::{ChunkType, Decoder, DecodingResult, DecodingSampleType, Limits},
     tags::Tag,
 };
@@ -429,6 +430,12 @@ impl Raster {
     fn read(tiff: &mut Decoder<impl Read + Seek>) -> Result<Self, GeoTiffError> {
         let info = GeoTiffInfo::from_decoder(tiff)?;
         info.check()?;
+        if has_mask(tiff, info.shape)? {
+            return Err(convert(
+                "a mask that can hide pixels, expected no-data values",
+                &format!("To write no-data in place of hidden pixels, run gdalwarp {TO_FLOAT32}"),
+            ));
+        }
         let [rows, cols] = info.shape;
         let [dx, _, west, _, dy, north] = info.transform;
         let east = west + f64::from(cols) * dx;
@@ -532,6 +539,30 @@ impl Raster {
         let nodata = self.info.nodata.map(finite) == Some(finite(value));
         (!value.is_nan() && !nodata).then_some(value)
     }
+}
+
+// A mask is another image of the file. GDAL applies the one that says it is a mask
+// and not a reduced image, and is as large as the first image. The masks of
+// overviews are reduced images.
+fn has_mask(tiff: &mut Decoder<impl Read + Seek>, [rows, cols]: [u32; 2]) -> TiffResult<bool> {
+    const REDUCED: u32 = 1;
+    const MASK: u32 = 4;
+    let mut next = tiff.image_ifd().directory().next();
+    // A damaged file can chain its images in a circle.
+    for _ in 0..1000 {
+        let Some(pointer) = next else { break };
+        let image = tiff.read_directory(pointer)?;
+        let mut tags = tiff.read_directory_tags(&image);
+        let mut tag = |tag| Ok(tags.find_tag_unsigned::<u32>(tag)?.unwrap_or(0));
+        let kind: TiffResult<u32> = tag(Tag::NewSubfileType);
+        if kind? & (MASK | REDUCED) == MASK
+            && [tag(Tag::ImageLength)?, tag(Tag::ImageWidth)?] == [rows, cols]
+        {
+            return Ok(true);
+        }
+        next = image.next();
+    }
+    Ok(false)
 }
 
 // Bounds already select the half-open image. Division can round either way

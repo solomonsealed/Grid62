@@ -323,13 +323,15 @@ fn land_cover(row: u32, col: u32) -> u8 {
 
 // Store blocks of 128 × 128 uint8 pixels as the tiles of an image, or as the
 // strips of one that is 128 pixels wide. A block without bytes gets offset 0 and
-// size 0, as GDAL marks those that it leaves out.
+// size 0, as GDAL marks those that it leaves out. More images can follow, each
+// with its NewSubfileType and shape.
 fn write_blocks(
     [cols, rows]: [u32; 2],
     strips: bool,
     tags: &[(Tag, u16)],
     nodata: Option<&str>,
     blocks: &[Vec<u8>],
+    more: &[(u32, [u32; 2])],
 ) -> Result<Cursor<Vec<u8>>> {
     let keys = [
         1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
@@ -374,6 +376,18 @@ fn write_blocks(
             &[0f64, 0., 0., 11.85, 60.0078125, 0.][..],
         )?;
         image.finish()?;
+        for &(kind, [cols, rows]) in more {
+            let mut image = encoder.image_directory()?;
+            let offset = u32::try_from(image.write_data(&[0u8][..])?)?;
+            image.write_tag(Tag::NewSubfileType, kind)?;
+            image.write_tag(Tag::ImageWidth, cols)?;
+            image.write_tag(Tag::ImageLength, rows)?;
+            image.write_tag(Tag::BitsPerSample, 1u16)?;
+            image.write_tag(Tag::PhotometricInterpretation, 4u16)?;
+            image.write_tag(Tag::StripOffsets, offset)?;
+            image.write_tag(Tag::StripByteCounts, 1u32)?;
+            image.finish()?;
+        }
     }
     bytes.set_position(0);
     Ok(bytes)
@@ -416,7 +430,7 @@ fn lzw_tiled(cols: u32, rows: u32, predictor: u16) -> Result<Cursor<Vec<u8>>> {
         tiles.push(packed);
     }
     let tags = [(Tag::Compression, 5), (Tag::Predictor, predictor)];
-    write_blocks([cols, rows], false, &tags, None, &tiles)
+    write_blocks([cols, rows], false, &tags, None, &tiles, &[])
 }
 
 // `tiff` 0.11 fails on many valid LZW tiles if it reads them row by row. Both
@@ -459,7 +473,7 @@ fn blocks_left_out_of_a_sparse_file_read_as_in_gdal() -> Result<()> {
             for (shape, strips) in [([300, 128], false), ([128, 300], true)] {
                 let blocks = [stored.clone(), Vec::new(), Vec::new()];
                 let tags = [(Tag::Compression, compression)];
-                let file = write_blocks(shape, strips, &tags, nodata, &blocks)?;
+                let file = write_blocks(shape, strips, &tags, nodata, &blocks, &[])?;
                 let [cols, rows] = shape;
                 let mut reader = GeoTiffReader::new(file.clone(), 128 * 128)?;
                 let mut pixels = vec![0.; (rows * cols) as usize];
@@ -478,6 +492,40 @@ fn blocks_left_out_of_a_sparse_file_read_as_in_gdal() -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+// GDAL hides pixels with a mask of the size of the image, wherever it is among the
+// images of the file. Overviews and their masks hide none.
+#[test]
+fn refuse_a_mask_inside_the_file_but_not_overviews() -> Result<()> {
+    const SHAPE: [u32; 2] = [128, 128];
+    let tile = [vec![7; 128 * 128]];
+    let tags = [(Tag::Compression, 1)];
+    let overviews = [(1, [64, 64]), (5, [64, 64]), (4, [64, 64]), (0, SHAPE)];
+    let file = write_blocks(SHAPE, false, &tags, None, &tile, &overviews)?;
+    let (lon, lat) = centre(5, 5);
+    assert_eq!(GeoTiff::read(file.clone())?.sample(lon, lat), Some(7.));
+    let mut reader = GeoTiffReader::new(file, 128 * 128)?;
+    assert_eq!(reader.sample(lon, lat)?, Some(7.));
+
+    for more in [vec![(4, SHAPE)], vec![(1, [64, 64]), (4, SHAPE)]] {
+        let file = write_blocks(SHAPE, false, &tags, None, &tile, &more)?;
+        let eager = GeoTiff::read(file.clone()).err();
+        let stream = GeoTiffReader::new(file.clone(), 128 * 128).err();
+        for error in [eager, stream] {
+            let Some(GeoTiffError::NeedsConversion(message)) = error else {
+                panic!("{error:?}");
+            };
+            assert!(message.contains("found a mask"), "{message}");
+            assert!(
+                message.contains("gdalwarp -r near -ot Float32"),
+                "{message}"
+            );
+        }
+        // The header can still be inspected.
+        assert_eq!(GeoTiffInfo::read(file)?.shape, SHAPE);
     }
     Ok(())
 }

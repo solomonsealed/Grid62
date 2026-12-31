@@ -595,7 +595,10 @@ inspection.
 If GDAL can convert a rejected file, the error says what was found and ends
 with the command. It warns you if the conversion rounds or resamples values.
 This covers extra bands, colour tables, other sample types, PixelIsPoint,
-south-up and rotated grids, other CRSs and other codecs.
+south-up and rotated grids, other CRSs and other codecs. It also covers a mask
+inside the file, which Grid62 cannot apply. Nothing reports a mask in a separate
+`.msk` file. To apply it, run `gdalwarp -r near -ot Float32 -dstnodata nan
+input.tif output.tif` before the import.
 
 ```text
 unsupported GeoTIFF: found 3 bands, expected one. To extract the first, run gdal_translate -b 1 -co TILED=YES -co COMPRESS=DEFLATE input.tif output.tif
