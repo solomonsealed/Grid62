@@ -17,12 +17,22 @@ pub(super) const TO_FLOAT32: &str = "-r near -ot Float32 -dstnodata nan";
 
 const TILED: &str = "-co TILED=YES -co COMPRESS=DEFLATE";
 const ROUNDING: &str = "Float32 keeps about seven digits. ";
+const UNHIDE: &str = "To write no-data in place of hidden pixels, run gdalwarp";
 
 /// Report a file that GDAL can convert. The advice ends with a command and
 /// its specific options.
 pub(super) fn convert(found: &str, advice: &str) -> GeoTiffError {
     GeoTiffError::NeedsConversion(format!(
         "found {found}. {advice} {TILED} input.tif output.tif"
+    ))
+}
+
+/// The same where one command cannot do it: gdal_translate goes on with its
+/// specific options from the output of the first.
+fn convert_twice(found: &str, advice: &str, options: &str) -> GeoTiffError {
+    GeoTiffError::NeedsConversion(format!(
+        "found {found}. {advice} input.tif masked.tif && \
+         gdal_translate {options} {TILED} masked.tif output.tif"
     ))
 }
 
@@ -71,6 +81,19 @@ impl GeoTiffInfo {
         }
         let bands: u16 = tiff.find_tag_unsigned(Tag::SamplesPerPixel)?.unwrap_or(1);
         if bands != 1 {
+            let extra = tiff.find_tag(Tag::ExtraSamples)?;
+            let extra = extra.map(|v| v.into_u16_vec()).transpose()?;
+            // The two kinds of alpha band. gdal_translate would drop it, and
+            // with it the knowledge of which pixels are hidden.
+            if matches!(extra.as_deref(), Some([.., 1 | 2])) {
+                let layout = tiff.image_chunk_buffer_layout(0).ok();
+                let rounding = rounding(layout.and_then(|layout| layout.sample_type));
+                return Err(convert_twice(
+                    "an alpha band that can hide pixels, expected one band",
+                    &format!("{rounding}{UNHIDE} {TO_FLOAT32}"),
+                    "-b 1",
+                ));
+            }
             return Err(convert(
                 &format!("{bands} bands, expected one"),
                 "To extract the first, run gdal_translate -b 1",
@@ -209,22 +232,26 @@ fn reject_matrix(matrix: &[f64]) -> GeoTiffError {
 pub(super) fn reject_mask(
     tiff: &mut Decoder<impl Read + Seek>,
 ) -> Result<GeoTiffError, GeoTiffError> {
+    let sample_type = tiff.image_chunk_buffer_layout(0)?.sample_type;
+    let rounding = rounding(sample_type);
+    let found = "a mask that can hide pixels, expected no-data values";
+    Ok(match nodata(tiff, sample_type)? {
+        None => convert(found, &format!("{rounding}{UNHIDE} {TO_FLOAT32}")),
+        Some(nodata) => convert_twice(
+            found,
+            &format!("{rounding}{UNHIDE} -srcnodata none {TO_FLOAT32}"),
+            &format!("-a_nodata {nodata}"),
+        ),
+    })
+}
+
+fn rounding(sample_type: Option<DecodingSampleType>) -> &'static str {
     use DecodingSampleType::{F32, I16, U8, U16};
 
-    let sample_type = tiff.image_chunk_buffer_layout(0)?.sample_type;
-    let rounding = match sample_type {
+    match sample_type {
         Some(U8 | U16 | I16 | F32) => "",
         _ => ROUNDING,
-    };
-    let found = "a mask that can hide pixels, expected no-data values";
-    let warp = format!("{rounding}To write no-data in place of hidden pixels, run gdalwarp");
-    Ok(match nodata(tiff, sample_type)? {
-        None => convert(found, &format!("{warp} {TO_FLOAT32}")),
-        Some(nodata) => GeoTiffError::NeedsConversion(format!(
-            "found {found}. {warp} -srcnodata none {TO_FLOAT32} input.tif masked.tif && \
-             gdal_translate -a_nodata {nodata} {TILED} masked.tif output.tif"
-        )),
-    })
+    }
 }
 
 fn nodata(
