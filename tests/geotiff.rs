@@ -425,9 +425,10 @@ fn lzw_tiled(cols: u32, rows: u32, predictor: u16) -> Result<Cursor<Vec<u8>>> {
 #[test]
 fn lzw_tiles_decode_without_their_padding() -> Result<()> {
     const ROWS: u32 = 140;
-    for (cols, predictor) in [(300, 1), (300, 2), (100, 1), (100, 2)] {
+    for (cols, predictor) in [(300, 1), (300, 2), (100, 1), (90, 2)] {
         let file = lzw_tiled(cols, ROWS, predictor)?;
-        let mut reader = GeoTiffReader::new(file.clone(), 128 * 128)?;
+        // The smallest cache that is accepted.
+        let mut reader = GeoTiffReader::new(file.clone(), cols.min(128) as usize * 128)?;
         let mut pixels = vec![f32::NAN; (ROWS * cols) as usize];
         reader.read_window(0..ROWS, 0..cols, &mut pixels)?;
         let image = GeoTiff::read(file)?;
@@ -438,6 +439,30 @@ fn lzw_tiles_decode_without_their_padding() -> Result<()> {
             assert_eq!(image.sample(lon, lat), Some(class));
         }
     }
+    Ok(())
+}
+
+// Some writers store 0 as the size of the only strip. GDAL reads it all the same.
+#[test]
+fn a_strip_with_an_offset_and_no_size_is_there() -> Result<()> {
+    let tags = [(Tag::Compression, 1)];
+    let file = write_blocks([128, 100], true, &tags, None, &[vec![7; 128 * 100]])?;
+    let mut bytes = file.into_inner();
+    // StripByteCounts, one LONG.
+    let entry = [23, 1, 4, 0, 1, 0, 0, 0];
+    let at = bytes.windows(8).position(|tag| tag == entry).unwrap() + 8;
+    assert_eq!(bytes[at..at + 4], 12800u32.to_le_bytes());
+    bytes[at..at + 4].fill(0);
+
+    let mut reader = GeoTiffReader::new(Cursor::new(bytes.clone()), 128 * 100)?;
+    let mut pixels = vec![0.; 128 * 100];
+    reader.read_window(0..100, 0..128, &mut pixels)?;
+    assert_eq!(pixels, [7.; 128 * 100]);
+    let (lon, lat) = centre(99, 127);
+    assert_eq!(
+        GeoTiff::read(Cursor::new(bytes))?.sample(lon, lat),
+        Some(7.)
+    );
     Ok(())
 }
 
@@ -454,6 +479,7 @@ fn blocks_left_out_of_a_sparse_file_read_as_in_gdal() -> Result<()> {
         (Some("255"), None),
         (Some("0"), None),
         (Some("-9999"), Some(0.)),
+        (Some("254.7"), Some(255.)),
     ] {
         for (compression, stored) in [(1, &height), (8, &packed)] {
             for (shape, strips) in [([300, 128], false), ([128, 300], true)] {
