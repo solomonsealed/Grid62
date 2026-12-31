@@ -16,7 +16,7 @@ use tiff::{
     decoder::DecodingSampleType,
     encoder::{
         DirectoryEncoder, TiffEncoder, TiffKindStandard, TiffValue,
-        colortype::{ColorType, Gray8, Gray64Float, GrayI8, GrayI32, RGB8},
+        colortype::{ColorType, Gray8, Gray64Float, GrayI8, GrayI32, RGB8, RGBA8},
     },
     tags::Tag,
 };
@@ -102,6 +102,14 @@ fn inputs() -> Result<Vec<Input>> {
     };
 
     let colours: Vec<u8> = codes.iter().flat_map(|&code| [code, 100, 200]).collect();
+    // The alpha band hides the sixth pixel, which holds 0.
+    let mut veiled: Vec<u8> = codes
+        .iter()
+        .flat_map(|&code| [code, 100, 200, 255])
+        .collect();
+    veiled[20..24].fill(0);
+    let mut seen = plain.values;
+    seen[5] = f32::NAN;
     // The no-data code is below the range of Float32.
     let mut heights = codes.map(|code| f64::from(code) * 100.1);
     heights[5] = f64::MIN;
@@ -119,6 +127,15 @@ fn inputs() -> Result<Vec<Input>> {
             file: encode::<RGB8>(&colours, None, |_| Ok(()))?,
             found: "3 bands",
             command: "gdal_translate -b 1 ",
+            ..plain
+        },
+        Input {
+            file: encode::<RGBA8>(&veiled, None, |tags| {
+                tags.write_tag(Tag::ExtraSamples, 2_u16)
+            })?,
+            found: "an alpha band that can hide pixels",
+            command: "gdalwarp -r near -ot Float32 -dstnodata nan input.tif masked.tif && gdal_translate -b 1 ",
+            values: seen,
             ..plain
         },
         Input {
@@ -220,7 +237,7 @@ fn errors_say_what_was_found_and_how_to_convert_it() -> Result<()> {
                 "{text}"
             );
             assert!(text.contains(&format!(" run {}", input.command)), "{text}");
-            assert!(text.ends_with(" input.tif output.tif"), "{text}");
+            assert!(text.ends_with(".tif output.tif"), "{text}");
             if text.contains("repeats or drops") || text.contains("seven digits") {
                 lossy.push(input.found);
             }
@@ -295,6 +312,9 @@ async fn convert(dir: &Path, input: &Input, command: &str) -> Result<()> {
     let output = fs::read(dir.join("output.tif"))?;
     // gdalwarp does not replace an existing file.
     fs::remove_file(dir.join("output.tif"))?;
+    if command.contains(" masked.tif") {
+        fs::remove_file(dir.join("masked.tif"))?;
+    }
 
     let mut survey = GeoTiffReader::new(Cursor::new(output), 1 << 20)?;
     let [rows, cols] = survey.shape();
@@ -346,28 +366,45 @@ async fn suggested_commands_make_each_input_importable() -> Result<()> {
         convert(&dir, &input, &advice(&input.file)?).await?;
     }
 
-    // The test encoder cannot write these two, so GDAL makes them.
+    // The test encoder cannot write these, so GDAL makes them. The masks hide the
+    // last pixel, and the no-data value the first.
     let codes: [u8; 12] = std::array::from_fn(|i| i as u8 + 1);
-    fs::write(
-        dir.join("plain.tif"),
-        encode::<Gray8>(&codes, None, |_| Ok(()))?,
-    )?;
-    for (options, found) in [
-        ("COMPRESS=ZSTD", "compression 50000"),
-        ("NBITS=4", "4-bit samples"),
+    let mut veiled: Vec<u8> = codes.iter().flat_map(|&code| [code, 0, 0, 255]).collect();
+    veiled[47] = 0;
+    for (name, file) in [
+        ("plain.tif", encode::<Gray8>(&codes, None, |_| Ok(()))?),
+        ("veiled.tif", encode::<RGBA8>(&veiled, None, |_| Ok(()))?),
+    ] {
+        fs::write(dir.join(name), file)?;
+    }
+    let mask = "-b 1 -mask 4 --config GDAL_TIFF_INTERNAL_MASK YES";
+    for (options, source, found, gaps) in [
+        ("-co COMPRESS=ZSTD", "plain", "compression 50000", &[][..]),
+        ("-co NBITS=4", "plain", "4-bit samples", &[]),
+        (mask, "veiled", "a mask that can hide pixels", &[11]),
+        (
+            &format!("{mask} -a_nodata 1"),
+            "veiled",
+            "a mask that can hide pixels",
+            &[0, 11],
+        ),
     ] {
         shell(
             &dir,
-            &format!("gdal_translate -co {options} plain.tif made.tif"),
+            &format!("gdal_translate {options} {source}.tif made.tif"),
         )?;
         let file = fs::read(dir.join("made.tif"))?;
         let error = GeoTiff::read(Cursor::new(&file)).unwrap_err().to_string();
         assert!(error.contains(found), "{error}");
+        let mut values = codes.map(f32::from);
+        for &gap in gaps {
+            values[gap] = f32::NAN;
+        }
         let input = Input {
             file,
             found: "",
             command: "",
-            values: codes.map(f32::from),
+            values,
             affine: NORTH_UP,
         };
         convert(&dir, &input, &advice(&input.file)?).await?;
