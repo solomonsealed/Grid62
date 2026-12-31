@@ -92,7 +92,9 @@ pub enum NoDataPolicy {
 #[derive(Debug)]
 pub struct GeoTiff {
     raster: Raster,
-    pixels: Pixels,
+    // The tiles or strips, row by row from the north-west corner.
+    blocks: Vec<Pixels>,
+    block_shape: [u32; 2],
 }
 
 impl GeoTiff {
@@ -104,12 +106,16 @@ impl GeoTiff {
         if u64::from(raster.info.shape[1]) * u64::from(raster.info.shape[0]) > 1 << 26 {
             return Err(Unsupported("expected 1 to 2²⁶ pixels"));
         }
-        let pixels = Pixels::new(
-            tiff.read_image()?,
-            raster.info.shape[1],
-            raster.info.shape[0],
-        )?;
-        Ok(Self { raster, pixels })
+        let [rows, cols] = raster.info.shape;
+        let (width, height) = tiff.chunk_dimensions();
+        let blocks = (0..rows.div_ceil(height) * cols.div_ceil(width))
+            .map(|index| read_block(&mut tiff, index))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            raster,
+            blocks,
+            block_shape: [height, width],
+        })
     }
 
     /// The source image header, including its native transform.
@@ -128,7 +134,10 @@ impl GeoTiff {
     /// return `None`, preserving existing values during [`crate::World::write_from`].
     pub fn sample(&self, lon: f64, lat: f64) -> Option<f32> {
         let (col, row) = self.raster.pixel(lon, lat).ok()??;
-        self.raster.valid(self.pixels.get(col, row))
+        let [height, width] = self.block_shape;
+        let across = self.raster.info.shape[1].div_ceil(width);
+        let block = &self.blocks[(row / height * across + col / width) as usize];
+        self.raster.valid(block.get(col % width, row % height))
     }
 }
 
@@ -169,6 +178,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
     ///
     /// `cache_bytes` bounds decoded source samples, including the block being
     /// loaded. It must fit the largest tile or strip in the source sample type.
+    /// An image narrower than its tiles can take more: one tile with its padding.
     /// Up to 128 blocks are retained. TIFF metadata, codec scratch space, the
     /// caller's buffers and Icechunk storage are separate. The TIFF decoder's
     /// default limits on individual blocks and tags still apply.
@@ -182,7 +192,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
             .ok_or(Unsupported("too many tiles or strips"))?;
 
         // The first block is always full-sized unless the image itself is
-        // smaller. Right and bottom edge blocks omit any padding on decode.
+        // smaller.
         let layout = decoder.image_chunk_buffer_layout(0)?;
         if cache_bytes < layout.len {
             return Err(GeoTiffError::CacheTooSmall {
@@ -190,15 +200,19 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                 available: cache_bytes,
             });
         }
+        // Blocks keep the padding of their rows on decode, which is more than
+        // the size above only if the image is narrower than its tiles.
+        let (_, rows) = decoder.chunk_data_dimensions(0);
+        let block_bytes = row_bytes(&mut decoder, 0)?.saturating_mul(rows as usize);
         let mut limits = Limits::default();
-        limits.decoding_buffer_size = limits.decoding_buffer_size.min(layout.len);
+        limits.decoding_buffer_size = limits.decoding_buffer_size.min(block_bytes);
         Ok(Self {
             decoder: decoder.with_limits(limits),
             raster,
             block_width,
             block_height,
             blocks_across,
-            capacity: (cache_bytes / layout.len).min(128),
+            capacity: (cache_bytes / block_bytes).clamp(1, 128),
             cache: VecDeque::new(),
         })
     }
@@ -296,10 +310,8 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                 if self.cache.len() == self.capacity {
                     self.cache.pop_back();
                 }
-                let data = self.decoder.read_chunk(index)?;
-                let (width, height) = self.decoder.chunk_data_dimensions(index);
-                self.cache
-                    .push_front((index, Pixels::new(data, width, height)?));
+                let block = read_block(&mut self.decoder, index)?;
+                self.cache.push_front((index, block));
             }
         }
         Ok((&self.raster, &self.cache[0].1))
@@ -534,8 +546,33 @@ fn geographic_index(value: f64, origin: f64, step: f64, count: u32, index: f64, 
     }
 }
 
+// The bytes of one row of a tile or strip, with the padding of a tile that the
+// right edge of the image cuts off.
+fn row_bytes(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<usize, GeoTiffError> {
+    let (cols, rows) = tiff.chunk_data_dimensions(index);
+    let sample = tiff.image_chunk_buffer_layout(index)?.len / (cols as usize * rows as usize);
+    Ok(tiff.chunk_dimensions().0 as usize * sample)
+}
+
+// Decode one tile or strip in a single read, and keep the padding at the end of
+// its rows. `read_chunk` skips that padding, and `read_image` skips it or reads a
+// tile into a wider image, so both read row by row. Many valid LZW streams then
+// end in "no lzw end code found": https://github.com/image-rs/image-tiff/issues/395
+fn read_block(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<Pixels, GeoTiffError> {
+    let row_bytes = row_bytes(tiff, index)?;
+    let (cols, rows) = tiff.chunk_data_dimensions(index);
+    if row_bytes.saturating_mul(rows as usize) > Limits::default().decoding_buffer_size {
+        // With its padding, the block is over the limit of the decoder.
+        return Pixels::new(tiff.read_chunk(index)?, cols, rows);
+    }
+    let mut data = DecodingResult::U8(Vec::new());
+    tiff.read_chunk_to_buffer(&mut data, index, row_bytes)?;
+    Pixels::new(data, tiff.chunk_dimensions().0, rows)
+}
+
 // Keep samples in their native representation so decoding never needs a
-// second buffer to convert integer pixels to floats.
+// second buffer to convert integer pixels to floats. Rows of a tile can be
+// longer than the image.
 #[derive(Debug)]
 struct Pixels {
     data: DecodingResult,

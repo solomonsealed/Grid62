@@ -12,7 +12,13 @@ use grid62::{
     Level::{self, M1, M25, M100},
     NoDataPolicy, Window, World, Zone, icechunk,
 };
-use tiff::{encoder::TiffEncoder, tags::Tag};
+use tiff::{
+    encoder::{
+        TiffEncoder,
+        compression::{CompressionAlgorithm, Lzw},
+    },
+    tags::Tag,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -309,6 +315,92 @@ fn tiled_at(
     }
     bytes.set_position(0);
     Ok(bytes)
+}
+
+fn land_cover(row: u32, col: u32) -> u8 {
+    ((row / 4 + col / 3) % 6) as u8
+}
+
+// Land cover in 128 × 128 tiles, each compressed with LZW. The padding of the
+// tiles holds 99, which is no class.
+fn lzw_tiled(cols: u32, rows: u32, predictor: u16) -> Result<Cursor<Vec<u8>>> {
+    let keys = [
+        1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+    ];
+    let mut bytes = Cursor::new(Vec::new());
+    {
+        let mut encoder = TiffEncoder::new(&mut bytes)?;
+        let mut tags = encoder.image_directory()?;
+        let (mut offsets, mut counts) = (Vec::new(), Vec::new());
+        for (top, left) in (0..rows)
+            .step_by(128)
+            .flat_map(|top| (0..cols).step_by(128).map(move |left| (top, left)))
+        {
+            let mut tile = Vec::new();
+            for row in top..top + 128 {
+                let mut before = 0;
+                for col in left..left + 128 {
+                    let class = if row < rows && col < cols {
+                        land_cover(row, col)
+                    } else {
+                        99
+                    };
+                    // Predictor 2 stores the difference from the pixel before.
+                    tile.push(class.wrapping_sub(before));
+                    if predictor == 2 {
+                        before = class;
+                    }
+                }
+            }
+            let mut packed = Vec::new();
+            Lzw.write_to(&mut packed, &tile)?;
+            offsets.push(u32::try_from(tags.write_data(&packed[..])?)?);
+            counts.push(u32::try_from(packed.len())?);
+        }
+        tags.write_tag(Tag::ImageWidth, cols)?;
+        tags.write_tag(Tag::ImageLength, rows)?;
+        tags.write_tag(Tag::BitsPerSample, 8u16)?;
+        tags.write_tag(Tag::PhotometricInterpretation, 1u16)?;
+        tags.write_tag(Tag::TileWidth, 128u32)?;
+        tags.write_tag(Tag::TileLength, 128u32)?;
+        tags.write_tag(Tag::TileOffsets, &offsets[..])?;
+        tags.write_tag(Tag::TileByteCounts, &counts[..])?;
+        tags.write_tag(Tag::Compression, 5u16)?;
+        tags.write_tag(Tag::Predictor, predictor)?;
+        tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
+        tags.write_tag(Tag::ModelPixelScaleTag, &[STEP, STEP, 0.][..])?;
+        tags.write_tag(
+            Tag::ModelTiepointTag,
+            &[0f64, 0., 0., 11.85, 60.0078125, 0.][..],
+        )?;
+        tags.finish()?;
+    }
+    bytes.set_position(0);
+    Ok(bytes)
+}
+
+// `tiff` 0.11 fails on many valid LZW tiles if it reads them row by row. Both
+// readers have to decode a tile in one read, whether it is cut off by the right
+// edge, goes into a wider image, or is wider than the image.
+#[test]
+fn lzw_tiles_decode_without_their_padding() -> Result<()> {
+    const ROWS: u32 = 140;
+    for (cols, predictor) in [(300, 1), (300, 2), (100, 1), (90, 2)] {
+        let file = lzw_tiled(cols, ROWS, predictor)?;
+        // The smallest cache that is accepted.
+        let mut reader = GeoTiffReader::new(file.clone(), cols.min(128) as usize * 128)?;
+        let mut pixels = vec![f32::NAN; (ROWS * cols) as usize];
+        reader.read_window(0..ROWS, 0..cols, &mut pixels)?;
+        let image = GeoTiff::read(file)?;
+        for (row, col) in (0..ROWS).flat_map(|row| (0..cols).map(move |col| (row, col))) {
+            let class = f32::from(land_cover(row, col));
+            assert_eq!(pixels[(row * cols + col) as usize], class);
+            let lon = 11.85 + (f64::from(col) + 0.5) * STEP;
+            let lat = 60.0078125 - (f64::from(row) + 0.5) * STEP;
+            assert_eq!(image.sample(lon, lat), Some(class));
+        }
+    }
+    Ok(())
 }
 
 #[test]
