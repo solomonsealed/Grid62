@@ -2,9 +2,8 @@
 
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs,
     io::{self, Cursor, Write},
-    path::Path,
 };
 
 use grid62::{Level, World, icechunk};
@@ -16,7 +15,7 @@ use crate::{
     Result,
     common::Comparison,
     compare::{Request, qgis},
-    fixture, raster, regions,
+    create, fixture, raster, regions,
 };
 
 const GRID: &str = include_str!("../demo/grid.json");
@@ -36,8 +35,8 @@ fn archive(files: BTreeMap<&str, Vec<u8>>) -> Result<Vec<u8>> {
     Ok(zip.finish()?.into_inner())
 }
 
-pub async fn run(output: &Path) -> Result<Value> {
-    if output.try_exists()? {
+pub async fn run(output: &str) -> Result<Value> {
+    if fs::exists(output)? {
         return Err("choose a new ZIP path".into());
     }
     let request: Request = serde_json::from_str(GRID)?;
@@ -91,7 +90,7 @@ pub async fn run(output: &Path) -> Result<Value> {
         ("README.txt", include_bytes!("../demo/README.txt").to_vec()),
     ]);
     let bytes = archive(files)?;
-    File::create_new(output)?.write_all(&bytes)?;
+    create(output, |file| Ok(file.write_all(&bytes)?))?;
     Ok(json!({
         "before": manifest["before"], "after": manifest["after"], "output": output,
         "bytes":bytes.len(), "sha256":format!("{:x}", Sha256::digest(&bytes))

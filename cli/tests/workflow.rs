@@ -528,6 +528,55 @@ fn geotiff_exports_match_json_on_the_same_grid() -> Result<()> {
     Ok(())
 }
 
+// A limit on the size of files makes a write fail, as a full disk does, or ends the
+// program inside it, as Ctrl-C can.
+#[cfg(unix)]
+#[test]
+fn an_unfinished_file_never_has_the_requested_name() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = Scratch::new()?;
+    export_survey(&cli, &[])?;
+    let export = |output| {
+        vec![
+            "export", "repo", "height", "11.98", "-0.018", "12.02", "0.016", "99", "99", output,
+        ]
+    };
+    let bundle = vec!["demo-bundle", "view.zip"];
+    for args in [export("view.json"), export("view.tif"), bundle] {
+        let name = args[args.len() - 1];
+        let file = cli.0.join(name);
+        let run = |setup: &str| -> Result<Output> {
+            Ok(Command::new("sh")
+                .current_dir(&cli.0)
+                .args(["-c", &format!("{setup}; exec \"$0\" \"$@\"")])
+                .arg(env!("CARGO_BIN_EXE_grid62"))
+                .args(&args)
+                .output()?)
+        };
+        let count = || -> Result<usize> { Ok(fs::read_dir(&cli.0)?.count()) };
+
+        let before = count()?;
+        let failed = run("trap '' XFSZ; ulimit -f 8")?;
+        assert!(!failed.status.success());
+        assert!(!file.exists(), "a part of {name} is left");
+        assert_eq!(count()?, before);
+        let message = String::from_utf8(failed.stderr)?;
+        assert!(message.contains(name), "{message}");
+
+        assert!(!run("ulimit -f 8")?.status.success());
+        assert!(!file.exists(), "a part of {name} is left");
+
+        // Now the same command works. The umask still decides who can read the file.
+        assert!(run("umask 027")?.status.success());
+        assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o640);
+        let bytes = fs::read(&file)?;
+        cli.failure(&args, "choose a new")?;
+        assert!(fs::read(&file)? == bytes);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs gdalinfo and gdal_translate"]
 fn gdal_reads_the_same_grid_values_and_gaps() -> Result<()> {
