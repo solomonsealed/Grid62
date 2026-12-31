@@ -9,17 +9,17 @@ use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
 
 use crate::{
-    Error, GridError, Level, Reduction, Result, SnapshotId, Zone, chunks,
+    Error, GridError, Level, Reduction, Result, SnapshotId, Zone,
+    chunks::{PointReader, Points},
     grid::{longitude_span, wrap},
     metadata::{ArrayPath, Layer},
 };
 
-// Group samples within one output tile so scratch space stays independent of image size.
-const TILE: usize = 256;
-
-type ChunkKey = (Zone, usize, usize);
-// Source row, source column and flat output index, grouped by source chunk.
-type Groups = HashMap<ChunkKey, Vec<(usize, usize, usize)>>;
+// Most output cells to address and read at a time, so that scratch space stays
+// independent of image size.
+const PART: usize = 1 << 20;
+// Decoded chunks to keep from one part for the next.
+const KEPT: usize = 16;
 
 /// Reusable coordinates for one output grid and one source resolution.
 ///
@@ -33,7 +33,7 @@ type Groups = HashMap<ChunkKey, Vec<(usize, usize, usize)>>;
 pub struct MosaicPlan {
     level: Level,
     centres: Vec<(f64, f64)>,
-    groups: Groups,
+    points: Points,
 }
 
 impl MosaicPlan {
@@ -168,8 +168,8 @@ impl MosaicGrid {
     ///
     /// Plans are limited to 65,536 cells to bound retained coordinates.
     /// For larger grids, plan [one part](Self::plan_part) at a time or pass the
-    /// grid itself to [`View::sample`](crate::View::sample). It streams the
-    /// addressing work one tile at a time.
+    /// grid itself to [`View::sample`](crate::View::sample). It addresses up to
+    /// 2²⁰ cells at a time.
     pub fn plan(&self, level: Level) -> Result<MosaicPlan> {
         let [rows, cols] = self.shape;
         self.plan_part(level, 0..rows, 0..cols)
@@ -208,14 +208,14 @@ impl MosaicGrid {
             return Err(Error::TooLarge);
         }
         let mut centres = Vec::with_capacity(count);
-        let groups = Mapping::new(self, level)?.groups(rows, cols, |_, _, centre| {
+        let points = Mapping::new(self, level)?.points(rows, cols, |_, _, centre| {
             centres.push(centre);
             centres.len() - 1
         })?;
         Ok(MosaicPlan {
             level,
             centres,
-            groups,
+            points,
         })
     }
 
@@ -293,7 +293,7 @@ pub(crate) async fn sample(
     let mut read = MosaicRead::new(store, layer, level, provenance);
     match centres.0 {
         Source::Grid(grid) => read.gather_grid(Mapping::new(grid, level)?).await?,
-        Source::Plan(plan) => read.gather(&plan.groups, plan.centres.len()).await?,
+        Source::Plan(plan) => read.gather(&plan.points, plan.centres.len()).await?,
     }
     Ok(read.output)
 }
@@ -312,7 +312,7 @@ fn check_shape([rows, cols]: [usize; 2]) -> Result<()> {
     Ok(())
 }
 
-// Share projection setup across the tiles of a normal read. A small reusable
+// Share projection setup across the parts of a normal read. A small reusable
 // plan runs this same loop once for its entire extent.
 struct Mapping<'a> {
     grid: &'a MosaicGrid,
@@ -333,33 +333,32 @@ impl<'a> Mapping<'a> {
 
     // `index` gets the row, column and centre of each cell in row-major order
     // and returns its place in the output.
-    fn groups(
+    fn points(
         &mut self,
         rows: Range<usize>,
         cols: Range<usize>,
         mut index: impl FnMut(usize, usize, (f64, f64)) -> usize,
-    ) -> Result<Groups> {
-        let mut groups = Groups::new();
+    ) -> Result<Points> {
+        let mut points = Points::with_capacity(rows.len() * cols.len());
         for row in rows {
             for col in cols.clone() {
                 let (lon, lat) = self.grid.centre(&self.geographic, row, col)?;
-                let (zone, r, c) = source_cell(
+                let cell = source_cell(
                     &self.geographic,
                     &mut self.projections,
                     self.level,
                     lon,
                     lat,
                 )?;
-                let key = (zone, r / chunks::SIDE, c / chunks::SIDE);
-                let cell = (r, c, index(row, col, (lon, lat)));
-                groups.entry(key).or_default().push(cell);
+                points.push(cell, index(row, col, (lon, lat)));
             }
         }
-        Ok(groups)
+        points.sort();
+        Ok(points)
     }
 }
 
-// Array checks and the one-chunk reader belong to this snapshot alone.
+// Array checks and the kept chunks belong to this snapshot alone.
 struct MosaicRead<'a> {
     store: &'a Store,
     layer: &'a Layer<'a>,
@@ -367,8 +366,7 @@ struct MosaicRead<'a> {
     // Every zone of an overview must record this. Native cells have none.
     provenance: Option<(&'a SnapshotId, Reduction)>,
     paths: HashMap<Zone, ArrayPath>,
-    reader: chunks::PointReader<'a>,
-    last: Option<ChunkKey>,
+    reader: PointReader<'a>,
     output: Vec<f32>,
 }
 
@@ -385,40 +383,37 @@ impl<'a> MosaicRead<'a> {
             level,
             provenance,
             paths: HashMap::new(),
-            reader: chunks::PointReader::new(store),
-            last: None,
+            reader: PointReader::new(store),
             output: Vec::new(),
         }
     }
 
     async fn gather_grid(&mut self, mut mapping: Mapping<'_>) -> Result<()> {
         let [rows, cols] = mapping.grid.shape();
-        for top in (0..rows).step_by(TILE) {
-            for left in (0..cols).step_by(TILE) {
-                let groups = mapping.groups(
-                    top..rows.min(top + TILE),
-                    left..cols.min(left + TILE),
+        // A part of a large grid has 4096 columns. It shares few chunks with the one
+        // beside it and most with the one below, which therefore comes next.
+        let width = PART / rows.min(256);
+        let height = PART / cols.min(width);
+        if rows > height {
+            self.reader.limit = KEPT;
+        }
+        for left in (0..cols).step_by(width) {
+            for top in (0..rows).step_by(height) {
+                let points = mapping.points(
+                    top..rows.min(top + height),
+                    left..cols.min(left + width),
                     |row, col, _| row * cols + col,
                 )?;
-                self.gather(&groups, rows * cols).await?;
+                self.gather(&points, rows * cols).await?;
             }
         }
         Ok(())
     }
 
     // The output holds `count` cells across all calls.
-    async fn gather(&mut self, groups: &Groups, count: usize) -> Result<()> {
-        // Visit a cached chunk first, then the rest in storage order. This
-        // borrows the groups because a plan is reused for other snapshots.
-        let last = self.last;
-        let mut order: Vec<_> = groups.iter().collect();
-        order.sort_unstable_by_key(|&(&key, _)| {
-            let (zone, row, col) = key;
-            (Some(key) != last, zone.id(), row, col)
-        });
-        self.last = order.last().map(|(key, _)| **key);
+    async fn gather(&mut self, points: &Points, count: usize) -> Result<()> {
         // Check every array before requesting any of its chunks.
-        for &(&(zone, ..), _) in &order {
+        for zone in points.zones() {
             if let Entry::Vacant(entry) = self.paths.entry(zone) {
                 if let Some(expected) = self.provenance {
                     self.layer
@@ -432,16 +427,9 @@ impl<'a> MosaicRead<'a> {
         if self.output.is_empty() {
             self.output.resize(count, f32::NAN);
         }
-        let points: Vec<_> = order
-            .into_iter()
-            .map(|(&(zone, row, col), cells)| chunks::Points {
-                array: &self.paths[&zone],
-                row,
-                col,
-                cells,
-            })
-            .collect();
-        self.reader.gather(&points, &mut self.output).await
+        self.reader
+            .gather(points, &self.paths, &mut self.output)
+            .await
     }
 }
 

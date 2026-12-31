@@ -105,12 +105,12 @@ async fn date_line_wraps_and_rows_cross_the_equator() -> Result<()> {
 }
 
 #[tokio::test]
-async fn adjacent_tiles_distinguish_zones_missing_chunks_and_snapshots() -> Result<()> {
+async fn a_seam_distinguishes_zones_missing_chunks_and_snapshots() -> Result<()> {
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
     let world = survey().await?;
-    // Two tiles on each side of 180°. Both zones use chunk (9, 0).
+    // Both zones use chunk (9, 0).
     let bounds = [179.9999, 0., -179.9999, 0.001];
     let shape = [1, 1024];
     let before = seed(&world, &[(60, 9399, 733, 0.), (1, 9399, 66, 7.)]).await?;
@@ -150,7 +150,7 @@ async fn adjacent_tiles_distinguish_zones_missing_chunks_and_snapshots() -> Resu
 }
 
 #[tokio::test]
-async fn rotated_tiles_read_different_cells_in_one_integer_chunk() -> Result<()> {
+async fn rotated_rows_read_different_cells_in_one_integer_chunk() -> Result<()> {
     let world = survey().await?;
     world
         .create_layer_with_type("cover", Km1, "1", DataType::Int16)
@@ -160,7 +160,7 @@ async fn rotated_tiles_read_different_cells_in_one_integer_chunk() -> Result<()>
         .write("cover", cells, &[0., -100., f32::NAN, 32767.])
         .await?;
 
-    // One tile per source row. Columns advance south and rows advance west.
+    // Columns advance south and rows advance west.
     let transform = [0., -1000., 502000., -1000. / 256., 0., 6250000.];
     let grid = MosaicGrid::new(32756, transform, [2, 512])?;
     let values = newest(&world).await?.sample("cover", &grid).await?;
@@ -200,17 +200,26 @@ async fn north_and_south_caps_meet_their_respective_strips() -> Result<()> {
 }
 
 #[tokio::test]
-async fn output_tiles_include_the_last_row_and_column() -> Result<()> {
+async fn a_large_output_is_read_in_parts() -> Result<()> {
     let world = survey().await?;
-    seed(&world, &[(1, 9394, 71, 7.)]).await?;
-    let image = newest(&world)
-        .await?
-        .sample(
-            "depth",
-            &MosaicGrid::geographic([-179.9501, 0.0499, -179.9499, 0.0501], [257, 259])?,
-        )
-        .await?;
-    assert_eq!(image, vec![7.; 257 * 259]);
+    seed(
+        &world,
+        &[(60, 9399, 733, 1.), (1, 9399, 66, 2.), (60, 9400, 733, 3.)],
+    )
+    .await?;
+    // More than 2²⁰ cells take four parts here. The smallest has two rows and columns.
+    let [rows, cols] = [258, 4098];
+    let grid = MosaicGrid::geographic([179.9999, -0.001, -179.9999, 0.001], [rows, cols])?;
+    let image = newest(&world).await?.sample("depth", &grid).await?;
+    assert_eq!(image.len(), rows * cols);
+    for (i, value) in image.into_iter().enumerate() {
+        match (i / cols < rows / 2, i % cols < cols / 2) {
+            (true, true) => assert_eq!(value, 1.),
+            (true, false) => assert_eq!(value, 2.),
+            (false, true) => assert_eq!(value, 3.),
+            (false, false) => assert!(value.is_nan()),
+        }
+    }
     Ok(())
 }
 
@@ -328,7 +337,7 @@ async fn zones_from_different_overview_builds_never_mix() -> Result<()> {
 
     let (world, source) = heights().await?;
     let built = world.rebuild_overviews("height", Reduction::Mean).await?;
-    // The first 300 columns lie in zone 32. The boundary is in the second tile.
+    // The first 300 columns lie in zone 32.
     let transform = |west| [0.0001, 0., west, 0., -0.01, 60.005];
     let both = MosaicGrid::new(4326, transform(11.97), [1, 400])?;
     let west = MosaicGrid::new(4326, transform(11.97), [1, 300])?;

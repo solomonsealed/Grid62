@@ -56,6 +56,11 @@ them one by one. On top of the returned values, allow for 16 compressed
 chunks and one decoded chunk of up to 4 MB. To cancel a read, drop its future.
 Its [requests stop](../examples/viewport/README.md#cancelled-reads) as well.
 
+A mosaic also holds the addresses of up to 2²⁰ cells. They take 8 MB, or up to
+70 MB if nearly every cell lies in another chunk. A mosaic with more cells is read
+in parts. It keeps up to 16 decoded chunks, because the next part needs most of
+them again.
+
 ### Choose another Icechunk release
 
 Grid62 uses Icechunk 2.6 by default. If your application needs another 2.x
@@ -355,9 +360,9 @@ let b = world.at(&after).await?.sample("elevation", &plan).await?;
 the same row-major order as both arrays. The CLI uses those coordinates
 for survey footprints and site boundaries.
 
-For larger grids, pass `&grid` to `sample`. It computes the addresses one tile at
-a time and returns all cells. To compare snapshots without holding the whole grid
-in memory, plan and read one part after the other.
+For larger grids, pass `&grid` to `sample`. It computes the addresses of 2²⁰ cells
+at a time and returns all cells. To compare snapshots without holding the whole
+grid in memory, plan and read one part after the other.
 
 ```rust
 let rows = 128..192;

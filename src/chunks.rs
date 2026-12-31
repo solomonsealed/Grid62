@@ -1,6 +1,10 @@
 //! Copy only the rows intersecting each chunk. Both buffers run north to south.
 
-use std::ops::{Deref, Range};
+use std::{
+    collections::HashMap,
+    mem,
+    ops::{Deref, Range},
+};
 
 use futures_util::{StreamExt, stream};
 use icechunk::{
@@ -9,7 +13,7 @@ use icechunk::{
     store::{KeyNotFoundError, StoreErrorKind},
 };
 
-use crate::{DataType, Error, Patch, Result, Window, metadata::ArrayPath, task::run};
+use crate::{DataType, Error, Patch, Result, Window, Zone, metadata::ArrayPath, task::run};
 
 pub(crate) const SIDE: usize = Window::CHUNK_SIDE;
 const CELLS: usize = SIDE * SIDE;
@@ -128,71 +132,134 @@ impl Chunk {
     }
 }
 
-/// Cells to copy from one chunk, as (source row, source column, output index).
-pub(crate) struct Points<'a> {
-    pub array: &'a ArrayPath,
-    pub row: usize,
-    pub col: usize,
-    pub cells: &'a [(usize, usize, usize)],
+type ChunkKey = (Zone, usize, usize);
+
+/// Single cells to copy from any number of chunks to an output.
+#[derive(Debug)]
+pub(crate) struct Points {
+    // Cell of the chunk and index in the output. Both fit, because a chunk has 10⁶ cells
+    // and an output at most 2²⁸.
+    cells: Vec<(u32, u32)>,
+    // Neighbours mostly share a chunk. Each run is a range of `cells` in the same one.
+    runs: Vec<(ChunkKey, Range<usize>)>,
 }
 
-// A mosaic visits sparse sets of cells. Keep one checked chunk in its native
-// representation for the next tile, including a missing chunk (no bytes).
+impl Points {
+    pub fn with_capacity(count: usize) -> Self {
+        Self {
+            cells: Vec::with_capacity(count),
+            runs: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, (zone, row, col): (Zone, usize, usize), index: usize) {
+        let cell = row % SIDE * SIDE + col % SIDE;
+        self.cells.push((cell as u32, index as u32));
+        let end = self.cells.len();
+        let key = (zone, row / SIDE, col / SIDE);
+        match self.runs.last_mut() {
+            Some((last, run)) if *last == key => run.end = end,
+            _ => self.runs.push((key, end - 1..end)),
+        }
+    }
+
+    /// Bring the runs into storage order, in which their chunks are requested.
+    pub fn sort(&mut self) {
+        self.runs
+            .sort_unstable_by_key(|&((zone, row, col), _)| (zone.id(), row, col));
+    }
+
+    pub fn zones(&self) -> impl Iterator<Item = Zone> {
+        self.runs.iter().map(|((zone, ..), _)| *zone)
+    }
+
+    // The runs of each chunk.
+    fn chunks(&self) -> impl Iterator<Item = Range<usize>> {
+        let mut end = 0;
+        self.runs.chunk_by(|a, b| a.0 == b.0).map(move |runs| {
+            end += runs.len();
+            end - runs.len()..end
+        })
+    }
+
+    // A missing chunk has no bytes. The output starts as NaN.
+    fn copy(
+        &self,
+        runs: Range<usize>,
+        array: &ArrayPath,
+        raw: &Option<Vec<u8>>,
+        output: &mut [f32],
+    ) {
+        let Some(raw) = raw else { return };
+        let width = array.data_type.width();
+        for (_, run) in &self.runs[runs] {
+            for &(cell, index) in &self.cells[run.clone()] {
+                let start = cell as usize * width;
+                output[index as usize] = array.data_type.decode(&raw[start..start + width]);
+            }
+        }
+    }
+}
+
+// A mosaic visits sparse sets of cells. Keep the last checked chunks in their native
+// representation for the next set, including missing ones.
 pub(crate) struct PointReader<'a> {
     store: &'a Store,
-    key: String,
-    raw: Option<Vec<u8>>,
+    kept: Vec<(ChunkKey, Option<Vec<u8>>)>,
+    /// How many decoded chunks to hold.
+    pub limit: usize,
 }
 
 impl<'a> PointReader<'a> {
     pub fn new(store: &'a Store) -> Self {
         Self {
             store,
-            key: String::new(),
-            raw: None,
+            kept: Vec::new(),
+            limit: 1,
         }
     }
 
-    // Put the kept chunk first to reuse it. The output starts as NaN, and
-    // each index belongs to exactly one group.
-    pub async fn gather(&mut self, groups: &[Points<'_>], output: &mut [f32]) -> Result<()> {
+    pub async fn gather(
+        &mut self,
+        points: &Points,
+        arrays: &HashMap<Zone, ArrayPath>,
+        output: &mut [f32],
+    ) -> Result<()> {
+        // Start with the kept chunks, and release those that these points do not need.
+        let mut kept = mem::take(&mut self.kept);
+        let mut missing = Vec::new();
+        for runs in points.chunks() {
+            let key = points.runs[runs.start].0;
+            match kept.iter().position(|chunk| chunk.0 == key) {
+                Some(n) => {
+                    let chunk = kept.swap_remove(n);
+                    points.copy(runs, &arrays[&key.0], &chunk.1, output);
+                    self.kept.push(chunk);
+                }
+                None => missing.push(runs),
+            }
+        }
+        drop(kept);
         let store = self.store;
-        let kept = self.key.clone();
-        // Stream indexes instead of borrowed groups. The compiler cannot
-        // otherwise prove that callers may spawn the resulting future.
-        let mut requests = stream::iter(0..groups.len())
-            .map(|i| {
-                let chunk = Chunk::new(groups[i].array, groups[i].row, groups[i].col);
-                let reuse = chunk.key == kept;
+        let mut requests = stream::iter(missing)
+            .map(|runs| {
+                let (zone, row, col) = points.runs[runs.start].0;
+                let chunk = Chunk::new(&arrays[&zone], row, col);
                 async move {
-                    let encoded = if reuse {
-                        None
-                    } else {
-                        Some(chunk.fetch(store).await)
-                    };
-                    (i, chunk, encoded)
+                    let encoded = chunk.fetch(store).await;
+                    (runs, chunk, encoded)
                 }
             })
             .buffered(IN_FLIGHT);
-        while let Some((i, chunk, encoded)) = requests.next().await {
-            let points = &groups[i];
-            if let Some(encoded) = encoded {
-                // Release the previous buffer before decoding its replacement.
-                self.key.clear();
-                self.raw = None;
-                self.raw = encoded?.map(|bytes| chunk.decode(&bytes)).transpose()?;
-                self.key.clone_from(&chunk.key);
+        while let Some((runs, chunk, encoded)) = requests.next().await {
+            // Release the oldest chunk before decoding its replacement.
+            if self.kept.len() == self.limit {
+                self.kept.remove(0);
             }
-            if let Some(raw) = &self.raw {
-                for &(r, c, index) in points.cells {
-                    let cell = (r - chunk.row) * SIDE + (c - chunk.col);
-                    let start = cell * chunk.cell_bytes;
-                    output[index] = points
-                        .array
-                        .data_type
-                        .decode(&raw[start..start + chunk.cell_bytes]);
-                }
-            }
+            let raw = encoded?.map(|bytes| chunk.decode(&bytes)).transpose()?;
+            let key = points.runs[runs.start].0;
+            points.copy(runs, &arrays[&key.0], &raw, output);
+            self.kept.push((key, raw));
         }
         Ok(())
     }

@@ -1,17 +1,17 @@
 //! Count rounds of storage requests with simulated latency and a paused clock.
 
-use std::{pin::pin, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, pin::pin, slice, sync::Arc, time::Duration};
 
 use grid62::{
-    DataType, Error, Level, MosaicGrid, OverviewStatus::Fresh, Reduction::Mean, SnapshotId, Window,
-    World, Zone,
+    DataType, Error, Level, MosaicGrid, OverviewStatus::Fresh, Patch, Reduction::Mean, SnapshotId,
+    Window, World, Zone,
 };
 use icechunk::{
     Repository, RepositoryConfig, Storage, Store,
     config::{ManifestConfig, ManifestPreloadConfig},
     format::format_constants::SpecVersionBin,
     new_in_memory_storage,
-    storage::{latency::LatencyStorage, metering::MeteringStorage},
+    storage::{ConcurrencySettings, Settings, latency::LatencyStorage, metering::MeteringStorage},
 };
 use tokio::{
     runtime::Handle,
@@ -41,8 +41,17 @@ async fn create(format: SpecVersionBin) -> Result<(Backend, World)> {
         max_total_refs: Some(0),
         ..Default::default()
     };
+    // Load each object with one request, as on S3.
+    let concurrency = ConcurrencySettings {
+        ideal_concurrent_request_size: NonZeroU64::new(12 << 20),
+        ..Default::default()
+    };
     let config = RepositoryConfig {
         inline_chunk_threshold_bytes: Some(0),
+        storage: Some(Settings {
+            concurrency: Some(concurrency),
+            ..Default::default()
+        }),
         manifest: Some(ManifestConfig {
             preload: Some(preload),
             ..Default::default()
@@ -136,6 +145,50 @@ async fn window_and_mosaic_requests_overlap_up_to_sixteen() -> Result<()> {
     assert_eq!(extra(1), [0; 3]);
     assert_eq!(extra(2), [1; 3]);
     assert_eq!(extra(3), [2; 3]);
+    Ok(())
+}
+
+// The pixels of 5 m cover six rows of five chunks. There are more than 2²⁰, so they are
+// read in two parts, and both need the last row of chunks. Each chunk has one value.
+#[tokio::test(start_paused = true)]
+async fn a_large_mosaic_requests_each_chunk_once() -> Result<()> {
+    let (backend, world) = create(SpecVersionBin::V2).await?;
+    world
+        .create_layer_with_type(LAYER, Level::M1, "1", DataType::UInt8)
+        .await?;
+    let codes: Vec<_> = (0..30).map(code).collect();
+    let mut patches = Vec::new();
+    for (chunk, value) in codes.iter().enumerate() {
+        let (row, col) = (ROW + chunk / 5 * 1000 + 102, COL + chunk % 5 * 1000 + 102);
+        patches.push(Patch {
+            layer: LAYER,
+            window: Window::new(Zone::new(32)?, Level::M1, row, col, 1, 1)?,
+            values: slice::from_ref(value),
+        });
+    }
+    let id = world.update(&patches).await?;
+
+    let meter = Arc::new(MeteringStorage::new(backend));
+    let backend: Backend = meter.clone();
+    let view = remote(&backend).await?.at(&id).await?;
+    let [_, _, west, _, _, north] = window(1)?.transform();
+    let grid = |shape| -> Result<MosaicGrid> {
+        Ok(MosaicGrid::new(
+            32632,
+            [5., 0., west, 0., -5., north],
+            shape,
+        )?)
+    };
+    // The first read also loads the chunk index.
+    view.sample(LAYER, &grid([1, 1])?).await?;
+    meter.reset();
+    let start = Instant::now();
+    let values = view.sample(LAYER, &grid([1060, 1000])?).await?;
+    assert_eq!(start.elapsed(), ROUND * 2);
+    let operations = meter.snapshot().per_op;
+    assert_eq!(operations.values().map(|op| op.requests).sum::<u64>(), 30);
+    let found: Vec<_> = values.into_iter().filter(|v| !v.is_nan()).collect();
+    assert_eq!(found, codes);
     Ok(())
 }
 

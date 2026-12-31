@@ -97,7 +97,7 @@ All tasks of the read end. None of its waiting requests reaches storage, and no
 other request follows. The next read returns all cells. Two things can still go
 on for a while.
 
-- A read stops only where it waits. A mosaic projects up to 65,536 centres in one
+- A read stops only where it waits. A mosaic projects up to 2²⁰ centres in one
   go before it requests their chunks. This is the longest poll of **Mosaic**,
   **Overview** and **Comparison**. Every read also decodes all arrived chunks in
   one go. This is the longest poll of **Window**.
