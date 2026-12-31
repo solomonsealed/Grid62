@@ -104,11 +104,7 @@ impl GeoTiff {
         if u64::from(raster.info.shape[1]) * u64::from(raster.info.shape[0]) > 1 << 26 {
             return Err(Unsupported("expected 1 to 2²⁶ pixels"));
         }
-        let pixels = Pixels::new(
-            tiff.read_image()?,
-            raster.info.shape[1],
-            raster.info.shape[0],
-        )?;
+        let pixels = read_image(&mut tiff, raster.info.shape)?;
         Ok(Self { raster, pixels })
     }
 
@@ -169,6 +165,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
     ///
     /// `cache_bytes` bounds decoded source samples, including the block being
     /// loaded. It must fit the largest tile or strip in the source sample type.
+    /// An image narrower than its tiles can take more: one tile with its padding.
     /// Up to 128 blocks are retained. TIFF metadata, codec scratch space, the
     /// caller's buffers and Icechunk storage are separate. The TIFF decoder's
     /// default limits on individual blocks and tags still apply.
@@ -182,7 +179,7 @@ impl<R: Read + Seek> GeoTiffReader<R> {
             .ok_or(Unsupported("too many tiles or strips"))?;
 
         // The first block is always full-sized unless the image itself is
-        // smaller. Right and bottom edge blocks omit any padding on decode.
+        // smaller.
         let layout = decoder.image_chunk_buffer_layout(0)?;
         if cache_bytes < layout.len {
             return Err(GeoTiffError::CacheTooSmall {
@@ -190,15 +187,19 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                 available: cache_bytes,
             });
         }
+        // Blocks keep the padding of their rows on decode, which is more than
+        // the size above only if the image is narrower than its tiles.
+        let (_, rows) = decoder.chunk_data_dimensions(0);
+        let block_bytes = row_bytes(&mut decoder, 0)?.saturating_mul(rows as usize);
         let mut limits = Limits::default();
-        limits.decoding_buffer_size = limits.decoding_buffer_size.min(layout.len);
+        limits.decoding_buffer_size = limits.decoding_buffer_size.min(block_bytes);
         Ok(Self {
             decoder: decoder.with_limits(limits),
             raster,
             block_width,
             block_height,
             blocks_across,
-            capacity: (cache_bytes / layout.len).min(128),
+            capacity: (cache_bytes / block_bytes).clamp(1, 128),
             cache: VecDeque::new(),
         })
     }
@@ -296,10 +297,8 @@ impl<R: Read + Seek> GeoTiffReader<R> {
                 if self.cache.len() == self.capacity {
                     self.cache.pop_back();
                 }
-                let data = self.decoder.read_chunk(index)?;
-                let (width, height) = self.decoder.chunk_data_dimensions(index);
-                self.cache
-                    .push_front((index, Pixels::new(data, width, height)?));
+                let block = read_block(&mut self.decoder, index)?;
+                self.cache.push_front((index, block));
             }
         }
         Ok((&self.raster, &self.cache[0].1))
@@ -534,8 +533,50 @@ fn geographic_index(value: f64, origin: f64, step: f64, count: u32, index: f64, 
     }
 }
 
+// The bytes of one row of a tile or strip, with the padding of a tile that the
+// right edge of the image cuts off.
+fn row_bytes(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<usize, GeoTiffError> {
+    let (cols, rows) = tiff.chunk_data_dimensions(index);
+    let sample = tiff.image_chunk_buffer_layout(index)?.len / (cols as usize * rows as usize);
+    Ok(tiff.chunk_dimensions().0 as usize * sample)
+}
+
+// Decode one tile or strip in a single read, and keep the padding at the end of
+// its rows. `read_chunk` skips that padding, and `read_image` skips it or reads a
+// tile into a wider image, so both read row by row. Many valid LZW streams then
+// end in "no lzw end code found": https://github.com/image-rs/image-tiff/issues/395
+fn read_block(tiff: &mut Decoder<impl Read + Seek>, index: u32) -> Result<Pixels, GeoTiffError> {
+    let row_bytes = row_bytes(tiff, index)?;
+    let mut data = DecodingResult::U8(Vec::new());
+    tiff.read_chunk_to_buffer(&mut data, index, row_bytes)?;
+    let (_, rows) = tiff.chunk_data_dimensions(index);
+    Pixels::new(data, tiff.chunk_dimensions().0, rows)
+}
+
+fn read_image(
+    tiff: &mut Decoder<impl Read + Seek>,
+    [rows, cols]: [u32; 2],
+) -> Result<Pixels, GeoTiffError> {
+    let (width, height) = tiff.chunk_dimensions();
+    let first = read_block(tiff, 0)?;
+    if cols <= width && rows <= height {
+        return Ok(first);
+    }
+    let mut image = first.blank(rows, cols);
+    image.paste(&first, 0, 0);
+    drop(first);
+    let blocks = (0..rows)
+        .step_by(height as usize)
+        .flat_map(|row| (0..cols).step_by(width as usize).map(move |col| (row, col)));
+    for (index, (row, col)) in (0..).zip(blocks).skip(1) {
+        image.paste(&read_block(tiff, index)?, row, col);
+    }
+    Ok(image)
+}
+
 // Keep samples in their native representation so decoding never needs a
-// second buffer to convert integer pixels to floats.
+// second buffer to convert integer pixels to floats. Rows of a tile can be
+// longer than the image.
 #[derive(Debug)]
 struct Pixels {
     data: DecodingResult,
@@ -559,6 +600,45 @@ impl Pixels {
             return Err(Unsupported("unexpected number of samples"));
         }
         Ok(Self { data, cols })
+    }
+
+    // An empty image with samples of the same type.
+    fn blank(&self, rows: u32, cols: u32) -> Self {
+        let len = rows as usize * cols as usize;
+        let data = match &self.data {
+            DecodingResult::F32(_) => DecodingResult::F32(vec![0.; len]),
+            DecodingResult::U8(_) => DecodingResult::U8(vec![0; len]),
+            DecodingResult::U16(_) => DecodingResult::U16(vec![0; len]),
+            _ => DecodingResult::I16(vec![0; len]),
+        };
+        Self { data, cols }
+    }
+
+    // Copy a block to its place in the image, without its padding.
+    fn paste(&mut self, block: &Self, row: u32, col: u32) {
+        fn copy<T: Copy>(image: &mut [T], cols: usize, col: usize, block: &[T], width: usize) {
+            let len = width.min(cols - col);
+            for (line, cells) in image.chunks_mut(cols).zip(block.chunks(width)) {
+                line[col..col + len].copy_from_slice(&cells[..len]);
+            }
+        }
+        let (cols, col, width) = (self.cols as usize, col as usize, block.cols as usize);
+        let start = row as usize * cols;
+        match (&mut self.data, &block.data) {
+            (DecodingResult::F32(a), DecodingResult::F32(b)) => {
+                copy(&mut a[start..], cols, col, b, width);
+            }
+            (DecodingResult::U8(a), DecodingResult::U8(b)) => {
+                copy(&mut a[start..], cols, col, b, width);
+            }
+            (DecodingResult::U16(a), DecodingResult::U16(b)) => {
+                copy(&mut a[start..], cols, col, b, width);
+            }
+            (DecodingResult::I16(a), DecodingResult::I16(b)) => {
+                copy(&mut a[start..], cols, col, b, width);
+            }
+            _ => unreachable!("one sample type per image"),
+        }
     }
 
     fn get(&self, col: u32, row: u32) -> f32 {
