@@ -120,6 +120,7 @@ pub(crate) async fn create_layer(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct ArrayPath {
     pub key: String,
     pub data_type: DataType,

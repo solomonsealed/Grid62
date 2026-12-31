@@ -1,6 +1,6 @@
 //! Sample a geographic source into each participating projection in one session.
 
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 use icechunk::Store;
 use proj4rs::{Proj, adaptors::transform_xy};
@@ -168,51 +168,41 @@ pub(crate) async fn stage_samples(
         let path = metadata::array_path(store, layer, w).await?;
         let zone = w.zone();
         let projected = zone.projection()?;
-        for rows in ranges(w.row(), w.rows()) {
-            for cols in ranges(w.col(), w.cols()) {
-                let tile =
-                    Window::new(zone, level, rows.start, cols.start, rows.len(), cols.len())?;
-                let [size, _, x0, _, _, y0] = tile.transform();
-                let same_zone = source.zone() == Some(zone);
-                let covered = same_zone && tile.covered()?;
-                chunks::sample(store, &path, tile, |i| {
-                    let x = x0 + (i % tile.cols()) as f64 * size + size / 2.0;
-                    let y = y0 - (i / tile.cols()) as f64 * size - size / 2.0;
-                    // The source rejects centres outside its own rectangle.
-                    if covered {
-                        return source.sample_projected(x, y);
-                    }
-                    let (lon, lat) =
-                        transform_xy(&projected, &geographic, x, y).map_err(GridError::from)?;
-                    let lon = wrap(lon.to_degrees());
-                    let lat = lat.to_degrees();
-                    if (south..=north).contains(&lat)
-                        && (lon - west).rem_euclid(360.0) <= span
-                        && zone.covers(lon, 0.0, lat, lat)
-                    {
-                        if same_zone {
-                            source.sample_projected(x, y)
-                        } else {
-                            source.sample(lon, lat)
-                        }
+        let same_zone = source.zone() == Some(zone);
+        chunks::sample(store, &path, w, |cells| {
+            let tile = cells.window;
+            let [size, _, x0, _, _, y0] = tile.transform();
+            let covered = same_zone && tile.covered()?;
+            cells.fill(|i| {
+                let x = x0 + (i % tile.cols()) as f64 * size + size / 2.0;
+                let y = y0 - (i / tile.cols()) as f64 * size - size / 2.0;
+                // The source rejects centres outside its own rectangle.
+                if covered {
+                    return source.sample_projected(x, y);
+                }
+                let (lon, lat) =
+                    transform_xy(&projected, &geographic, x, y).map_err(GridError::from)?;
+                let lon = wrap(lon.to_degrees());
+                let lat = lat.to_degrees();
+                if (south..=north).contains(&lat)
+                    && (lon - west).rem_euclid(360.0) <= span
+                    && zone.covers(lon, 0.0, lat, lat)
+                {
+                    if same_zone {
+                        source.sample_projected(x, y)
                     } else {
-                        Ok(None)
+                        source.sample(lon, lat)
                     }
-                })
-                .await?;
-            }
-        }
+                } else {
+                    Ok(None)
+                }
+            })
+        })
+        .await?;
     }
     Ok(())
 }
 
 pub(crate) fn message(layer: &str) -> String {
     format!("Sample {layer} across zones")
-}
-
-// Keep each read and write within one storage chunk.
-fn ranges(start: usize, len: usize) -> impl Iterator<Item = Range<usize>> {
-    let end = start + len;
-    (start / chunks::SIDE..end.div_ceil(chunks::SIDE))
-        .map(move |i| start.max(i * chunks::SIDE)..end.min((i + 1) * chunks::SIDE))
 }

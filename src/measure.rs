@@ -209,11 +209,9 @@ async fn operation_counts() -> TestResult<()> {
             });
         }
         let counts = write(&world, label, world.update(&patches), keys).await?;
-        if stride == 0 {
-            assert_eq!((counts.loads, counts.decodes, counts.encodes), (1, 1, 1));
-            // Root, layer and array, each checked once for the entire run.
-            assert_eq!(counts.metadata_reads, 3);
-        }
+        assert_eq!([counts.loads, counts.decodes, counts.encodes], [keys; 3]);
+        // Root, layer and array, each checked once for all patches.
+        assert_eq!(counts.metadata_reads, 3);
         for p in patches {
             assert_eq!(world.read("z", p.window).await?, [value]);
         }

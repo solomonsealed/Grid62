@@ -61,6 +61,12 @@ A mosaic also holds the addresses of up to 2²⁰ cells. They take 8 MB, or up t
 in parts. It keeps up to 16 decoded chunks, because the next part needs most of
 them again.
 
+Edits and imports request up to 16 stored chunks ahead of the one they change.
+They compress and upload up to 8 changed ones at a time. On top of your values,
+allow for 24 compressed chunks, for 9 decoded ones of up to 4 MB, and for 3 MB in
+each of 8 compressors. An edit of a single chunk needs one of each. If you drop
+the future before the commit, its requests and uploads stop.
+
 ### Choose another Icechunk release
 
 Grid62 uses Icechunk 2.6 by default. If your application needs another 2.x
@@ -122,7 +128,7 @@ commit, `World::read_in(&store, "height", window)` sees the staged heights
 while readers of `main` still see the previous survey.
 
 Save the session with `World::commit(&store, message)` after all operations
-succeed. If a write fails, earlier patches may still be staged. Drop all
+succeed. If a write fails, some patches may still be staged. Drop all
 handles to the session without committing, or call
 `store.session().write().await.discard_changes()?` to clear all pending
 changes, including your application data. For a batch of raster edits alone,
@@ -571,9 +577,9 @@ A UTM source imports fastest into its own zone, where cells find their pixels
 without projecting through longitude and latitude.
 It accepts more than 2²⁸ candidate cells, so check the extent and level
 before importing. Reads and decoding are synchronous. Budget separately for
-TIFF metadata, codec buffers, destination chunks and Icechunk session state,
-which can grow with the number of changes. All changes publish in one
-commit. A failed source read leaves the branch unchanged.
+TIFF metadata, codec buffers, the [chunks of an edit](#repositories-and-snapshots)
+and Icechunk session state, which can grow with the number of changes. All
+changes publish in one commit. A failed source read leaves the branch unchanged.
 
 For small files, `GeoTiff::read` decodes up to 2²⁶ pixels before opening a
 write session.

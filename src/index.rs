@@ -78,7 +78,7 @@ pub(crate) fn take_native_chunks(diff: &mut Diff, info: &Layer<'_>) -> Result<Ch
     for id in 1..=62 {
         let zone = Zone::new(id)?;
         let array = info.path(zone, info.native);
-        let path = array_path(&array)?;
+        let path = node_path(&array)?;
         // A replaced or relocated array can change cells without a chunk edit.
         if diff.new_arrays.contains(&path)
             || diff.deleted_arrays.contains(&path)
@@ -111,14 +111,15 @@ pub(crate) fn tile(zone: Zone, level: Level, r: usize, c: usize) -> Result<Windo
     Ok(Window::at_chunk(zone, level, [r, c])?)
 }
 
-fn array_path(array: &ArrayPath) -> Result<Path> {
+/// The path of an array in an Icechunk session.
+pub(crate) fn node_path(array: &ArrayPath) -> Result<Path> {
     Path::try_from(format!("/{}", array.key).as_str())
         .map_err(|_| Error::Incompatible(array.key.clone()))
 }
 
 // The index lives in memory for one zone and level. Pixel buffers are per chunk.
 pub(crate) async fn coordinates(store: &Store, array: &ArrayPath) -> Result<Coordinates> {
-    let path = array_path(array)?;
+    let path = node_path(array)?;
     let (session, key) = (store.session(), array.key.clone());
     run(async move {
         let session = session.read().await;

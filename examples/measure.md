@@ -132,31 +132,26 @@ global tile and 1 × 1,024 date-line strip use a 1 km layer. The refresh
 changes one of four 500 m values and checks both the new mean and the
 source snapshot. See [the workload](../src/measure.rs) for exact inputs.
 
-### Consecutive patch edits
+### Several patches in one chunk
 
-The writer groups adjacent entries in the patch slice only when every
-window fits in the same layer, zone, level and chunk. It keeps one native
-buffer (at most 4,000,000 bytes for float32), applies replacements in
-order and flushes before changing keys. A patch spanning several chunks
-runs alone. Separate calls to `World::stage` flush independently.
+An update sorts its patches by chunk. It loads each chunk once, applies all
+patches that touch it in their order, and saves it once. Patches of different
+chunks do not affect each other, so the cells are the same as after one patch
+at a time. Separate calls to `World::stage` load and save on their own.
 
 | Eight one-cell patches | Loads | Decodes | Encodes | Metadata reads | Keys |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | One populated chunk, before grouping | 8 | 8 | 8 | 17 | 1 |
-| One populated chunk, grouped | 1 | 1 | 1 | 3 | 1 |
-| Alternating between two populated chunks, grouped writer | 8 | 8 | 8 | 17 | 2 |
+| One populated chunk | 1 | 1 | 1 | 3 | 1 |
+| Alternating between two populated chunks, only neighbours grouped | 8 | 8 | 8 | 17 | 2 |
+| Alternating between two populated chunks | 2 | 2 | 2 | 3 | 2 |
 
-Three runs of the same in-memory workload on the grouped writer agreed.
-The three metadata reads cover the root, layer and array. Peak resident
-memory for the full test binary ranged from 41,288 to 41,788 KiB using
-the same unoptimized profile. Alternating edits deliberately preserve
-input order and keep no second pending buffer.
+The three metadata reads cover the root, layer and array.
 
 ### Equal values
 
-A run of patches that changes no value loads its chunk and stops. It encodes
-nothing and leaves no key in the history. An update made only of such runs
-returns the current snapshot.
+A chunk in which no patch changes a value is loaded, but not saved. It leaves no
+key in the history. An update that changes no chunk returns the current snapshot.
 
 | Store zero over a stored zero | Loads | Decodes | Encodes | Keys |
 | --- | ---: | ---: | ---: | ---: |
@@ -171,6 +166,15 @@ Operation counts leave out waiting. Window reads, mosaics and tiles keep up
 to 16 chunk requests in flight and decode one chunk at a time. Reading 16
 chunks waits for storage as often as reading one. A 17th chunk adds one
 round of requests and a 40-chunk read adds two.
+
+Edits and imports load up to 16 chunks at a time as well, and save up to 8.
+These are the rounds of a whole call with its commit.
+
+| Changed chunks | None stored before | All stored before |
+| ---: | ---: | ---: |
+| 1 to 8 | 10 | 12 |
+| 9 | 11 | 13 |
+| 32 | 13 | 15 |
 
 ```sh
 cargo test --locked --test latency
