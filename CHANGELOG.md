@@ -1,5 +1,73 @@
 # Grid62 release notes
 
+## 0.2.2
+
+Code written for 0.2 needs no changes. The storage format is the same, so all
+0.2 versions can use one repository. A project that depends on `grid62 = "0.2"`
+gets this release with `cargo update grid62`.
+
+### Check layers that came from these files
+
+Earlier versions imported two kinds of GeoTIFF without an error, and stored
+wrong heights. If a layer may come from such a file, import the file again.
+
+- **Sparse files without compression** (`SPARSE_OK=TRUE` in GDAL). Tiles and
+  strips that the file leaves out were filled with bytes of its header. They now
+  hold the declared no-data value, or 0 if there is none, as in GDAL.
+- **Files with a mask inside.** The pixels that the mask hides were imported as
+  measurements, usually as 0. Such a file is now refused, with the GDAL commands
+  that apply the mask. For a file with an alpha band, the command that the error
+  advised dropped the band, with the same result. It now advises commands that
+  keep what the band says.
+
+### New in the library
+
+- `World::write_raster` and `Import::write_raster` import a decoded `GeoTiff`. A
+  raster of a million pixels takes about a tenth of the time that `write_from`
+  with `GeoTiff::sample` takes. The guide
+  [shows the call](https://github.com/solomonsealed/Grid62/blob/v0.2.2/docs/guide.md#import-a-geotiff).
+
+### Faster
+
+- Edits, imports and overview builds load and save several chunks at a time. On
+  object storage, an edit of 32 stored chunks takes 15 rounds of requests instead
+  of 74, and a rebuild of the overviews above 40 chunks takes 16 instead of 58.
+- A large mosaic requests its chunks together, and nearly all of them once. One of
+  2,048 × 2,048 cells takes 9 requests in 3 rounds instead of 44 in 34.
+- Mosaics and GeoTIFF imports project only some of their cells and find the others
+  along straight lines, in the same places. A mosaic of 1,024 × 1,024 cells in
+  memory takes 0.04 s instead of 0.6 s.
+- `GeoTiffReader` uses its whole `cache_bytes`. It stopped at 128 tiles or strips
+  before, and decoded the strips of a wide file many times.
+
+### Command line tool
+
+- `compare` and `history read` on S3 download each chunk once and send their
+  requests together. With 40 ms for each answer, a history of 12 publications
+  takes 1.0 s instead of 4.2 s, and a comparison of 512 × 512 cells across four
+  chunks 1.3 s instead of 2.2 s.
+- `import` without `--stream` uses `write_raster`.
+- `export` and `demo-bundle` give a file its name once it is complete.
+- Errors of `compare`, `history`, `export` and `import` name the file or the
+  argument.
+
+### Fixes
+
+- GeoTIFFs as GDAL writes them with LZW in tiles no longer fail with "no lzw end
+  code found".
+- `World::rebuild_overviews` no longer fails if an overview chunk that it
+  replaces is damaged.
+
+### Check when you upgrade
+
+- An edit of many chunks needs up to about 160 MB besides its values. A mosaic of
+  more than 1,048,576 cells keeps up to 64 MB of chunks while it is read. The
+  command line tool keeps up to 64 MiB of chunks from S3.
+- If you gave `GeoTiffReader` a large `cache_bytes`, it can now use all of it. For
+  a file with strips, which is GDAL's default, allow for all rows that 1,000 cells
+  cover. The guide
+  [says how much that is](https://github.com/solomonsealed/Grid62/blob/v0.2.2/docs/guide.md#import-a-geotiff).
+
 ## 0.2.1
 
 Code written for 0.2.0 needs no changes. The storage format is the same, so both
