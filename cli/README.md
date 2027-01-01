@@ -126,7 +126,8 @@ Use UTF-8 arguments. [Several programs can save at once](../docs/guide.md#save-f
 Use the [supported GeoTIFF subset](../docs/guide.md#import-a-geotiff) in the
 layer's units. By default the first image is decoded into memory, up to
 2²⁶ source pixels. Add `--stream BYTES` to bound decoded source blocks.
-The budget must hold at least one full tile or strip. Decoder scratch
+The budget must hold at least one full tile or strip. For a file with strips,
+make it large enough for all rows that 1,000 cells cover. Decoder scratch
 space, metadata, output chunks and repository buffers are separate.
 
 ```sh
