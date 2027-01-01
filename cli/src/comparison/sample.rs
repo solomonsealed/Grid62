@@ -4,7 +4,7 @@ use grid62::{Level, MosaicGrid, MosaicPlan, SnapshotId, View, World};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Cells to read at a time. Tiles that share a chunk each request it, so use
+/// Cells to read at a time. Tiles that share a chunk each decode it, so use
 /// the largest that one plan can hold. Only tests need smaller ones.
 pub const TILE_CELLS: usize = MosaicPlan::MAX_CELLS;
 

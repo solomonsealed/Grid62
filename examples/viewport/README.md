@@ -13,7 +13,8 @@ cargo run --release --locked --example viewport
 
 For a larger view, add the number of cells per side, for example `-- 512`.
 `grid62 compare` takes no more cells than that and reads them in tiles of 65,536.
-Tiles that share a chunk request it again.
+Tiles that share a chunk request it again, unless Icechunk's chunk cache is on,
+as it is when the CLI reads from S3.
 
 ## Reference run
 
