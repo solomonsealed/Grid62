@@ -594,11 +594,19 @@ impl Window {
     pub(crate) fn within(self, chunk: [usize; 2]) -> Self {
         let part = self.part(chunk);
         let [top, left] = part.offset;
+        self.block(
+            &(top..top + part.rows.len()),
+            &(left..left + part.cols.len()),
+        )
+    }
+
+    // Some rows and columns of this window, counted from its corner.
+    pub(crate) fn block(self, rows: &Range<usize>, cols: &Range<usize>) -> Self {
         Self {
-            row: self.row + top,
-            col: self.col + left,
-            rows: part.rows.len(),
-            cols: part.cols.len(),
+            row: self.row + rows.start,
+            col: self.col + cols.start,
+            rows: rows.len(),
+            cols: cols.len(),
             ..self
         }
     }

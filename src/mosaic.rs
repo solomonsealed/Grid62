@@ -1,7 +1,6 @@
 //! Sample a geographic or projected output grid across zone boundaries.
 
 use std::{
-    array,
     collections::{HashMap, hash_map::Entry},
     ops::Range,
 };
@@ -13,6 +12,7 @@ use crate::{
     Error, GridError, Level, Reduction, Result, SnapshotId, Zone,
     chunks::{PointReader, Points},
     grid::{longitude_span, wrap},
+    lines::{Blocks, Lines, corners},
     metadata::{ArrayPath, Layer},
 };
 
@@ -21,8 +21,6 @@ use crate::{
 const PART: usize = 1 << 20;
 // Decoded chunks to keep from one part for the next.
 const KEPT: usize = 16;
-// Fewer output cells than this are projected one by one.
-const BLOCK: usize = 256;
 
 /// Reusable coordinates for one output grid and one source resolution.
 ///
@@ -350,9 +348,6 @@ impl<'a> Mapping<'a> {
 
     // Find the source cells of some rows and columns. `index` returns the place of each
     // in the output.
-    //
-    // Projections are smooth, so straight lines through a small block of the output tell
-    // most of its source cells. Only centres close to the edge of a cell are projected.
     fn points(
         &mut self,
         rows: Range<usize>,
@@ -360,28 +355,19 @@ impl<'a> Mapping<'a> {
         index: impl Fn(usize, usize) -> usize,
     ) -> Result<Points> {
         let mut points = Points::with_capacity(rows.len() * cols.len());
-        let mut blocks = vec![(rows, cols)];
-        while let Some((rows, cols)) = blocks.pop() {
-            let lines = self.lines(&rows, &cols);
-            // Halve a block if its lines leave more than about 64 centres. Any of the four
-            // edges of a cell can be too close.
-            let cells = rows.len() * cols.len();
-            let share = lines.as_ref().map_or(1., |lines| 4. * lines.margin);
-            if cells >= 2 * BLOCK && share * cells as f64 > 64. {
-                if rows.len() > cols.len() {
-                    blocks.extend(halves(rows).map(|rows| (rows, cols.clone())));
-                } else {
-                    blocks.extend(halves(cols).map(|cols| (rows.clone(), cols)));
-                }
-                continue;
-            }
+        let mut blocks = Blocks::new(rows, cols);
+        while let Some((rows, cols, lines)) = blocks.next(
+            |rows, cols| self.lines(rows, cols),
+            |(_, lines)| lines.margin,
+        ) {
             let [down, right] = [&rows, &cols].map(|range| 1. / (range.len() - 1).max(1) as f64);
             for (i, row) in rows.enumerate() {
                 for (j, col) in cols.clone().enumerate() {
                     let index = index(row, col);
-                    let cell = lines
-                        .as_ref()
-                        .and_then(|lines| lines.cell(i as f64 * down, j as f64 * right));
+                    let cell = lines.as_ref().and_then(|(zone, lines)| {
+                        let [r, c] = lines.cell(lines.place(i as f64 * down, j as f64 * right))?;
+                        Some((*zone, r as usize, c as usize))
+                    });
                     let cell = match cell {
                         Some(cell) => cell,
                         None => self.project(row, col, index)?,
@@ -404,14 +390,10 @@ impl<'a> Mapping<'a> {
         Ok(source_cell(&self.geographic, projections, level, lon, lat)?)
     }
 
-    // None if the block is too small, if it could reach into another zone or if a
-    // projection fails.
-    fn lines(&mut self, rows: &Range<usize>, cols: &Range<usize>) -> Option<Lines> {
-        if rows.len() * cols.len() < BLOCK {
-            return None;
-        }
+    // None if the block could reach into another zone or if a projection fails.
+    fn lines(&mut self, rows: &Range<usize>, cols: &Range<usize>) -> Option<(Zone, Lines)> {
         let mut zone = None;
-        let mut exact = |v: f64, u: f64| {
+        let (corners, off) = corners(|v, u| {
             let row = rows.start as f64 + 0.5 + v * (rows.len() - 1) as f64;
             let col = cols.start as f64 + 0.5 + u * (cols.len() - 1) as f64;
             let (lon, lat) = self.grid.place(&self.geographic, row, col).ok()?;
@@ -422,24 +404,7 @@ impl<'a> Mapping<'a> {
             let (level, projections) = (self.level, &mut self.projections);
             let (r, c) = position(&self.geographic, projections, level, here, lon, lat).ok()?;
             Some([lon, lat, r, c])
-        };
-        let corners = [
-            [exact(0., 0.)?, exact(0., 1.)?],
-            [exact(1., 0.)?, exact(1., 1.)?],
-        ];
-        // Compare the lines with the projections here. A quadratic function shows 3/4 of
-        // its largest distance from a line, so allow twice as much. A cubic one can have
-        // no distance in the middle.
-        const PLACES: [f64; 4] = [0., 0.25, 0.75, 1.];
-        let mut off = [1e-9_f64; 4];
-        for v in PLACES {
-            for u in PLACES {
-                let (place, line) = (exact(v, u)?, between(&corners, v, u));
-                for n in 0..4 {
-                    off[n] = off[n].max(2. * (line[n] - place[n]).abs());
-                }
-            }
-        }
+        })?;
         // Every zone is a box in degrees, so the corners decide for the whole block.
         let zone = zone?;
         for [lon, lat, ..] in corners.as_flattened() {
@@ -450,49 +415,14 @@ impl<'a> Mapping<'a> {
                 }
             }
         }
-        Some(Lines {
-            zone,
+        let lines = Lines {
             corners: corners.map(|line| line.map(|[_, _, r, c]| [r, c])),
             // Rounding, and iterations that stop early, move a centre by less than 10 µm.
             // That is 1e-4 of the finest cell.
             margin: off[2].max(off[3]) + 1e-4,
-        })
+        };
+        Some((zone, lines))
     }
-}
-
-// The first half comes last, on top of the blocks that are left.
-fn halves(range: Range<usize>) -> [Range<usize>; 2] {
-    let middle = range.start + range.len() / 2;
-    [middle..range.end, range.start..middle]
-}
-
-// Source coordinates of a block of output cells, on straight lines between its corners.
-struct Lines {
-    zone: Zone,
-    // Source row and column at the first and last centre of the first and last row.
-    corners: [[[f64; 2]; 2]; 2],
-    // How far the lines can be off, in source cells.
-    margin: f64,
-}
-
-impl Lines {
-    // The source cell at a place between the first centre (0, 0) and the last (1, 1).
-    // None if the edge of a cell is too close to tell.
-    fn cell(&self, v: f64, u: f64) -> Option<(Zone, usize, usize)> {
-        let place = between(&self.corners, v, u);
-        let [r, c] = place.map(|x| x as u32);
-        let clear = |x: f64, cell: u32| (x - f64::from(cell) - 0.5).abs() < 0.5 - self.margin;
-        (clear(place[0], r) && clear(place[1], c)).then_some((self.zone, r as usize, c as usize))
-    }
-}
-
-// Go down both sides of a block, and then from one side to the other.
-fn between<const N: usize>([first, last]: &[[[f64; N]; 2]; 2], v: f64, u: f64) -> [f64; N] {
-    array::from_fn(|n| {
-        let west = first[0][n] + (last[0][n] - first[0][n]) * v;
-        let east = first[1][n] + (last[1][n] - first[1][n]) * v;
-        west + (east - west) * u
-    })
 }
 
 // Array checks and the kept chunks belong to this snapshot alone.
@@ -640,7 +570,7 @@ mod tests {
         let index = |row, col| row * cols + col;
         let found = mapping.points(0..rows, 0..cols, index).unwrap().list();
         // A single row is too short for lines.
-        assert!(cols < BLOCK);
+        assert!(cols < 256);
         let expected = (0..rows)
             .flat_map(|row| mapping.points(row..row + 1, 0..cols, index).unwrap().list())
             .collect::<Vec<_>>();
