@@ -565,10 +565,13 @@ polygon. Use `Clear` only if you intend to erase old values in that padding
 too. For a separate observed-area mask, use `write_from` with a callback
 that returns `None` outside the mask.
 
-The cache must fit one full tile or strip at the native sample width. It
-retains up to 128 blocks, evicting before each decode when full. Large
-single-strip files may need retiling. The TIFF decoder's own tag and block
-limits also apply. For a source pixel window, use
+The cache must fit one full tile or strip at the native sample width. When it is
+full, a block that was not used lately makes room before the next one is decoded.
+For a file with strips, which is GDAL's default, allow for all rows that 1,000
+cells cover. Otherwise each strip is decoded again for every 1,000 cells across
+the raster. If pixels and cells have the same size, that is 48 MB for 12,000
+Float32 columns. Files with a single large strip may need retiling. The TIFF
+decoder's own tag and block limits also apply. For a source pixel window, use
 `dem.read_window(rows, cols, &mut pixels)` with zero-based, end-exclusive
 ranges and a row-major `f32` slice.
 

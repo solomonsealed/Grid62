@@ -4,7 +4,10 @@
 #[path = "support/geotiff.rs"]
 mod geotiff;
 
-use std::io::Cursor;
+use std::{
+    cell::Cell,
+    io::{self, Cursor, Read, Seek, SeekFrom},
+};
 
 use geotiff::{STEP, fixture};
 use grid62::{
@@ -629,30 +632,28 @@ fn geographic_extents_may_pass_the_map_edges_by_rounding_alone() -> Result<()> {
     Ok(())
 }
 
+// Count the bytes that a reader takes from a file.
+struct Counted<'a> {
+    file: Cursor<Vec<u8>>,
+    bytes: &'a Cell<usize>,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.bytes.set(self.bytes.get() + n);
+        Ok(n)
+    }
+}
+
+impl Seek for Counted<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
 #[test]
 fn one_tile_cache_reads_each_intersecting_tile_once() -> Result<()> {
-    use std::{
-        cell::Cell,
-        io::{self, Read, Seek, SeekFrom},
-    };
-
-    struct Counted<'a> {
-        file: Cursor<Vec<u8>>,
-        bytes: &'a Cell<usize>,
-    }
-    impl Read for Counted<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let n = self.file.read(buf)?;
-            self.bytes.set(self.bytes.get() + n);
-            Ok(n)
-        }
-    }
-    impl Seek for Counted<'_> {
-        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-            self.file.seek(pos)
-        }
-    }
-
     let bytes = Cell::new(0);
     let file = Counted {
         file: tiled(256, 128, STEP, false)?,
@@ -678,6 +679,92 @@ fn one_tile_cache_reads_each_intersecting_tile_once() -> Result<()> {
     reader.read_window(126..128, 254..256, &mut crop)?;
     assert_eq!(crop, [252., 253., 253., 254.]);
     assert_eq!(bytes.get(), 2 * tile_bytes);
+    Ok(())
+}
+
+// One row in each strip, as GDAL writes a row of more than 4 kB by default.
+fn striped(cols: u32, rows: u32) -> Result<Cursor<Vec<u8>>> {
+    let mut file = Cursor::new(Vec::new());
+    {
+        let mut encoder = TiffEncoder::new(&mut file)?;
+        let mut image = encoder.new_image::<tiff::encoder::colortype::Gray8>(cols, rows)?;
+        image.rows_per_strip(1)?;
+        let tags = image.encoder();
+        tags.write_tag(Tag::GeoKeyDirectoryTag, &projected_keys(32632)[..])?;
+        tags.write_tag(Tag::ModelPixelScaleTag, &[1_f64, 1., 0.][..])?;
+        let corner = [0_f64, 0., 0., 500_000., 5_299_500., 0.];
+        tags.write_tag(Tag::ModelTiepointTag, &corner[..])?;
+        let pixels: Vec<u8> = (0..cols * rows).map(|i| (i % 251) as u8).collect();
+        image.write_data(&pixels)?;
+    }
+    file.set_position(0);
+    Ok(file)
+}
+
+#[tokio::test]
+async fn an_import_reads_each_strip_once_if_the_cache_holds_a_chunk_of_rows() -> Result<()> {
+    let (cols, rows) = (2500, 300);
+    let image = (cols * rows) as usize;
+    for (budget, times) in [(image, 1), (image / 2, 3)] {
+        let storage = icechunk::new_in_memory_storage().await?;
+        let repo = icechunk::Repository::create(storage).execute().await?;
+        let world = World::create(repo).await?;
+        world
+            .create_layer_with_type("cover", M1, "1", grid62::DataType::UInt8)
+            .await?;
+        let bytes = Cell::new(0);
+        let file = striped(cols, rows)?;
+        let file = Counted {
+            file,
+            bytes: &bytes,
+        };
+        let mut reader = GeoTiffReader::new(file, budget)?;
+        bytes.set(0);
+        // The raster covers three chunks side by side.
+        world.write_geotiff("cover", M1, &mut reader).await?;
+        assert_eq!(bytes.get(), times * image, "budget {budget}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_cache_keeps_as_many_strips_as_the_budget_holds() -> Result<()> {
+    let (cols, rows) = (300, 40);
+    for kept in [1, 2, 7] {
+        let bytes = Cell::new(0);
+        let file = striped(cols, rows)?;
+        let file = Counted {
+            file,
+            bytes: &bytes,
+        };
+        let mut reader = GeoTiffReader::new(file, kept as usize * 300 + 299)?;
+        // Jump around the file, now and then back to a strip that may still be there.
+        let mut n = 1_u32;
+        let mut pixel = [0.];
+        for _ in 0..3000 {
+            n = n.wrapping_mul(2_654_435_761).wrapping_add(12_345);
+            let (row, col) = (
+                (n >> 16) % if n >> 31 == 0 { 9 } else { rows },
+                (n >> 8) % cols,
+            );
+            reader.read_window(row..row + 1, col..col + 1, &mut pixel)?;
+            assert_eq!(pixel[0], ((row * cols + col) % 251) as f32);
+        }
+        // What fits is not read again, and one strip more does not fit.
+        let mut pixels = vec![0.; (cols * (kept + 1)) as usize];
+        let (fits, all) = ((cols * kept) as usize, pixels.len());
+        reader.read_window(20..20 + kept, 0..cols, &mut pixels[..fits])?;
+        bytes.set(0);
+        reader.read_window(20..20 + kept, 0..cols, &mut pixels[..fits])?;
+        assert_eq!(bytes.get(), 0);
+        reader.read_window(20..21 + kept, 0..cols, &mut pixels)?;
+        reader.read_window(20..21 + kept, 0..cols, &mut pixels)?;
+        assert!(
+            bytes.get() > 300 && bytes.get() <= 2 * all,
+            "{}",
+            bytes.get()
+        );
+    }
     Ok(())
 }
 

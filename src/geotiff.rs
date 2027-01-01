@@ -1,8 +1,8 @@
 //! Read a north-up WGS 84 raster for use with the geographic writer.
 
 use std::{
-    collections::VecDeque,
     io::{ErrorKind, Read, Seek},
+    mem,
     ops::Range,
 };
 
@@ -168,7 +168,17 @@ pub struct GeoTiffReader<R: Read + Seek> {
     block_height: u32,
     blocks_across: u32,
     capacity: usize,
-    cache: VecDeque<(u32, Pixels)>,
+    cache: Vec<Block>,
+    // Where each tile or strip of the file is in the cache.
+    places: Vec<Option<u32>>,
+    // The block that had to go last, or the one that took its place.
+    hand: usize,
+}
+
+struct Block {
+    index: u32,
+    used: bool,
+    pixels: Pixels,
 }
 
 // Pair each intersecting block's origin with the requested part of that block.
@@ -186,15 +196,19 @@ impl<R: Read + Seek> GeoTiffReader<R> {
     /// `cache_bytes` bounds decoded source samples, including the block being
     /// loaded. It must fit the largest tile or strip in the source sample type.
     /// An image narrower than its tiles can take more: one tile with its padding.
-    /// Up to 128 blocks are retained. TIFF metadata, codec scratch space, the
-    /// caller's buffers and Icechunk storage are separate. The TIFF decoder's
-    /// default limits on individual blocks and tags still apply.
+    /// TIFF metadata, codec scratch space, the caller's buffers and Icechunk
+    /// storage are separate. The TIFF decoder's default limits on individual
+    /// blocks and tags still apply.
+    ///
+    /// An import visits one square of 1,000 × 1,000 cells after the other. For a
+    /// file with strips, allow for all rows that such a square covers. Otherwise
+    /// each strip is decoded again for every square across the raster.
     pub fn new(reader: R, cache_bytes: usize) -> Result<Self, GeoTiffError> {
         let mut decoder = Decoder::new(reader)?;
         let raster = Raster::read(&mut decoder)?;
         let (block_width, block_height) = decoder.chunk_dimensions();
         let blocks_across = raster.info.shape[1].div_ceil(block_width);
-        blocks_across
+        let count = blocks_across
             .checked_mul(raster.info.shape[0].div_ceil(block_height))
             .ok_or(Unsupported("too many tiles or strips"))?;
 
@@ -219,8 +233,11 @@ impl<R: Read + Seek> GeoTiffReader<R> {
             block_width,
             block_height,
             blocks_across,
-            capacity: (cache_bytes / block_bytes).clamp(1, 128),
-            cache: VecDeque::new(),
+            // Keeping a tiny block takes more memory than its samples.
+            capacity: (cache_bytes / block_bytes.max(256)).max(1),
+            cache: Vec::new(),
+            places: vec![None; count as usize],
+            hand: 0,
         })
     }
 
@@ -306,22 +323,44 @@ impl<R: Read + Seek> GeoTiffReader<R> {
     // Both sampling paths need the raster's no-data value and the block's pixels.
     fn block(&mut self, col: u32, row: u32) -> Result<(&Raster, &Pixels), GeoTiffError> {
         let index = row / self.block_height * self.blocks_across + col / self.block_width;
-        match self.cache.iter().position(|&(id, _)| id == index) {
-            Some(0) => {}
-            Some(i) => {
-                let block = self.cache.remove(i).unwrap();
-                self.cache.push_front(block);
-            }
-            None => {
-                // Evict before decoding so even a single-block budget is respected.
-                if self.cache.len() == self.capacity {
-                    self.cache.pop_back();
-                }
-                let block = read_block(&mut self.decoder, &self.raster, index)?;
-                self.cache.push_front((index, block));
+        let place = match self.places[index as usize] {
+            Some(place) => place as usize,
+            None => self.load(index)?,
+        };
+        let block = &mut self.cache[place];
+        block.used = true;
+        Ok((&self.raster, &block.pixels))
+    }
+
+    fn load(&mut self, index: u32) -> Result<usize, GeoTiffError> {
+        // Evict before decoding so even a single-block budget is respected.
+        if self.cache.len() == self.capacity {
+            self.evict();
+        }
+        let pixels = read_block(&mut self.decoder, &self.raster, index)?;
+        let place = self.cache.len();
+        self.places[index as usize] = Some(place as u32);
+        self.cache.push(Block {
+            index,
+            used: true,
+            pixels,
+        });
+        Ok(place)
+    }
+
+    // Go around the cache to the next block that was not used since the last round.
+    fn evict(&mut self) {
+        loop {
+            self.hand = (self.hand + 1) % self.cache.len();
+            if !mem::take(&mut self.cache[self.hand].used) {
+                break;
             }
         }
-        Ok((&self.raster, &self.cache[0].1))
+        let old = self.cache.swap_remove(self.hand);
+        self.places[old.index as usize] = None;
+        if let Some(moved) = self.cache.get(self.hand) {
+            self.places[moved.index as usize] = Some(self.hand as u32);
+        }
     }
 }
 
