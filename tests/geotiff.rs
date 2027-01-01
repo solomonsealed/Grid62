@@ -913,8 +913,9 @@ fn numbered(
     Ok(file)
 }
 
-// A reader skips the projections for cells in its own zone, and for most others. The
-// geographic writer still projects every cell, so both must select the same pixels.
+// Both kinds of GeoTIFF import skip the projections for cells in the source's own zone,
+// and for most others. The geographic writer still projects every cell, so all of them
+// must select the same pixels.
 async fn compare_with_geographic_sampling(
     epsg: u16,
     origin: [f64; 3],
@@ -938,28 +939,35 @@ async fn compare_with_geographic_sampling(
     };
     let bounds = source.bounds();
     let mut results = Vec::new();
-    for name in ["projected", "geographic"] {
+    for name in ["reader", "raster", "geographic"] {
         world.create_layer(name, level, "m").await?;
         let before = world
             .write_from(name, bounds, level, |_, _| Some(-1.))
             .await?;
-        let after = if name == "projected" {
-            world
-                .write_geotiff_with_policy(name, level, &mut reader, policy)
-                .await?
-        } else {
-            world.write_from(name, bounds, level, sample).await?
+        let clear = matches!(policy, NoDataPolicy::Clear);
+        let after = match name {
+            "reader" => {
+                world
+                    .write_geotiff_with_policy(name, level, &mut reader, policy)
+                    .await?
+            }
+            // A decoded image only preserves. This one holds the code as a value.
+            "raster" if clear => world.write_raster(name, level, &codes).await?,
+            "raster" => world.write_raster(name, level, &source).await?,
+            _ => world.write_from(name, bounds, level, sample).await?,
         };
         let windows = world.changed_windows(&before, &after, name).await?;
         assert!(!windows.is_empty());
         let mut cells = Vec::new();
         for &window in &windows {
             let values = world.read_at(&after, name, window).await?;
-            cells.extend(values.into_iter().map(|v| (!v.is_nan()).then_some(v)));
+            let valid = |v: f32| !v.is_nan() && v != -9999.;
+            cells.extend(values.into_iter().map(|v| valid(v).then_some(v)));
         }
         results.push((windows, cells));
     }
-    assert!(results[0] == results[1], "EPSG:{epsg} {origin:?}");
+    assert!(results[0] == results[2], "reader, EPSG:{epsg} {origin:?}");
+    assert!(results[1] == results[2], "raster, EPSG:{epsg} {origin:?}");
     Ok(())
 }
 

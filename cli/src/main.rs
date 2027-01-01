@@ -344,9 +344,7 @@ async fn run(args: &[&str]) -> Result<Value> {
                     let raster = GeoTiff::read(reader).map_err(|e| failed(&e))?;
                     let (writer, previous) = checked_import(&world, &expected).await?;
                     let snapshot = writer
-                        .write_from(name, raster.bounds(), size, |lon, lat| {
-                            raster.sample(lon, lat)
-                        })
+                        .write_raster(name, size, &raster)
                         .await
                         .map_err(|e| failed(&e))?;
                     (previous, snapshot)

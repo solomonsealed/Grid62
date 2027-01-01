@@ -180,6 +180,9 @@ async fn few_cells_of_an_import_are_projected() -> TestResult<()> {
         let (_, counts) = measure(label, world.write_geotiff("z", M1, &mut file)).await?;
         // Without lines, each of about a million cells takes one projection or two.
         assert!(counts.projections < 30_000, "{label}: {counts:?}");
+        let raster = crate::GeoTiff::read(survey(epsg, origin)?)?;
+        let (_, eager) = measure(label, world.write_raster("z", M1, &raster)).await?;
+        assert_eq!(eager.projections, counts.projections, "{label}");
     }
     Ok(())
 }
