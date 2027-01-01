@@ -9,7 +9,7 @@ use std::io::Cursor;
 use geotiff::{STEP, fixture};
 use grid62::{
     Error, GeoTiff, GeoTiffError, GeoTiffInfo, GeoTiffReader,
-    Level::{self, M1, M25, M100},
+    Level::{self, M1, M10, M25, M50, M100},
     NoDataPolicy, Window, World, Zone, icechunk,
 };
 use tiff::{
@@ -878,7 +878,8 @@ async fn projected_partial_tiles_fill_overlap_and_southern_storage() -> Result<(
     Ok(())
 }
 
-// Number the pixels, except for one in seven that holds the missing code.
+// Number the pixels, except for one in seven that holds the missing code. The CRS is a
+// UTM zone or EPSG:4326.
 fn numbered(
     epsg: u16,
     [west, north, step]: [f64; 3],
@@ -893,7 +894,14 @@ fn numbered(
         let mut encoder = TiffEncoder::new(&mut file)?;
         let mut image = encoder.new_image::<tiff::encoder::colortype::Gray32Float>(cols, rows)?;
         let tags = image.encoder();
-        tags.write_tag(Tag::GeoKeyDirectoryTag, &projected_keys(epsg)[..])?;
+        let degrees = [
+            1_u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+        ];
+        if epsg == 4326 {
+            tags.write_tag(Tag::GeoKeyDirectoryTag, &degrees[..])?;
+        } else {
+            tags.write_tag(Tag::GeoKeyDirectoryTag, &projected_keys(epsg)[..])?;
+        }
         tags.write_tag(Tag::ModelPixelScaleTag, &[step, step, 0.][..])?;
         tags.write_tag(Tag::ModelTiepointTag, &[0_f64, 0., 0., west, north, 0.][..])?;
         if let Some(code) = nodata {
@@ -905,8 +913,8 @@ fn numbered(
     Ok(file)
 }
 
-// A reader skips the projections for cells in its own zone. The geographic
-// writer still projects every cell, so both must select the same pixels.
+// A reader skips the projections for cells in its own zone, and for most others. The
+// geographic writer still projects every cell, so both must select the same pixels.
 async fn compare_with_geographic_sampling(
     epsg: u16,
     origin: [f64; 3],
@@ -986,6 +994,48 @@ async fn shared_zones_match_geographic_sampling_at_grid_limits() -> Result<()> {
     // Cross the central meridian, just south of 84°N.
     let origin = [470_000., 9_328_000., 250.];
     compare(32633, origin, [40, 240], M100, NoDataPolicy::Clear).await
+}
+
+#[tokio::test]
+async fn files_in_degrees_match_geographic_sampling() -> Result<()> {
+    let compare = compare_with_geographic_sampling;
+    // Pixels of about 4 and 90 m.
+    let origin = [9.012_34, 48.056_78, 0.000_05];
+    compare(4326, origin, [260, 300], M25, NoDataPolicy::Clear).await?;
+    let origin = [-70.512_3, -33.456_7, 0.000_8];
+    compare(4326, origin, [30, 40], M10, NoDataPolicy::Preserve).await?;
+    // Past the overlap on both sides of 12°E.
+    let origin = [11.9, 48.05, 0.001];
+    compare(4326, origin, [60, 220], M50, NoDataPolicy::Clear).await?;
+    // Across the equator, where a zone ends too.
+    let origin = [5.98, 0.03, 0.000_3];
+    compare(4326, origin, [200, 130], M25, NoDataPolicy::Clear).await
+}
+
+#[tokio::test]
+async fn files_in_degrees_match_geographic_sampling_at_grid_limits() -> Result<()> {
+    let compare = compare_with_geographic_sampling;
+    // Up to the date line from both sides. Each fills the overlap of the other zone too.
+    let origin = [179.7, 60., 0.002];
+    compare(4326, origin, [50, 150], M100, NoDataPolicy::Clear).await?;
+    let origin = [-180., -16.5, 0.001];
+    compare(4326, origin, [90, 110], M100, NoDataPolicy::Preserve).await?;
+    // Up to 84°N.
+    let origin = [14.2, 84., 0.003];
+    compare(4326, origin, [60, 300], M100, NoDataPolicy::Clear).await
+}
+
+// The cells lie in the zones next to that of the file, most of them far from it.
+#[tokio::test]
+async fn files_from_another_zone_match_geographic_sampling() -> Result<()> {
+    let compare = compare_with_geographic_sampling;
+    let origin = [880_012.3, 5_330_045.6, 37.3];
+    compare(32632, origin, [80, 90], M10, NoDataPolicy::Clear).await?;
+    let origin = [120_003.2, 6_650_017.9, 7.1];
+    compare(32733, origin, [200, 210], M25, NoDataPolicy::Preserve).await?;
+    // Across the date line, from zone 60 into zone 1.
+    let origin = [832_000., 1_505_000., 53.7];
+    compare(32660, origin, [60, 200], M50, NoDataPolicy::Clear).await
 }
 
 // One 100 m pixel over zone 32, row 27447, column 5672.

@@ -143,6 +143,47 @@ async fn few_centres_of_a_tile_are_projected() -> TestResult<()> {
     Ok(())
 }
 
+// A file of 100 × 100 pixels in a UTM zone or in degrees.
+#[cfg(feature = "geotiff")]
+fn survey(epsg: u16, [west, north, step]: [f64; 3]) -> TestResult<std::io::Cursor<Vec<u8>>> {
+    use tiff::{
+        encoder::{TiffEncoder, colortype::Gray8},
+        tags::Tag,
+    };
+    // The model type and the key of the CRS.
+    let (model, key) = if epsg == 4326 { (2, 2048) } else { (1, 3072) };
+    let keys = [
+        1, 1, 0, 3, 1024, 0, 1, model, 1025, 0, 1, 1, key, 0, 1, epsg,
+    ];
+    let mut file = std::io::Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut file)?;
+    let mut image = encoder.new_image::<Gray8>(100, 100)?;
+    let tags = image.encoder();
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
+    tags.write_tag(Tag::ModelPixelScaleTag, &[step, step, 0.][..])?;
+    tags.write_tag(Tag::ModelTiepointTag, &[0., 0., 0., west, north, 0.][..])?;
+    image.write_data(&[1; 10_000])?;
+    file.set_position(0);
+    Ok(file)
+}
+
+#[cfg(feature = "geotiff")]
+#[tokio::test]
+async fn few_cells_of_an_import_are_projected() -> TestResult<()> {
+    for (label, epsg, origin) in [
+        ("Import degrees", 4326, [9.1, 48.01, 0.000_1]),
+        ("Import from zone 32", 32632, [898_000., 5_330_000., 10.]),
+    ] {
+        let world = world().await?;
+        world.create_layer("z", M1, "m").await?;
+        let mut file = crate::GeoTiffReader::new(survey(epsg, origin)?, 1 << 20)?;
+        let (_, counts) = measure(label, world.write_geotiff("z", M1, &mut file)).await?;
+        // Without lines, each of about a million cells takes one projection or two.
+        assert!(counts.projections < 30_000, "{label}: {counts:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn low_zoom_tiles_load_fewer_chunks_from_an_overview() -> TestResult<()> {
     let world = world().await?;

@@ -9,6 +9,7 @@ use crate::{
     Error, GridError, Level, Result, SnapshotId, Window, World, Zone, chunks,
     commit::{Shared, commit_alone},
     grid::{longitude_span, wrap},
+    lines::{Blocks, Lines, corners},
     metadata,
 };
 
@@ -27,6 +28,22 @@ pub(crate) trait Source {
 
     /// Take easting and signed northing in metres, in [`Self::zone`].
     fn sample_projected(&mut self, _x: f64, _y: f64) -> Result<Option<f32>> {
+        Ok(None)
+    }
+
+    /// Rows and columns of a source that is a raster.
+    fn shape(&self) -> Option<[u32; 2]> {
+        None
+    }
+
+    /// Row and column of a point in such a raster, with fractions of a pixel. They can lie
+    /// outside of it. Take longitude and latitude in degrees.
+    fn locate(&self, _lon: f64, _lat: f64) -> Option<[f64; 2]> {
+        None
+    }
+
+    /// Take the row and column of a pixel in such a raster.
+    fn sample_pixel(&mut self, _pixel: [u32; 2]) -> Result<Option<f32>> {
         Ok(None)
     }
 }
@@ -173,17 +190,33 @@ pub(crate) async fn stage_samples(
             let tile = cells.window;
             let [size, _, x0, _, _, y0] = tile.transform();
             let covered = same_zone && tile.covered()?;
+            let unproject = |x, y| -> Result<(f64, f64)> {
+                count!(projections);
+                let (lon, lat) =
+                    transform_xy(&projected, &geographic, x, y).map_err(GridError::from)?;
+                Ok((wrap(lon.to_degrees()), lat.to_degrees()))
+            };
+            let pixels = match source.shape() {
+                Some(shape) if !same_zone => pixels(tile, shape, |x, y| {
+                    let (lon, lat) = unproject(x, y).ok()?;
+                    let [row, col] = source.locate(lon, lat)?;
+                    Some([lon, row, col])
+                })?,
+                _ => Vec::new(),
+            };
             cells.fill(|i| {
+                match pixels.get(i) {
+                    None | Some(&UNKNOWN) => {}
+                    Some(&OUTSIDE) => return Ok(None),
+                    Some(&pixel) => return source.sample_pixel(pixel),
+                }
                 let x = x0 + (i % tile.cols()) as f64 * size + size / 2.0;
                 let y = y0 - (i / tile.cols()) as f64 * size - size / 2.0;
                 // The source rejects centres outside its own rectangle.
                 if covered {
                     return source.sample_projected(x, y);
                 }
-                let (lon, lat) =
-                    transform_xy(&projected, &geographic, x, y).map_err(GridError::from)?;
-                let lon = wrap(lon.to_degrees());
-                let lat = lat.to_degrees();
+                let (lon, lat) = unproject(x, y)?;
                 if (south..=north).contains(&lat)
                     && (lon - west).rem_euclid(360.0) <= span
                     && zone.covers(lon, 0.0, lat, lat)
@@ -201,6 +234,81 @@ pub(crate) async fn stage_samples(
         .await?;
     }
     Ok(())
+}
+
+// A raster has fewer rows than this, so these stand for no pixel.
+const OUTSIDE: [u32; 2] = [u32::MAX, 0];
+const UNKNOWN: [u32; 2] = [u32::MAX, 1];
+
+// Find the pixels of a raster that hold the centres of a tile, by straight lines through
+// small blocks of it. `locate` returns longitude, row and column of a projected point.
+// Centres close to the edge of a pixel stay unknown.
+fn pixels(
+    tile: Window,
+    shape: [u32; 2],
+    mut locate: impl FnMut(f64, f64) -> Option<[f64; 3]>,
+) -> Result<Vec<[u32; 2]>> {
+    let covered = tile.covered()?;
+    let mut pixels = vec![UNKNOWN; tile.rows() * tile.cols()];
+    let mut blocks = Blocks::new(0..tile.rows(), 0..tile.cols());
+    let mut follow = |rows: &_, cols: &_| {
+        let block = tile.block(rows, cols);
+        // Cells beyond the overlap of a zone take no value.
+        if !covered && !block.covered().ok()? {
+            return None;
+        }
+        lines(block, &mut locate)
+    };
+    while let Some((rows, cols, lines)) = blocks.next(&mut follow, |lines| lines.margin) {
+        let Some(lines) = lines else { continue };
+        let [down, right] = [&rows, &cols].map(|range| 1. / (range.len() - 1) as f64);
+        for (i, row) in rows.enumerate() {
+            let line = &mut pixels[row * tile.cols()..][cols.clone()];
+            for (j, pixel) in line.iter_mut().enumerate() {
+                let place = lines.place(i as f64 * down, j as f64 * right);
+                let outside = |n: usize| {
+                    place[n] < -lines.margin || place[n] > f64::from(shape[n]) + lines.margin
+                };
+                if outside(0) || outside(1) {
+                    *pixel = OUTSIDE;
+                } else if let Some(cell) = lines.cell(place) {
+                    *pixel = cell;
+                }
+            }
+        }
+    }
+    Ok(pixels)
+}
+
+// Lines through a block, or None if they cannot follow it.
+fn lines(block: Window, mut locate: impl FnMut(f64, f64) -> Option<[f64; 3]>) -> Option<Lines> {
+    if block.rows() == 1 || block.cols() == 1 {
+        return None;
+    }
+    let [size, _, west, _, _, north] = block.transform();
+    let [height, width] = [block.rows(), block.cols()].map(|count| (count - 1) as f64 * size);
+    let (x, y) = (west + size / 2.0, north - size / 2.0);
+    let (corners, off) = corners(|v, u| locate(x + u * width, y - v * height))?;
+    // Longitude jumps at the date line. The corners decide for the whole block.
+    let limit = 180.0 - off[0];
+    if corners
+        .as_flattened()
+        .iter()
+        .any(|place| place[0].abs() >= limit)
+    {
+        return None;
+    }
+    let corners = corners.map(|line| line.map(|[_, row, col]| [row, col]));
+    // Rounding, and iterations that stop early, move a centre by less than 10 µm. The
+    // steepest side of the block tells how much of a pixel that is.
+    let [[a, b], [c, d]] = corners;
+    let steepest = |n: usize| {
+        let down = (c[n] - a[n]).abs().max((d[n] - b[n]).abs()) / height;
+        let right = (b[n] - a[n]).abs().max((d[n] - c[n]).abs()) / width;
+        down + right
+    };
+    let margin = (off[1] + 1e-5 * steepest(0)).max(off[2] + 1e-5 * steepest(1));
+    Some(Lines { corners, margin })
 }
 
 pub(crate) fn message(layer: &str) -> String {

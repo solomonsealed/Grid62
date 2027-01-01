@@ -37,6 +37,7 @@ mod data_type;
 mod diff;
 mod grid;
 mod index;
+mod lines;
 mod metadata;
 mod overview;
 mod pyramid;

@@ -76,6 +76,7 @@ impl Utm {
     }
 
     pub(super) fn xy(&self, lon: f64, lat: f64) -> Result<(f64, f64), GeoTiffError> {
+        count!(projections);
         Ok(transform_xy(
             &self.geographic,
             &self.projected,

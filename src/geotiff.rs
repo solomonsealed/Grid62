@@ -336,9 +336,9 @@ impl World {
     /// importing. Source reads are synchronous while the session is open.
     /// To clear missing observations, use [`Self::write_geotiff_with_policy`].
     ///
-    /// A UTM source imports fastest into its own zone, where each cell finds
-    /// its pixel from projected metres. Cells in other zones, and all cells of
-    /// an EPSG:4326 source, are located through longitude and latitude.
+    /// A UTM source imports into its own zone without projecting cells. In other
+    /// zones, and for an EPSG:4326 source, only cells close to the edge of a
+    /// pixel or to the end of the overlap are projected one by one.
     pub async fn write_geotiff(
         &self,
         layer: &str,
@@ -426,6 +426,18 @@ impl<R: Read + Seek> Source for Survey<'_, R> {
     fn sample_projected(&mut self, x: f64, y: f64) -> crate::Result<Option<f32>> {
         let pixel = self.source.raster.pixel_in_zone(x, y);
         Ok(self.source.value(pixel, self.policy)?)
+    }
+
+    fn shape(&self) -> Option<[u32; 2]> {
+        Some(self.source.shape())
+    }
+
+    fn locate(&self, lon: f64, lat: f64) -> Option<[f64; 2]> {
+        self.source.raster.locate(lon, lat).ok()
+    }
+
+    fn sample_pixel(&mut self, [row, col]: [u32; 2]) -> crate::Result<Option<f32>> {
+        Ok(self.source.value(Some((col, row)), self.policy)?)
     }
 }
 
@@ -525,6 +537,17 @@ impl Raster {
             geographic_index(lon, x0, dx, cols, i, x) as u32,
             geographic_index(lat, y0, dy, rows, j, y) as u32,
         )))
+    }
+
+    // Row and column of a point, with fractions of a pixel. They can lie outside the image,
+    // and rounding can put a point on the wrong side of an edge that it is close to.
+    fn locate(&self, lon: f64, lat: f64) -> Result<[f64; 2], GeoTiffError> {
+        let [dx, _, west, _, dy, north] = self.info.transform;
+        let (x, y) = match &self.utm {
+            Some(utm) => utm.xy(lon, lat)?,
+            None => (lon, lat),
+        };
+        Ok([(y - north) / dy, (x - west) / dx])
     }
 
     // Take easting and signed northing in the source's own zone.

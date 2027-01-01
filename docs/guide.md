@@ -574,8 +574,10 @@ ranges and a row-major `f32` slice.
 
 `write_geotiff` visits one destination chunk at a time, up to 1,000 × 1,000
 cells, and samples each zone's cell centres including the 5 km overlaps.
-A UTM source imports fastest into its own zone, where cells find their pixels
-without projecting through longitude and latitude.
+Few of these centres have to be projected: those close to the edge of a pixel or
+to the end of the overlap, and for a UTM source in its own zone none inside the
+zone. A layer whose cells are much larger than the pixels, or a very small import,
+projects more of them.
 It accepts more than 2²⁸ candidate cells, so check the extent and level
 before importing. Reads and decoding are synchronous. Budget separately for
 TIFF metadata, codec buffers, the [chunks of an edit](#repositories-and-snapshots)
