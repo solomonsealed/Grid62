@@ -32,8 +32,8 @@ wrong heights. If a layer may come from such a file, import the file again.
 - Edits, imports and overview builds load and save several chunks at a time. On
   object storage, an edit of 32 stored chunks takes 15 rounds of requests instead
   of 74, and a rebuild of the overviews above 40 chunks takes 16 instead of 58.
-- A large mosaic requests its chunks together, and nearly all of them once. One of 2,048 × 2,048 cells takes 9 requests
-  in 3 rounds instead of 44 in 34.
+- A large mosaic requests its chunks together, and nearly all of them once. One of
+  2,048 × 2,048 cells takes 9 requests in 3 rounds instead of 44 in 34.
 - Mosaics and GeoTIFF imports project only some of their cells and find the others
   along straight lines, in the same places. A mosaic of 1,024 × 1,024 cells in
   memory takes 0.04 s instead of 0.6 s.
