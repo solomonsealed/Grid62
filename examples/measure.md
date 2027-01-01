@@ -176,6 +176,14 @@ These are the rounds of a whole call with its commit.
 | 9 | 11 | 13 |
 | 32 | 13 | 15 |
 
+Builds of overviews do the same for each level. Here they build both levels of
+a layer with 100 m cells. The refresh follows a change in all native chunks.
+
+| Native chunks | First build | Refresh | Rebuild |
+| ---: | ---: | ---: | ---: |
+| 1 to 8 | 15 | 19 | 14 |
+| 40 | 17 | 21 | 16 |
+
 ```sh
 cargo test --locked --test latency
 ```

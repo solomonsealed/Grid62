@@ -1,7 +1,7 @@
 //! Copy only the rows intersecting each chunk. Both buffers run north to south.
 
 use std::{
-    collections::{HashMap, VecDeque, hash_map::Entry},
+    collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry},
     mem,
     ops::{Deref, Range},
 };
@@ -16,8 +16,8 @@ use icechunk::{
 use tokio::task::{spawn_blocking, yield_now};
 
 use crate::{
-    DataType, Error, Patch, Result, Window, Zone,
-    index::node_path,
+    DataType, Error, Patch, Reduction, Result, Window, Zone,
+    index::{Coordinates, node_path},
     metadata::{self, ArrayPath},
     task::{Task, cancelled, run},
 };
@@ -68,6 +68,18 @@ impl Chunk {
                 j * self.cell_bytes..(j + width) * self.cell_bytes,
             )
         })
+    }
+
+    // Copy the cells of a window that lie in this chunk.
+    fn copy(&self, raw: &[u8], w: Window, output: &mut [f32]) {
+        for (cells, bytes) in self.rows(w) {
+            for (value, data) in output[cells]
+                .iter_mut()
+                .zip(raw[bytes].chunks_exact(self.cell_bytes))
+            {
+                *value = self.array.data_type.decode(data);
+            }
+        }
     }
 
     // Report whether any stored value changed.
@@ -295,15 +307,7 @@ pub(crate) async fn read(store: &Store, array: &ArrayPath, w: Window) -> Result<
         .buffered(IN_FLIGHT);
     while let Some((chunk, encoded)) = requests.next().await {
         let Some(bytes) = encoded? else { continue };
-        let raw = chunk.decode(&bytes)?;
-        for (cells, bytes) in chunk.rows(w) {
-            for (value, data) in result[cells]
-                .iter_mut()
-                .zip(raw[bytes].chunks_exact(chunk.cell_bytes))
-            {
-                *value = array.data_type.decode(data);
-            }
-        }
+        chunk.copy(&chunk.decode(&bytes)?, w, &mut result);
     }
     Ok(result)
 }
@@ -325,21 +329,68 @@ fn validate(data_type: DataType, w: Window, values: &[f32]) -> Result<()> {
     data_type.validate(values)
 }
 
-// Store every occupied chunk, even with its existing values. A forced
-// overview rebuild must not depend on what an earlier build left behind.
-pub(crate) async fn write(
-    store: &Store,
-    array: &ArrayPath,
-    w: Window,
-    values: &[f32],
-) -> Result<()> {
-    validate(array.data_type, w, values)?;
-    let steps = chunks(array, w).map(|chunk| (chunk, ()));
-    edit(store, steps, |chunk, (), mut raw| {
-        chunk.replace(&mut raw, w, values);
-        Ok(raw)
+/// Windows of whole chunks, grouped by the chunk of the next level that they belong to.
+pub(crate) type Groups = BTreeMap<(usize, usize), Vec<Window>>;
+
+// The chunks to load for each output chunk: itself, if its cells are kept, and then its
+// inputs. The last input is marked. This is a function because the compiler cannot prove
+// that callers may spawn a future with these closures in it.
+fn inputs(
+    [fine, coarse]: [&ArrayPath; 2],
+    groups: Groups,
+    keep: bool,
+) -> impl Iterator<Item = (Chunk, Option<(Window, bool)>)> {
+    groups.into_iter().flat_map(move |((r, c), windows)| {
+        let output = keep.then(|| (Chunk::new(coarse, r, c), None));
+        let last = windows.len() - 1;
+        let inputs = windows.into_iter().enumerate().map(move |(i, w)| {
+            let chunk = Chunk::new(fine, w.row() / SIDE, w.col() / SIDE);
+            (chunk, Some((w, i == last)))
+        });
+        output.into_iter().chain(inputs)
     })
-    .await
+}
+
+/// Reduce whole chunks to those of the next level. Returns the output chunks that the level
+/// after it needs: those with a value and, if `keep` is set, those that have lost their
+/// last one.
+///
+/// With `keep`, a stored output chunk keeps its cells outside of these inputs. Otherwise
+/// it is not even read, so a rebuild cannot depend on what an earlier one left behind.
+/// Every occupied chunk is saved, even with its existing values.
+pub(crate) async fn reduce(
+    store: &Store,
+    levels: [&ArrayPath; 2],
+    groups: Groups,
+    reduction: Reduction,
+    keep: bool,
+) -> Result<Coordinates> {
+    let mut next = Coordinates::new();
+    let mut output = None;
+    edit(store, inputs(levels, groups, keep), |chunk, input, raw| {
+        let Some((w, last)) = input else {
+            output = raw;
+            return Ok(None);
+        };
+        let mut values = vec![f32::NAN; w.rows() * w.cols()];
+        if let Some(raw) = raw {
+            chunk.copy(&raw, w, &mut values);
+        }
+        // Both factors divide SIDE, so each input owns a disjoint rectangle of the output.
+        let (part, block) = w.overview(&values, reduction)?;
+        let (r, c) = (part.row() / SIDE, part.col() / SIDE);
+        let chunk = Chunk::new(levels[1], r, c);
+        chunk.replace(&mut output, part, &block);
+        if !last {
+            return Ok(None);
+        }
+        if keep || output.is_some() {
+            next.insert((r, c));
+        }
+        Ok(output.take().map(|raw| (chunk, raw)))
+    })
+    .await?;
+    Ok(next)
 }
 
 // Patches of different chunks do not affect each other. So load and save each chunk
@@ -378,7 +429,7 @@ pub(crate) async fn write_patches(store: &Store, patches: &[Patch<'_>]) -> Resul
         for n in numbers {
             changed |= chunk.replace(&mut raw, patches[n].window, patches[n].values);
         }
-        Ok(raw.filter(|_| changed))
+        Ok(raw.filter(|_| changed).map(|raw| (chunk, raw)))
     });
     staged.await.and(checked)
 }
@@ -427,27 +478,29 @@ pub(crate) async fn sample(
     let steps = chunks(array, w).map(|chunk| (chunk, ()));
     edit(store, steps, |chunk, (), raw| {
         let mut tile = Tile {
-            chunk,
+            chunk: &chunk,
             window: w.within([chunk.row / SIDE, chunk.col / SIDE]),
             raw,
             changed: false,
         };
         sample(&mut tile)?;
-        Ok(tile.raw.filter(|_| tile.changed))
+        let raw = tile.raw.filter(|_| tile.changed);
+        Ok(raw.map(|raw| (chunk, raw)))
     })
     .await
 }
 
-// Change one chunk after the other, while the next ones are on their way from storage
-// and the last ones on their way to it. No chunk comes twice.
+// Take one chunk after the other, while the next ones are on their way from storage and
+// changed ones on their way to it.
 //
-// The callback owns the loaded buffer. Return it to save it, or None to skip the write.
-// The first chunk with a problem decides the error, and the session gets those in front
-// of it, as if nothing overlapped.
+// The callback owns the loaded buffer. It returns a chunk to save, or None. That can be
+// another chunk than the loaded one, but no later step may load it. The first chunk with a
+// problem decides the error, and the session gets those in front of it, as if nothing
+// overlapped.
 async fn edit<T>(
     store: &Store,
     steps: impl IntoIterator<Item = (Chunk, T)>,
-    mut apply: impl FnMut(&Chunk, T, Option<Vec<u8>>) -> Result<Option<Vec<u8>>>,
+    mut apply: impl FnMut(Chunk, T, Option<Vec<u8>>) -> Result<Option<(Chunk, Vec<u8>)>>,
 ) -> Result<()> {
     let mut requests = stream::iter(steps)
         .map(|(chunk, step)| async move {
@@ -460,10 +513,10 @@ async fn edit<T>(
     while let Some((chunk, step, encoded)) = requests.next().await {
         let edited = encoded.and_then(|encoded| {
             let raw = encoded.map(|bytes| chunk.decode(&bytes)).transpose()?;
-            apply(&chunk, step, raw)
+            apply(chunk, step, raw)
         });
         match edited {
-            Ok(Some(raw)) => saves.add(&chunk, raw).await?,
+            Ok(Some((chunk, raw))) => saves.add(&chunk, raw).await?,
             Ok(None) => {}
             Err(e) => {
                 result = Err(e);
