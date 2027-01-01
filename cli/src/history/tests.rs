@@ -5,6 +5,7 @@ async fn trace_pinned_publications() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
     let repo = Repository::create(storage).execute().await?;
     let world = World::create(repo).await?;
+    let empty_world = world.latest().await?;
     let mut input = seed(&world).await?;
     input["sources"][1]["notes"] = json!("x".repeat(16_384));
     let report = trace(&world, &input, &DEMO).await?;
@@ -75,6 +76,20 @@ async fn trace_pinned_publications() -> Result<()> {
             .to_string()
             .contains("coverage differ")
     );
+    // Publications are read together. Still the first one with a problem is reported,
+    // also if another fails before its values have arrived.
+    for (ids, problem) in [
+        ([&later, &empty_world], "coverage differ"),
+        ([&empty_world, &later], "unknown layer"),
+    ] {
+        let mut faulty = input.clone();
+        faulty["snapshots"].as_array_mut().unwrap().truncate(7);
+        for (i, id) in [2, 5].into_iter().zip(ids) {
+            faulty["snapshots"][i]["snapshot"] = json!(id.to_string());
+        }
+        let error = trace(&world, &faulty, &DEMO).await.unwrap_err();
+        assert!(error.to_string().contains(problem), "{error}");
+    }
     input["sources"].as_array_mut().unwrap().truncate(3);
     assert!(
         trace(&world, &input, &day)

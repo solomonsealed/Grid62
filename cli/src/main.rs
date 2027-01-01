@@ -25,7 +25,7 @@ use std::{
 
 use grid62::{
     DataType, GeoTiff, GeoTiffReader, Import, Level, MosaicGrid, NoDataPolicy, OverviewStatus,
-    Reduction, SnapshotId, Window, World, Zone,
+    Reduction, SnapshotId, View, Window, World, Zone,
     icechunk::{format::Path as ZarrPath, repository::VersionInfo},
 };
 use serde::Serialize;
@@ -120,11 +120,12 @@ async fn layers(world: &World, snapshot: &SnapshotId) -> Result<BTreeMap<String,
     Ok(layers)
 }
 
-async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Level, String)> {
-    match world.layer_info_at(snapshot, name).await {
+async fn layer(view: &View, name: &str) -> Result<(Level, String)> {
+    match view.layer_info(name).await {
         Ok(info) => Ok((info.native, info.units)),
         Err(grid62::Error::NoLayer(_)) => Err(format!(
-            "no layer {name:?} at {snapshot}, use grid62 inspect to list available layers"
+            "no layer {name:?} at {}, use grid62 inspect to list available layers",
+            view.id()
         )
         .into()),
         Err(error) => Err(error.into()),
@@ -133,13 +134,12 @@ async fn layer(world: &World, snapshot: &SnapshotId, name: &str) -> Result<(Leve
 
 // Returns the values and the fields that describe them in every output.
 async fn sample_overview(
-    world: &World,
-    snapshot: &SnapshotId,
+    view: &View,
     name: &str,
     size: Level,
     grid: &MosaicGrid,
 ) -> Result<(Vec<f32>, Map<String, Value>)> {
-    let view = world.at(snapshot).await?;
+    let snapshot = view.id();
     let overview = match view.sample_overview(name, size, grid).await {
         Err(grid62::Error::NoLevel(..)) => {
             return Err(format!(
@@ -335,7 +335,7 @@ async fn run(args: &[&str]) -> Result<Value> {
             let world = open(dir).await?;
             let expected = id(expected)?;
             check_expected(&expected, &world.latest().await?)?;
-            let (size, _) = layer(&world, &expected, name).await?;
+            let (size, _) = layer(&world.at(&expected).await?, name).await?;
             let file = File::open(input).map_err(|e| format!("cannot open {input:?} ({e})"))?;
             let reader = BufReader::new(file);
             let failed = |e: &dyn Error| format!("cannot import {input:?} ({})", describe(e));
@@ -376,7 +376,7 @@ async fn run(args: &[&str]) -> Result<Value> {
                 .find(|r| r.name() == *method)
                 .ok_or_else(|| format!("unknown reduction {method:?}, use mean or mode"))?;
             let world = open(dir).await?;
-            let (native, _) = layer(&world, &world.latest().await?, name).await?;
+            let (native, _) = layer(&world.at(&world.latest().await?).await?, name).await?;
             let snapshot = match options {
                 [] => world.refresh_overviews(name, method).await?,
                 ["--rebuild"] => world.rebuild_overviews(name, method).await?,
@@ -436,14 +436,14 @@ async fn run(args: &[&str]) -> Result<Value> {
             };
             let world = open(dir).await?;
             let snapshot = selected(&world, options).await?;
-            let (native, units) = layer(&world, &snapshot, name).await?;
+            let view = world.at(&snapshot).await?;
+            let (native, units) = layer(&view, name).await?;
             let grid = MosaicGrid::geographic(bounds, shape)?;
             let size = size.unwrap_or(native);
             let (values, origin) = if size == native {
-                let values = world.at(&snapshot).await?.sample(name, &grid).await?;
-                (values, Map::new())
+                (view.sample(name, &grid).await?, Map::new())
             } else {
-                sample_overview(&world, &snapshot, name, size, &grid).await?
+                sample_overview(&view, name, size, &grid).await?
             };
             let raster = Raster {
                 snapshot: snapshot.to_string(),
@@ -546,11 +546,9 @@ mod tests {
             .commit("Add an incomplete layer")
             .execute()
             .await?;
-        assert_eq!(
-            layer(&world, &id, "height").await?,
-            (Level::M10, "m".into())
-        );
-        assert!(layer(&world, &id, "broken").await.is_err());
+        let view = world.at(&id).await?;
+        assert_eq!(layer(&view, "height").await?, (Level::M10, "m".into()));
+        assert!(layer(&view, "broken").await.is_err());
         assert!(layers(&world, &id).await.is_err());
         Ok(())
     }
