@@ -4,12 +4,17 @@ use std::{fs, path::Path, sync::Arc};
 
 use grid62::{
     World,
-    icechunk::{self, Repository, Storage},
+    icechunk::{self, Repository, RepositoryConfig, Storage, config::CachingConfig},
 };
 
 use crate::{Result, describe};
 
 type Location = Arc<dyn Storage + Send + Sync>;
+
+// The tiles of a report share chunks, and so do the publications of a history. Keep
+// the compressed bytes of the last ones, so that a command downloads each once. Local
+// files are not worth the memory.
+const KEPT_BYTES: u64 = 64 << 20;
 
 pub(crate) async fn create(location: &str) -> Result<World> {
     let storage = match location.strip_prefix("s3://") {
@@ -31,8 +36,15 @@ pub(crate) async fn create(location: &str) -> Result<World> {
 }
 
 pub(crate) async fn open(location: &str) -> Result<World> {
+    let mut config = RepositoryConfig::default();
     let storage = match location.strip_prefix("s3://") {
-        Some(address) => s3(address)?,
+        Some(address) => {
+            config.caching = Some(CachingConfig {
+                num_bytes_chunks: Some(KEPT_BYTES),
+                ..CachingConfig::default()
+            });
+            s3(address)?
+        }
         None => {
             let path = Path::new(location);
             if !path.is_dir() {
@@ -44,7 +56,8 @@ pub(crate) async fn open(location: &str) -> Result<World> {
             icechunk::new_local_filesystem_storage(path).await?
         }
     };
-    let repo = Repository::open(storage).execute().await.map_err(|e| {
+    let open = Repository::open(storage).config(config);
+    let repo = open.execute().await.map_err(|e| {
         format!(
             "cannot open Icechunk repository {location:?} ({})",
             describe(&e)
