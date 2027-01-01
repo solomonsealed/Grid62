@@ -11,7 +11,7 @@ mod utm;
 
 use crate::{
     Import, Level, SnapshotId, World, Zone,
-    write_from::{Source, message, stage_samples},
+    write_from::{LIMIT, Source, message, stage_samples},
 };
 pub use info::GeoTiffInfo;
 use info::{TO_FLOAT32, convert};
@@ -89,8 +89,7 @@ pub enum NoDataPolicy {
 /// # async fn import(world: &World) -> Result<(), Box<dyn std::error::Error>> {
 /// let file = std::fs::File::open("elevation.tif")?;
 /// let dem = GeoTiff::read(std::io::BufReader::new(file))?;
-/// world.write_from("elevation", dem.bounds(), Level::M25,
-///     |lon, lat| dem.sample(lon, lat)).await?;
+/// world.write_raster("elevation", Level::M25, &dem).await?;
 /// # Ok(()) }
 /// ```
 #[derive(Debug)]
@@ -136,8 +135,12 @@ impl GeoTiff {
 
     /// Sample the containing pixel. Outside, NaN and GDAL no-data samples
     /// return `None`, preserving existing values during [`crate::World::write_from`].
+    /// To import the whole image, [`World::write_raster`] is several times faster.
     pub fn sample(&self, lon: f64, lat: f64) -> Option<f32> {
-        let (col, row) = self.raster.pixel(lon, lat).ok()??;
+        self.value(self.raster.pixel(lon, lat).ok()??)
+    }
+
+    fn value(&self, (col, row): (u32, u32)) -> Option<f32> {
         let [height, width] = self.block_shape;
         let across = self.raster.info.shape[1].div_ceil(width);
         let block = &self.blocks[(row / height * across + col / width) as usize];
@@ -323,6 +326,24 @@ impl<R: Read + Seek> GeoTiffReader<R> {
 }
 
 impl World {
+    /// Import a decoded GeoTIFF at the layer's native level in one commit.
+    ///
+    /// This stores what [`Self::write_from`] stores with [`GeoTiff::bounds`] and
+    /// [`GeoTiff::sample`], and has the same limit of 2²⁸ candidate cells. It finds
+    /// most pixels without projecting the cell, like [`Self::write_geotiff`].
+    /// Missing pixels preserve previous values.
+    pub async fn write_raster(
+        &self,
+        layer: &str,
+        level: Level,
+        raster: &GeoTiff,
+    ) -> crate::Result<SnapshotId> {
+        let store = self.writer().await?;
+        let bounds = raster.bounds();
+        stage_samples(&store, layer, bounds, level, Some(LIMIT), raster).await?;
+        self.commit(&store, &message(layer)).await
+    }
+
     /// Import a seekable GeoTIFF at the layer's native level in one commit.
     ///
     /// Like [`Self::write_from`], this samples each participating projection
@@ -393,6 +414,17 @@ impl World {
 }
 
 impl Import {
+    /// Perform [`World::write_raster`] on the session opened by [`World::begin_import`].
+    pub async fn write_raster(
+        self,
+        layer: &str,
+        level: Level,
+        raster: &GeoTiff,
+    ) -> crate::Result<SnapshotId> {
+        self.write_sampled(layer, raster.bounds(), level, Some(LIMIT), raster)
+            .await
+    }
+
     /// Perform [`World::write_geotiff_with_policy`] on the session opened by
     /// [`World::begin_import`]. The missing pixel policy and cache limits are unchanged.
     pub async fn write_geotiff_with_policy(
@@ -408,6 +440,33 @@ impl Import {
     }
 }
 
+impl Source for &GeoTiff {
+    fn sample(&mut self, lon: f64, lat: f64) -> crate::Result<Option<f32>> {
+        Ok(GeoTiff::sample(self, lon, lat))
+    }
+
+    fn zone(&self) -> Option<Zone> {
+        self.raster.zone()
+    }
+
+    fn sample_projected(&mut self, x: f64, y: f64) -> crate::Result<Option<f32>> {
+        let pixel = self.raster.pixel_in_zone(x, y);
+        Ok(pixel.and_then(|pixel| self.value(pixel)))
+    }
+
+    fn shape(&self) -> Option<[u32; 2]> {
+        Some(self.raster.info.shape)
+    }
+
+    fn locate(&self, lon: f64, lat: f64) -> Option<[f64; 2]> {
+        self.raster.locate(lon, lat).ok()
+    }
+
+    fn sample_pixel(&mut self, [row, col]: [u32; 2]) -> crate::Result<Option<f32>> {
+        Ok(self.value((col, row)))
+    }
+}
+
 struct Survey<'a, R: Read + Seek> {
     source: &'a mut GeoTiffReader<R>,
     policy: NoDataPolicy,
@@ -420,7 +479,7 @@ impl<R: Read + Seek> Source for Survey<'_, R> {
     }
 
     fn zone(&self) -> Option<Zone> {
-        Zone::new(self.source.raster.utm.as_ref()?.zone).ok()
+        self.source.raster.zone()
     }
 
     fn sample_projected(&mut self, x: f64, y: f64) -> crate::Result<Option<f32>> {
@@ -548,6 +607,10 @@ impl Raster {
             None => (lon, lat),
         };
         Ok([(y - north) / dy, (x - west) / dx])
+    }
+
+    fn zone(&self) -> Option<Zone> {
+        Zone::new(self.utm.as_ref()?.zone).ok()
     }
 
     // Take easting and signed northing in the source's own zone.

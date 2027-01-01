@@ -14,7 +14,7 @@ use crate::{
 };
 
 // Candidate cells of one eager import.
-const LIMIT: usize = 1 << 28;
+pub(crate) const LIMIT: usize = 1 << 28;
 
 /// Values at cell centres.
 pub(crate) trait Source {

@@ -592,8 +592,7 @@ use grid62::{GeoTiff, Level};
 
 let file = std::fs::File::open("elevation.tif")?;
 let dem = GeoTiff::read(std::io::BufReader::new(file))?;
-world.write_from("elevation", dem.bounds(), Level::M1,
-    |lon, lat| dem.sample(lon, lat)).await?;
+world.write_raster("elevation", Level::M1, &dem).await?;
 ```
 
 ### Inspect and prepare inputs
