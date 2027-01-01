@@ -29,8 +29,8 @@ as it is when the CLI reads from S3.
 | Mosaic, repeated | 4 | 0 | 1962 kB | 0 kB | 24.9 MB | 18.5ms | 9.5ms |
 | Overview, first | 6 | 0 | 328 kB | 0 kB | 22.6 MB | 11.7ms | 4.7ms |
 | Overview, repeated | 4 | 0 | 328 kB | 0 kB | 22.6 MB | 11.8ms | 4.9ms |
-| Comparison, first | 14 | 0 | 3925 kB | 0 kB | 27.1 MB | 54.6ms | 18.8ms |
-| Comparison, repeated | 11 | 0 | 3924 kB | 0 kB | 27.1 MB | 47.0ms | 19.8ms |
+| Comparison, first | 11 | 0 | 2597 kB | 0 kB | 31.5 MB | 36.2ms | 17.0ms |
+| Comparison, repeated | 8 | 0 | 2597 kB | 0 kB | 31.5 MB | 32.0ms | 14.2ms |
 
 This run used the code after Grid62 0.2.1, Icechunk 2.6.0 and Rust 1.100.1 with
 the release profile, local files, Linux x86-64 and an AMD Ryzen 7 3700X. Other
@@ -44,7 +44,8 @@ programs kept about 11 of its 16 threads busy, so take the times as examples.
   **Overview** five times the width in 5 m cells. Each touches four chunks. One
   chunk of the window has no data and costs no request.
 - **Comparison** samples the mosaic in the older and in the newest snapshot, like
-  `grid62 compare` without its regions and files.
+  `grid62 compare` without its regions and files. It reads both at the same time,
+  so a chunk that did not change between them is requested once.
 
 Each read runs on a repository that was just opened (first) and again right after
 (repeated). The example does this three times and reports the median times. The

@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
 };
 
+use futures_util::{StreamExt, stream};
 use grid62::{DataType, Level, Patch, SnapshotId, Window, World, Zone, icechunk};
 use icechunk::{Repository, Store, repository::VersionInfo};
 use serde::Serialize;
@@ -114,13 +115,24 @@ async fn seed(world: &World) -> Result<Value> {
     }))
 }
 
+// Publications to read at a time. Each holds up to two chunks in memory.
+const IN_FLIGHT: usize = 8;
+
+// The height and the source key of the cell at one publication.
+struct Reading {
+    cell: Window,
+    height: f32,
+    key: Option<f32>,
+}
+
 // Pin each publication once for both catalog entries and both value reads.
 async fn publication(
     world: &World,
     id: &SnapshotId,
     layer: &str,
     keys: Option<&str>,
-) -> Result<(Store, Level)> {
+    q: &Query<'_>,
+) -> Result<Reading> {
     let version = VersionInfo::SnapshotId(id.clone());
     let session = world.repository().readonly_session(&version).await?;
     let store = Store::from_session(Arc::new(RwLock::new(session))).await;
@@ -139,7 +151,16 @@ async fn publication(
             );
         }
     }
-    Ok((store, elevation.native))
+    let cell = Window::at_point(q.lon, q.lat, elevation.native)?;
+    let height = World::read_in(&store, layer, cell);
+    let (height, key) = match keys {
+        Some(name) => {
+            let (height, key) = tokio::try_join!(height, World::read_in(&store, name, cell))?;
+            (height[0], Some(key[0]))
+        }
+        None => (height.await?[0], None),
+    };
+    Ok(Reading { cell, height, key })
 }
 
 async fn trace<'a>(world: &World, input: &'a Value, q: &Query<'a>) -> Result<Report<'a>> {
@@ -147,24 +168,26 @@ async fn trace<'a>(world: &World, input: &'a Value, q: &Query<'a>) -> Result<Rep
     let zone = Zone::at(q.lon, q.lat)?;
     let mut rows = Vec::with_capacity(catalog.entries.len());
     let mut previous = None;
-    let mut address: Option<Window> = None;
+    let mut native: Option<Level> = None;
+    // Overlap the requests of several publications, but keep their order, so the
+    // first one with a problem decides the error.
+    let mut readings = stream::iter(&catalog.entries)
+        .map(|entry| publication(world, &entry.id, catalog.layer, catalog.keys, q))
+        .buffered(IN_FLIGHT);
     for entry in &catalog.entries {
         let id = &entry.id;
-        let (store, native) = publication(world, id, catalog.layer, catalog.keys).await?;
-        let cell = match address {
-            None => *address.insert(Window::at_point(q.lon, q.lat, native)?),
-            Some(cell) if cell.level() == native => cell,
-            Some(_) => return Err(format!("native resolution changed at {id}").into()),
-        };
-        let value = World::read_in(&store, catalog.layer, cell).await?[0];
+        let reading = readings.next().await.ok_or("missing publication")??;
+        if *native.get_or_insert(reading.cell.level()) != reading.cell.level() {
+            return Err(format!("native resolution changed at {id}").into());
+        }
+        let value = reading.height;
         if value.is_infinite() {
             return Err(format!("infinite elevation at {id}").into());
         }
         let height = value.is_finite().then_some(f64::from(value));
         let mut key = None;
         let mut source = None;
-        if let Some(name) = catalog.keys {
-            let code = World::read_in(&store, name, cell).await?[0];
+        if let Some(code) = reading.key {
             if code.is_nan() != value.is_nan() {
                 return Err(format!("height and source coverage differ at {id}").into());
             }
@@ -211,7 +234,7 @@ async fn trace<'a>(world: &World, input: &'a Value, q: &Query<'a>) -> Result<Rep
         layer: catalog.layer,
         source_layer: catalog.keys,
         vertical_reference: catalog.reference,
-        native: address.unwrap().level().to_string(),
+        native: native.ok_or("empty history")?.to_string(),
         samples: rows,
     })
 }

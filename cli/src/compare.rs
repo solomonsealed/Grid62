@@ -344,13 +344,14 @@ pub async fn run(
     }
     let (mut masks, with_qgis) = parse_options(options, &grid)?;
     let world = open(dir).await?;
-    let (level, units) = layer(&world, &before, name).await?;
-    let (other_level, other_units) = layer(&world, &after, name).await?;
+    let views = tokio::try_join!(world.at(&before), world.at(&after))?;
+    let (level, units) = layer(&views.0, name).await?;
+    let (other_level, other_units) = layer(&views.1, name).await?;
     if units != "m" || other_units != "m" || level != other_level {
         return Err("both snapshots need the same native cell size and units m".into());
     }
 
-    let views = [&world.at(&before).await?, &world.at(&after).await?];
+    let views = [&views.0, &views.1];
     // Regions can span the whole grid, so finding them needs every cell. The
     // rasters come from the same cells.
     let cells = Vec::new();

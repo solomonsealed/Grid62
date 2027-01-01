@@ -61,8 +61,8 @@ pub async fn visit_pairs(
                 top..rows.min(top + height),
                 left..cols.min(left + width),
             )?;
-            let a = before.sample(layer, &plan).await?;
-            let b = after.sample(layer, &plan).await?;
+            // Both surveys wait for storage at the same time.
+            let (a, b) = tokio::try_join!(before.sample(layer, &plan), after.sample(layer, &plan))?;
             for (&centre, (a, b)) in plan.centres().iter().zip(a.into_iter().zip(b)) {
                 visit(centre, a, b)?;
             }
@@ -80,7 +80,8 @@ impl Comparison {
         after: SnapshotId,
         grid: MosaicGrid,
     ) -> Result<Self> {
-        let views = [&world.at(&before).await?, &world.at(&after).await?];
+        let views = tokio::try_join!(world.at(&before), world.at(&after))?;
+        let views = [&views.0, &views.1];
         let mut cells = Vec::new();
         visit_pairs(views, layer, level, &grid, TILE_CELLS, |_, a, b| {
             cells.push(Cell::difference(a, b)?);
