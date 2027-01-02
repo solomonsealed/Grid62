@@ -246,7 +246,7 @@ async fn plans_support_narrow_grids_up_to_the_limit() -> Result<()> {
 }
 
 // 20 cm pixels on 10 cm cells across 12°E. Each centre lies on the corner of four
-// cells, where the last digits of its coordinates select one.
+// cells. The southeastern one is read, whatever the last digits of its coordinates are.
 #[tokio::test]
 async fn parts_read_the_same_cells_as_the_whole_grid() -> Result<()> {
     let storage = icechunk::new_in_memory_storage().await?;
@@ -268,7 +268,6 @@ async fn parts_read_the_same_cells_as_the_whole_grid() -> Result<()> {
     let whole = grid.plan(Cm10)?;
     let values = view.sample("height", &whole).await?;
     assert!(values.iter().all(|v| v.is_finite()));
-    let mut moved = 0;
     for top in (0..height).step_by(7) {
         for left in (0..width).step_by(11) {
             let (rows, cols) = (top..height.min(top + 7), left..width.min(left + 11));
@@ -281,11 +280,10 @@ async fn parts_read_the_same_cells_as_the_whole_grid() -> Result<()> {
             for (i, cell) in cells.enumerate() {
                 assert_eq!(part.centres()[i], whole.centres()[cell]);
                 assert_eq!(read[i], values[cell]);
-                moved += usize::from(shifted[i] != values[cell]);
+                // A grid with a corner of its own rounds the centres differently.
+                assert_eq!(shifted[i], values[cell]);
             }
         }
     }
-    // Grids with a corner of their own do not.
-    assert!(moved > 0);
     Ok(())
 }

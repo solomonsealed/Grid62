@@ -106,7 +106,8 @@ impl View {
     /// Sample native cells at the centres of a [`MosaicGrid`](crate::MosaicGrid)
     /// or a [`MosaicPlan`](crate::MosaicPlan), across zone boundaries.
     ///
-    /// Each centre selects the nearest cell in its primary zone. A missing
+    /// Each centre selects the nearest cell in its primary zone. A centre on
+    /// the edge between two cells selects the southern or eastern one. A missing
     /// value stays NaN, even when another zone overlaps the point. The result
     /// is in row-major order. A centre that cannot be projected fails the
     /// whole read, and a plan for another cell size returns [`Error::NoLevel`].

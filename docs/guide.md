@@ -185,7 +185,9 @@ since it began.
 - **Mosaics.** `View::sample(layer, &grid)` reads a grid across zones.
   `MosaicGrid::geographic(bounds, [rows, columns])` makes one in longitude and
   latitude. Each output cell samples the nearest value in the primary zone of
-  its centre. Missing cells stay NaN.
+  its centre. A centre on the edge between two cells
+  [takes the southern or eastern one](../SPEC.md#cell-addresses). Missing cells
+  stay NaN.
 - **Coordinates.** Use `Window::around` for one-metre cells, `Window::at_level`
   for other resolutions from 10 cm to 1 km, or `Window::new` for row and column
   indexes. The 60 UTM strips have signed northings across the equator. Two UPS
