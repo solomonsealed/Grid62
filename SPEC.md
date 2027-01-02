@@ -26,6 +26,19 @@ zone's northwest corner `(west, north)`, the centre of cell `(row, col)` is
 `(west + (col + 0.5) * s, north - (row + 0.5) * s)`. Indices start at zero.
 The six affine coefficients describe the outer corner of each pixel.
 
+A point on the edge between two cells belongs to the southern or eastern one.
+Projections round, and two libraries can put the same point on different sides
+of an edge. A position up to 1 µm north or west of an edge therefore counts as
+on it. To find the cell of a point, such as an output centre of a mosaic:
+
+1. Select the zone from the longitude and latitude, as the table says.
+2. Project the point to `(x, y)` in the projection of that zone.
+3. Take row `floor((north - y + 0.000001) / s)` and column
+   `floor((x - west + 0.000001) / s)`.
+
+Grid62 up to version 0.2.2 left out the 1 µm, so points on an edge could fall
+on either side. Stored cells do not depend on this rule.
+
 A geographic request selects the zone of its centre. It can extend 5 km
 past a strip edge along a parallel, or 5 km across a polar boundary using
 110,574 m per degree of latitude. Project each box edge in 128 equal steps,

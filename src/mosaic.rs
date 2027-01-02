@@ -21,6 +21,9 @@ use crate::{
 const PART: usize = 1 << 20;
 // Decoded chunks to keep from one part for the next.
 const KEPT: usize = 16;
+// A position up to this many metres north or west of a cell edge counts as on it (SPEC.md).
+// Projecting a point to degrees and back moves it by about 0.02 µm at most.
+const ON_EDGE: f64 = 1e-6;
 
 /// Reusable coordinates for one output grid and one source resolution.
 ///
@@ -180,8 +183,7 @@ impl MosaicGrid {
     ///
     /// Read a large grid part by part to compare snapshots with little
     /// memory. The centres are exactly those of the whole grid. A smaller grid
-    /// with its own corner can round them differently, and a centre on the edge
-    /// between two cells then selects the other one.
+    /// with its own corner can round them differently.
     ///
     /// A part is limited to [`MosaicPlan::MAX_CELLS`] like every plan. One that
     /// is empty or reaches beyond the grid returns [`GridError::InvalidWindow`].
@@ -418,8 +420,8 @@ impl<'a> Mapping<'a> {
         let lines = Lines {
             corners: corners.map(|line| line.map(|[_, _, r, c]| [r, c])),
             // Rounding, and iterations that stop early, move a centre by less than 10 µm.
-            // That is 1e-4 of the finest cell.
-            margin: off[2].max(off[3]) + 1e-4,
+            // That is 1e-4 of the finest cell. `source_cell` moves the edges by ON_EDGE.
+            margin: off[2].max(off[3]) + 1e-4 + ON_EDGE / self.level.metres(),
         };
         Some((zone, lines))
     }
@@ -500,7 +502,7 @@ impl<'a> MosaicRead<'a> {
     }
 }
 
-// For edge-registered pixels the nearest centre is the containing cell.
+// The cell that holds a point. A point on an edge belongs to the cell south or east of it.
 fn source_cell(
     geographic: &Proj,
     projections: &mut HashMap<Zone, Proj>,
@@ -510,7 +512,8 @@ fn source_cell(
 ) -> std::result::Result<(Zone, usize, usize), GridError> {
     let zone = Zone::at(lon, lat)?;
     let (row, col) = position(geographic, projections, level, zone, lon, lat)?;
-    let (row, col) = (row.floor(), col.floor());
+    let on_edge = ON_EDGE / level.metres();
+    let (row, col) = ((row + on_edge).floor(), (col + on_edge).floor());
     let [rows, cols] = zone.shape(level);
     if !(0.0..rows as f64).contains(&row) || !(0.0..cols as f64).contains(&col) {
         return Err(GridError::InvalidPoint);
@@ -541,8 +544,9 @@ impl crate::Window {
     /// Select the single native cell containing a WGS 84 point in degrees.
     ///
     /// As in [`View::sample`](crate::View::sample), longitude wraps at the date line and the
-    /// primary zone owns an overlap. Reuse this window for snapshots and
-    /// layers at the same resolution.
+    /// primary zone owns an overlap. A point on the edge between two cells
+    /// belongs to the southern or eastern one. Reuse this window for snapshots
+    /// and layers at the same resolution.
     ///
     /// ```
     /// # use grid62::{Level, Window};
@@ -576,6 +580,75 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(found == expected, "{level} {grid:?}");
         mapping.lines(&(0..rows), &(0..cols)).is_some()
+    }
+
+    // Centres of the output cells lie this far (in metres) east and south of a cell corner.
+    // Returns the source cells as (row, column), counted from the cell at that corner.
+    fn cells_near_corners(zone: u8, south: bool, level: Level, off: f64) -> Vec<(i64, i64)> {
+        const N: usize = 40;
+        let zone = Zone::new(zone).unwrap();
+        let [size, _, west, _, _, north] = zone.transform(level);
+        // A corner inside the zone, on the edge of a cell of every level.
+        let (x, y) = match zone.id() {
+            61 => (2_224_000., 1_776_000.),
+            62 => (1_800_000., 2_600_000.),
+            _ if south => (415_000., -3_649_000.),
+            _ => (424_000., 5_212_000.),
+        };
+        let (row, col) = ((north - y) / size, (x - west) / size);
+        assert_eq!((row.fract(), col.fract()), (0., 0.));
+        let (epsg, shift) = match zone.id() {
+            id @ 1..=60 if south => (32700 + u32::from(id), 1e7),
+            _ => (zone.epsg(), 0.),
+        };
+        // Twice the cell size puts every centre on a corner between four cells.
+        let pixel = 2. * size;
+        let transform = [
+            pixel,
+            0.,
+            x - size + off,
+            0.,
+            -pixel,
+            y + shift + size - off,
+        ];
+        let grid = MosaicGrid::new(epsg, transform, [N, N]).unwrap();
+        let index = |row, col| row * N + col;
+        let mut mapping = Mapping::new(&grid, level).unwrap();
+        let points = mapping.points(0..N, 0..N, index).unwrap();
+        // Plans, blocks of a read and single points agree.
+        let plan = grid.plan(level).unwrap();
+        assert_eq!(plan.points.list(), points.list());
+        let mut cells = Vec::new();
+        for (i, &(lon, lat)) in plan.centres().iter().enumerate() {
+            let cell = crate::Window::at_point(lon, lat, level).unwrap();
+            assert_eq!(cell.zone(), zone);
+            let (found, r, c) = mapping.project(i / N, i % N, i).unwrap();
+            assert_eq!((found, r, c), (zone, cell.row(), cell.col()));
+            cells.push((
+                r as i64 - row as i64 - 2 * (i / N) as i64,
+                c as i64 - col as i64 - 2 * (i % N) as i64,
+            ));
+        }
+        cells
+    }
+
+    #[test]
+    fn a_centre_on_a_cell_edge_belongs_to_the_southeastern_cell() {
+        for (zone, south) in [(32, false), (34, true), (61, false), (62, true)] {
+            for level in Level::ALL {
+                let all = |off, cell| {
+                    let cells = cells_near_corners(zone, south, level, off);
+                    let wrong = cells.iter().filter(|found| **found != cell).count();
+                    assert_eq!(wrong, 0, "zone {zone}, {level}, {off} m off a corner");
+                };
+                // On a corner, and up to 1 µm in front of it.
+                all(0., (0, 0));
+                all(-0.9e-6, (0, 0));
+                // Farther away, each centre stays in the cell that it lies in.
+                all(-1.1e-6, (-1, -1));
+                all(1.1e-6, (0, 0));
+            }
+        }
     }
 
     #[test]
